@@ -264,6 +264,12 @@ pub const COMMANDS: &[Cmd] = &[
     ),
     cmd(SECTION_CHAT, "one-shot", "", "lock this chat (permanent)"),
     cmd(SECTION_CHAT, "quit", "q", "exit"),
+    cmd(
+        SECTION_CHAT,
+        "plugins",
+        "",
+        "manage native plugins (host-only)",
+    ),
 ];
 
 /// The command word being typed, if `text` is one: it starts with `/` and has

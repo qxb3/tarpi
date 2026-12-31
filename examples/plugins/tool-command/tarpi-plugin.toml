@@ -1,0 +1,6 @@
+[plugin]
+id = "dev.qxb3.example-tool-command"
+name = "Example tool-command"
+version = "0.1.0"
+abi = 1
+description = "Example plugin: tool-command."

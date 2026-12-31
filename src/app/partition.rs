@@ -169,4 +169,15 @@ pub struct Runtime {
     /// Set by `/summarize-prompt` (`/summ-prompt`): edit the prompt
     /// `/summarize` sends.
     pub open_summarize_prompt: bool,
+    /// Plugin operation `composer.submit` was queued; the UI loop submits.
+    pub plugin_submit_pending: bool,
+    /// Plugin operation modified the chat; the UI loop saves it.
+    pub plugin_save_pending: bool,
+    /// `/plugins` asked the UI loop to open the host management screen.
+    pub open_plugins: bool,
+    /// Current plugin generation delivery token (cleared when invalid).
+    pub plugin_job_token: String,
+    pub plugin_job_seq: u64,
+    /// Pending synthetic end status: Some(None) = done, Some(Some(err)) = error.
+    pub plugin_gen_outcome: Option<Option<String>>,
 }

@@ -264,6 +264,12 @@ impl App {
                 open_memory: false,
                 open_config: false,
                 open_summarize_prompt: false,
+                plugin_submit_pending: false,
+                plugin_save_pending: false,
+                open_plugins: false,
+                plugin_job_token: String::new(),
+                plugin_job_seq: 0,
+                plugin_gen_outcome: None,
             },
         };
         app.runtime.backend.set_labels(source, model, label);

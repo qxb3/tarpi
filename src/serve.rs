@@ -100,6 +100,8 @@ struct State {
     offer: mirror::Scope,
     /// `sync.clean_api_keys`: strip API keys from synced API/embedding files.
     clean_api_keys: bool,
+    /// Optional additive plugin category items offered (`x.<id>.<cat>`).
+    extra_items: Vec<String>,
     scanner: std::sync::Arc<std::sync::Mutex<Scanner>>,
     /// The actor that scans on an interval and publishes digests.
     scanner_actor: mirror::ScannerActor,
@@ -160,7 +162,10 @@ pub async fn run(services: std::sync::Arc<crate::services::Services>) -> Result<
     // argv is `tarpi serve ...`; drop the program name so "serve" plays the
     // part of the binary name in clap's messages.
     // `tarpi s` is short for `tarpi serve`; usage texts should say the long name.
-    let mut argv: Vec<String> = std::env::args().skip(1).collect();
+    let mut argv: Vec<String> = std::env::args()
+        .skip(1)
+        .filter(|a| a != "--disable-plugins" && !a.starts_with("--disable-plugins="))
+        .collect();
     if let Some(first) = argv.first_mut() {
         if first == "s" {
             *first = "serve".to_string();
@@ -173,6 +178,7 @@ pub async fn run(services: std::sync::Arc<crate::services::Services>) -> Result<
     let encrypted = sync.encrypted;
     let clean_api_keys = sync.clean_api_keys;
     let offer = sync.offer();
+    let extra_items = crate::plugins::sync::offered_extra_items(&services, sync.items.as_deref());
     let root = config::data_root().ok_or_else(|| anyhow!("no config directory on this system"))?;
     std::fs::create_dir_all(&root).with_context(|| format!("creating {}", root.display()))?;
     // With `serve_trust_all` there is no token to make or to print.
@@ -238,7 +244,11 @@ pub async fn run(services: std::sync::Arc<crate::services::Services>) -> Result<
             "  warning  sync.server.clean_api_keys is false: raw API keys in api.yaml/embeddings.yaml are shared with connecting devices"
         );
     }
-    println!("  shares   {}  (sync.server.items)", offer.names().join(", "));
+    {
+        let mut names: Vec<String> = offer.names().into_iter().map(str::to_string).collect();
+        names.extend(extra_items.iter().cloned());
+        println!("  shares   {}  (sync.server.items)", names.join(", "));
+    }
     println!();
     println!("Ctrl+C to stop\n");
 
@@ -253,6 +263,7 @@ pub async fn run(services: std::sync::Arc<crate::services::Services>) -> Result<
         encrypted,
         offer,
         clean_api_keys,
+        extra_items,
         write_lock: tokio::sync::Mutex::new(()),
         changes: tokio::sync::watch::channel(0u64).0,
         http: crate::conn::build_client()?,
@@ -351,7 +362,13 @@ async fn session(mut sock: TcpStream, peer: SocketAddr, st: Arc<State>) {
                         // ask for more.
                         tx.send_async(Message::ok(
                             m.id,
-                            json!({ "tarpi": env!("CARGO_PKG_VERSION"), "proto": PROTO, "token": !st.trust_all, "sync": st.offer.names(), "clean_api_keys": st.clean_api_keys }),
+                            {
+                                let mut hello = json!({ "tarpi": env!("CARGO_PKG_VERSION"), "proto": PROTO, "token": !st.trust_all, "sync": st.offer.names(), "clean_api_keys": st.clean_api_keys });
+                                if !st.extra_items.is_empty() {
+                                    hello["extra_items"] = json!(st.extra_items);
+                                }
+                                hello
+                            },
                         ))
                         .await;
                     }
@@ -488,6 +505,19 @@ async fn tokenize(st: &State, m: &Message) -> Message {
 /// wants none).
 async fn route(st: &Arc<State>, m: Message, peer: SocketAddr) -> Option<Message> {
     let id = m.id;
+    if id != 0 && m.op() != "event" {
+        match crate::plugins::hooks::headless_hook(
+            &st.services,
+            "serve.request.before",
+            json!({"op": m.op(), "id": id, "path": m.str("path")}),
+            true,
+        ) {
+            tarpi_plugin_protocol::HookOutcome::Cancel { reason } => {
+                return Some(Message::fail(id, 403, reason));
+            }
+            _ => {}
+        }
+    }
     let reply = match m.op() {
         "event" => {
             event(&m, peer);
@@ -502,6 +532,14 @@ async fn route(st: &Arc<State>, m: Message, peer: SocketAddr) -> Option<Message>
         "delete" => delete_file(st, &m, peer).await,
         other => Message::fail(id, 404, format!("unknown operation {}", other)),
     };
+    if id != 0 && m.op() != "event" {
+        let _ = crate::plugins::hooks::headless_hook(
+            &st.services,
+            "serve.request.after",
+            json!({"op": m.op(), "id": id, "ok": !reply.body.is_empty()}),
+            true,
+        );
+    }
     Some(reply)
 }
 
@@ -537,14 +575,23 @@ async fn manifest(st: &Arc<State>, id: u32) -> Message {
             // What could not be read is told too: a file missing from the list
             // for that reason is not a file that was deleted here. Only what
             // this machine offers (`sync.server.items`) is listed at all.
-            let files: Vec<Entry> = files
+            let mut files: Vec<Entry> = files
                 .into_iter()
                 .filter(|e| st.offer.includes(&e.path))
                 .collect();
-            let unreadable: Vec<String> = unreadable
+            let mut unreadable: Vec<String> = unreadable
                 .into_iter()
                 .filter(|u| st.offer.includes(u))
                 .collect();
+            if !st.extra_items.is_empty() {
+                let (extra, extra_bad) = crate::plugins::sync::server_category_entries(
+                    &st.services,
+                    &st.extra_items,
+                    st.clean_api_keys,
+                );
+                files.extend(extra);
+                unreadable.extend(extra_bad);
+            }
             Message::ok(id, json!({}))
                 .with_body(serde_json::to_vec(&Manifest { files, unreadable }).unwrap_or_default())
         }
@@ -562,11 +609,36 @@ fn shared_path(m: &Message, offer: mirror::Scope) -> std::result::Result<String,
     }
 }
 
+fn server_path(st: &State, m: &Message) -> std::result::Result<(String, bool), Message> {
+    let Some(p) = m.str("path") else {
+        return Err(Message::fail(m.id, 400, "not a shared file"));
+    };
+    if crate::plugins::sync::parse_category_path(p).is_some() {
+        if crate::plugins::sync::category_path_allowed(p, &st.extra_items) {
+            return Ok((p.to_string(), true));
+        }
+        return Err(Message::fail(m.id, 400, "not a shared file"));
+    }
+    shared_path(m, st.offer).map(|p| (p, false))
+}
+
 fn get_file(st: &Arc<State>, m: &Message) -> Message {
-    let rel = match shared_path(m, st.offer) {
+    let (rel, is_cat) = match server_path(st, m) {
         Ok(p) => p,
         Err(r) => return r,
     };
+    if is_cat {
+        match crate::plugins::sync::server_category_read(&st.services, &rel, st.clean_api_keys) {
+            Ok(Some((bytes, mtime))) => {
+                if bytes.len() > MAX_BODY {
+                    return Message::fail(m.id, 413, "file too large");
+                }
+                return Message::ok(m.id, json!({ "mtime": mtime })).with_body(bytes);
+            }
+            Ok(None) => return Message::fail(m.id, 404, "no such file"),
+            Err(e) => return Message::fail(m.id, 500, e),
+        }
+    }
     let path = mirror::to_fs(&st.root, &rel);
     let Ok(mut bytes) = std::fs::read(&path) else {
         return Message::fail(m.id, 404, "no such file");
@@ -607,17 +679,37 @@ fn changed(id: u32, now: Option<String>) -> Message {
 }
 
 async fn put_file(st: &Arc<State>, m: &Message, peer: SocketAddr) -> Message {
-    let rel = match shared_path(m, st.offer) {
+    let (rel, is_cat) = match server_path(st, m) {
         Ok(p) => p,
         Err(r) => return r,
     };
     if m.body.len() > MAX_BODY {
         return Message::fail(m.id, 413, "file too large");
     }
-    let path = mirror::to_fs(&st.root, &rel);
     let mtime: Option<u64> = m.head.get("mtime").and_then(|v| v.as_u64());
-
     let _guard = st.write_lock.lock().await;
+    if is_cat {
+        let now = crate::plugins::sync::server_category_hash(&st.services, &rel, st.clean_api_keys);
+        if now.as_deref() != base_of(m) {
+            return changed(m.id, now);
+        }
+        let incoming = crate::plugins::sync::clean_category_bytes(&st.services, &rel, &m.body);
+        if let Err(e) = crate::plugins::sync::server_category_write(
+            &st.services,
+            &rel,
+            &m.body,
+            st.clean_api_keys,
+        ) {
+            return Message::fail(m.id, 500, e);
+        }
+        let verb = if now.is_none() { "added" } else { "updated" };
+        println!("{}  {}  {} {} (uploaded)", stamp(), peer.ip(), verb, rel);
+        return Message::ok(
+            m.id,
+            json!({ "hash": mirror::hash_bytes(&incoming), "mtime": mtime }),
+        );
+    }
+    let path = mirror::to_fs(&st.root, &rel);
     let now = shared_hash(&path, &rel, st.clean_api_keys);
     if now.as_deref() != base_of(m) {
         println!(
@@ -652,8 +744,6 @@ async fn put_file(st: &Arc<State>, m: &Message, peer: SocketAddr) -> Message {
         }
     }
     st.scanner_actor.request_scan();
-    // A file that did not exist yet is a new chat, a new character (imported
-    // on the device) and so on; otherwise it is a change to an existing one.
     let verb = if now.is_none() { "added" } else { "updated" };
     println!(
         "{}  {}  {} {} (uploaded)",
@@ -669,13 +759,30 @@ async fn put_file(st: &Arc<State>, m: &Message, peer: SocketAddr) -> Message {
 }
 
 async fn delete_file(st: &Arc<State>, m: &Message, peer: SocketAddr) -> Message {
-    let rel = match shared_path(m, st.offer) {
+    let (rel, is_cat) = match server_path(st, m) {
         Ok(p) => p,
         Err(r) => return r,
     };
-    let path = mirror::to_fs(&st.root, &rel);
-
     let _guard = st.write_lock.lock().await;
+    if is_cat {
+        let now = crate::plugins::sync::server_category_hash(&st.services, &rel, st.clean_api_keys);
+        let Some(now) = now else {
+            return Message::ok(m.id, json!({ "deleted": false }));
+        };
+        if Some(now.as_str()) != base_of(m) {
+            return changed(m.id, Some(now));
+        }
+        match crate::plugins::sync::server_category_delete(&st.services, &rel) {
+            Ok(deleted) => {
+                if deleted {
+                    println!("{}  {}  deleted {}", stamp(), peer.ip(), rel);
+                }
+                return Message::ok(m.id, json!({ "deleted": deleted }));
+            }
+            Err(e) => return Message::fail(m.id, 500, e),
+        }
+    }
+    let path = mirror::to_fs(&st.root, &rel);
     let Some(now) = shared_hash(&path, &rel, st.clean_api_keys) else {
         return Message::ok(m.id, json!({ "deleted": false }));
     };

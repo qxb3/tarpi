@@ -16,6 +16,7 @@ pub enum Lane {
     Parse,
     External,
     Tool,
+    Build,
 }
 
 #[derive(Clone)]
@@ -26,6 +27,7 @@ pub struct Lanes {
     parse: Arc<Semaphore>,
     external: Arc<Semaphore>,
     tool: Arc<Semaphore>,
+    build: Arc<Semaphore>,
 }
 
 impl Lanes {
@@ -37,6 +39,7 @@ impl Lanes {
             parse: Arc::new(Semaphore::new(2)),
             external: Arc::new(Semaphore::new(1)),
             tool: Arc::new(Semaphore::new(1)),
+            build: Arc::new(Semaphore::new(1)),
         }
     }
 
@@ -48,6 +51,7 @@ impl Lanes {
             Lane::Parse => &self.parse,
             Lane::External => &self.external,
             Lane::Tool => &self.tool,
+            Lane::Build => &self.build,
         }
     }
 

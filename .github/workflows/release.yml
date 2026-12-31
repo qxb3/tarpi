@@ -4,8 +4,7 @@ name: Release
 # the major Linux architectures (x86_64, aarch64, armv7), Windows (x86_64)
 # and the Android (Termux) ones via `arm_build.sh`, and attaches them all
 # to a GitHub Release for that tag. Each target builds four feature
-# variants: default (no LocalOnnx runtime features), tract-only,
-# onnx-only, and tract+onnx.
+# Single non-variant tarpi binary per target (embedding runtimes are plugins).
 #
 # The workflow can also be run by hand (Actions → Release → Run workflow)
 # with an existing tag name to (re)build the assets and create/update
@@ -37,7 +36,7 @@ concurrency:
 
 jobs:
   build:
-    name: build ${{ matrix.target.triple }} ${{ matrix.variant.name }}
+    name: build ${{ matrix.target.triple }}
     runs-on: ${{ matrix.target.os }}
     timeout-minutes: 30
     strategy:
@@ -91,19 +90,6 @@ jobs:
             apt: ""
             linker: ""
             arm_arch: x86_64
-        variant:
-          - name: default
-            slug: ""
-            features: ""
-          - name: tract
-            slug: "-tract"
-            features: tract
-          - name: onnx
-            slug: "-onnx"
-            features: onnx
-          - name: tract-onnx
-            slug: "-tract-onnx"
-            features: tract,onnx
     steps:
       - uses: actions/checkout@v4
         with:
@@ -112,12 +98,10 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: ${{ matrix.target.triple }}
-      # Cache the dependency build artifacts per target triple + feature
-      # variant; only crates.io dependencies are cached, the tarpi crate
-      # itself is always rebuilt.
+      # Cache dependency build artifacts per target triple.
       - uses: Swatinem/rust-cache@v2
         with:
-          key: ${{ matrix.target.triple }}-${{ matrix.variant.name }}
+          key: ${{ matrix.target.triple }}
       - name: Cross linker (where needed)
         if: matrix.target.apt != ''
         run: |
@@ -139,64 +123,39 @@ jobs:
         env:
           TARGET: ${{ matrix.target.triple }}
           LINKER: ${{ matrix.target.linker }}
-          FEATURES: ${{ matrix.variant.features }}
         run: |
           if [ -n "$LINKER" ]; then
             U=$(printf '%s' "$TARGET" | tr 'a-z-' 'A-Z_')
             eval "export CARGO_TARGET_${U}_LINKER=$LINKER"
           fi
-          build=(cargo build --release --locked --target "$TARGET")
-          if [ -n "$FEATURES" ]; then
-            build+=(--features "$FEATURES")
-          fi
-          "${build[@]}"
+          cargo build --release --locked --target "$TARGET"
       - name: Build (Windows)
         if: matrix.target.kind == 'windows'
         shell: bash
         env:
           TARGET: ${{ matrix.target.triple }}
-          FEATURES: ${{ matrix.variant.features }}
-        run: |
-          build=(cargo build --release --locked --target "$TARGET")
-          if [ -n "$FEATURES" ]; then
-            build+=(--features "$FEATURES")
-          fi
-          "${build[@]}"
+        run: cargo build --release --locked --target "$TARGET"
       - name: Build (Android via arm_build.sh)
         if: matrix.target.kind == 'android'
         shell: bash
         env:
           ARM_ARCH: ${{ matrix.target.arm_arch }}
-          FEATURES: ${{ matrix.variant.features }}
-        run: |
-          if [ -n "$FEATURES" ]; then
-            ./arm_build.sh "$ARM_ARCH" --features "$FEATURES"
-          else
-            ./arm_build.sh "$ARM_ARCH"
-          fi
+        run: ./arm_build.sh "$ARM_ARCH"
       - name: Stage the binary
         shell: bash
         env:
           TARGET: ${{ matrix.target.triple }}
           KIND: ${{ matrix.target.kind }}
-          SLUG: ${{ matrix.variant.slug }}
-          FEATURES: ${{ matrix.variant.features }}
         run: |
           mkdir -p dist
           if [ "$KIND" = windows ]; then
-            cp "target/$TARGET/release/tarpi.exe" "dist/tarpi-$TARGET$SLUG.exe"
+            cp "target/$TARGET/release/tarpi.exe" "dist/tarpi-$TARGET.exe"
           else
-            cp "target/$TARGET/release/tarpi" "dist/tarpi-$TARGET$SLUG"
-            # One shared ONNX Runtime Dawn runtime library covers the Linux
-            # x86_64 onnx/tract-onnx assets. It is linked dynamically by the
-            # WebGPU-enabled ONNX Runtime prebuilt.
-            if [ "$TARGET" = "x86_64-unknown-linux-gnu" ] && [ "$SLUG" = "-tract-onnx" ] && [ -e "target/$TARGET/release/libwebgpu_dawn.so" ]; then
-              cp -L "target/$TARGET/release/libwebgpu_dawn.so" "dist/libwebgpu_dawn.so"
-            fi
+            cp "target/$TARGET/release/tarpi" "dist/tarpi-$TARGET"
           fi
       - uses: actions/upload-artifact@v4
         with:
-          name: tarpi-${{ matrix.target.triple }}${{ matrix.variant.slug }}
+          name: tarpi-${{ matrix.target.triple }}
           path: dist/*
           # Binaries do not compress further; skip the CPU spend.
           compression-level: 0

@@ -9,16 +9,12 @@
 #   --method binary|source|aur   install method (default: binary when a
 #                                prebuilt asset exists for this system,
 #                                otherwise source)
-#   --variant default|tract|onnx|tract-onnx
-#                                LocalOnnx runtime variant to install
-#                                (default: default, no LocalOnnx runtime)
 #   --version vX.Y.Z             release to install (default: latest)
 #   --prefix DIR                 directory to install the binary into
 #                                (default: ~/.local/bin, or $PREFIX/bin
 #                                on Android/Termux)
 #
-# Environment equivalents: TARPI_VERSION, TARPI_METHOD, TARPI_VARIANT,
-# TARPI_PREFIX.
+# Environment equivalents: TARPI_VERSION, TARPI_METHOD, TARPI_PREFIX.
 # (The generic PREFIX env var is NOT used as the install dir: Termux sets
 # it to its own usr/ root, which put the binary in usr/ instead of usr/bin/.)
 set -eu
@@ -26,7 +22,6 @@ set -eu
 REPO="qxb3/tarpi"
 BIN_DIR="${TARPI_PREFIX:-}"
 METHOD="${TARPI_METHOD:-auto}"
-VARIANT="${TARPI_VARIANT:-default}"
 VERSION="${TARPI_VERSION:-}"
 WORK=""
 
@@ -34,17 +29,14 @@ usage() {
     cat <<'EOF'
 tarpi installer
 
-usage: install.sh [--method binary|source|aur] [--variant default|tract|onnx|tract-onnx] [--version vX.Y.Z] [--prefix DIR]
+usage: install.sh [--method binary|source|aur] [--version vX.Y.Z] [--prefix DIR]
 
   --method binary   download the prebuilt release binary for this system
                     (default when one exists)
   --method source   download the release tarball and build it with cargo
   --method aur      install tarpi-bin from the AUR with yay or paru
-  --variant NAME    LocalOnnx runtime variant (default: default)
-                    default     no LocalOnnx runtime
-                    tract       LocalOnnx with Tract
-                    onnx        LocalOnnx with ONNX Runtime
-                    tract-onnx  LocalOnnx with Tract and ONNX Runtime
+  Local embedding runtimes (tract, ONNX Runtime, Model2Vec) are installed as
+  plugins with `tarpi plugin add <repo>`; the tarpi binary has no variants.
   --version vX.Y.Z  install that release instead of the latest
   --prefix DIR      directory to install the binary into
                     (default ~/.local/bin; on Android/Termux, $PREFIX/bin)
@@ -53,7 +45,7 @@ EOF
 
 while [ $# -gt 0 ]; do
     case "$1" in
-        --method|--variant|--version|--prefix)
+        --method|--version|--prefix)
             if [ $# -lt 2 ]; then
                 echo "install.sh: option $1 requires a value" >&2
                 usage >&2
@@ -61,14 +53,12 @@ while [ $# -gt 0 ]; do
             fi
             case "$1" in
                 --method) METHOD=$2 ;;
-                --variant) VARIANT=$2 ;;
                 --version) VERSION=$2 ;;
                 --prefix) BIN_DIR=$2 ;;
             esac
             shift 2
             ;;
         --method=*) METHOD=${1#--method=}; shift ;;
-        --variant=*) VARIANT=${1#--variant=}; shift ;;
         --version=*) VERSION=${1#--version=}; shift ;;
         --prefix=*) BIN_DIR=${1#--prefix=}; shift ;;
         -h|--help) usage; exit 0 ;;
@@ -81,33 +71,7 @@ case "$METHOD" in
     *) echo "install.sh: unknown method: $METHOD (binary, source or aur)" >&2; exit 2 ;;
 esac
 
-case "$VARIANT" in
-    default|none) VARIANT=default ;;
-    tract) ;;
-    onnx) ;;
-    tract-onnx|tract_onnx|both) VARIANT=tract-onnx ;;
-    *) echo "install.sh: unknown variant: $VARIANT (default, tract, onnx or tract-onnx)" >&2; exit 2 ;;
-esac
-
-case "$VARIANT" in
-    default)
-        VARIANT_SLUG=""
-        VARIANT_FEATURES=""
-        ;;
-    tract)
-        VARIANT_SLUG="-tract"
-        VARIANT_FEATURES="tract"
-        ;;
-    onnx)
-        VARIANT_SLUG="-onnx"
-        VARIANT_FEATURES="onnx"
-        ;;
-    tract-onnx)
-        VARIANT_SLUG="-tract-onnx"
-        VARIANT_FEATURES="tract,onnx"
-        ;;
-esac
-AUR_PACKAGE="tarpi-bin$VARIANT_SLUG"
+AUR_PACKAGE="tarpi-bin"
 
 cleanup() {
     [ -n "$WORK" ] && rm -rf "$WORK"
@@ -204,14 +168,8 @@ detect_asset() {
 }
 
 install_runtime_libs() {
-    # Copy ONNX Runtime's Dawn dynamic library next to tarpi when the build
-    # produced one (Linux x86_64 / macOS arm64 / Windows MSVC ORT builds).
-    dir=$(dirname "$1")
-    for lib in "$dir"/*webgpu_dawn*; do
-        [ -e "$lib" ] || continue
-        base=${lib##*/}
-        cp -L "$lib" "$BIN_DIR/$base" 2>/dev/null || true
-    done
+    # Embedding runtime shared libraries ship with their plugins, not tarpi.
+    _ = "$1"
 }
 
 install_binary_dest() {
@@ -235,13 +193,6 @@ install_binary() {
         return 1
     fi
     install_binary_dest "$WORK/tarpi"
-    case "$1" in
-        tarpi-x86_64-unknown-linux-gnu-onnx|tarpi-x86_64-unknown-linux-gnu-tract-onnx)
-            if download "https://github.com/$REPO/releases/download/$VERSION/libwebgpu_dawn.so" "$WORK/libwebgpu_dawn.so" 2>/dev/null; then
-                cp "$WORK/libwebgpu_dawn.so" "$BIN_DIR/libwebgpu_dawn.so"
-            fi
-            ;;
-    esac
 }
 
 install_source() {
@@ -260,18 +211,10 @@ install_source() {
     fi
     resolve_version
     mkwork
-    if [ -n "$VARIANT_FEATURES" ]; then
-        echo "building tarpi $VERSION from source with features $VARIANT_FEATURES (this takes a few minutes)..."
-    else
-        echo "building tarpi $VERSION from source (this takes a few minutes)..."
-    fi
+    echo "building tarpi $VERSION from source (this takes a few minutes)..."
     download "https://github.com/$REPO/archive/refs/tags/$VERSION.tar.gz" "$WORK/tarpi.tar.gz"
     tar -xzf "$WORK/tarpi.tar.gz" -C "$WORK"
-    if [ -n "$VARIANT_FEATURES" ]; then
-        (cd "$WORK/tarpi-${VERSION#v}" && cargo build --release --locked --features "$VARIANT_FEATURES")
-    else
-        (cd "$WORK/tarpi-${VERSION#v}" && cargo build --release --locked)
-    fi
+    (cd "$WORK/tarpi-${VERSION#v}" && cargo build --release --locked)
     install_binary_dest "$WORK/tarpi-${VERSION#v}/target/release/tarpi"
 }
 

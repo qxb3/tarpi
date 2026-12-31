@@ -20,7 +20,6 @@ mod embedtui;
 mod fmttui;
 mod formatting;
 mod gen;
-mod gitsync;
 mod greetask;
 mod greetedit;
 mod health;
@@ -34,7 +33,6 @@ mod input;
 mod jv;
 mod keybinds;
 mod leakguard;
-mod localm2v;
 mod loreask;
 mod lorebook;
 mod lorestore;
@@ -45,11 +43,10 @@ mod memory;
 mod mirror;
 mod modelpick;
 mod note;
-#[cfg(any(feature = "tract", feature = "onnx"))]
-mod onnxembed;
 mod pathcomp;
 mod persona;
 mod picker;
+mod plugins;
 mod posedit;
 mod preset;
 mod presetstui;
@@ -117,7 +114,6 @@ enum Arrival {
                   SillyTavern server. Nothing needs a server \
                   except the backend: replies come from the API connection managed with \
                   `/api` inside a chat.",
-    args_conflicts_with_subcommands = true,
     disable_help_subcommand = true,
     after_help = concat!(
         "INSIDE A CHAT:\n",
@@ -176,6 +172,11 @@ struct Cli {
     /// List characters, or the chats of the given character, and exit
     #[arg(short, long)]
     list: bool,
+
+    /// Run this process without opening, initializing, or calling any plugin
+    /// (management commands still edit the local registry)
+    #[arg(long, global = true)]
+    disable_plugins: bool,
 }
 
 /// The commands that are not a chat. Each has its own options and `--help`,
@@ -195,6 +196,12 @@ enum Commands {
     /// Sync locally with the Git repository configured under `sync.git:`
     #[command(disable_help_flag = true)]
     GitSync(Rest),
+    /// Sync using a configured provider (`server` or a plugin provider such as `git`)
+    #[command(disable_help_flag = true)]
+    Sync(Rest),
+    /// Install, remove, enable, disable, and list native plugins
+    #[command(disable_help_flag = true)]
+    Plugin(Rest),
 }
 
 /// Everything after a command's name, passed on unchanged (`--help` included).
@@ -515,6 +522,63 @@ enum Screen {
     SummarizePrompt(crate::edittui::SummarizePromptScreen),
     Config(crate::edittui::ConfigScreen),
     Models(crate::modelpick::ModelsScreen),
+    Plugins(crate::plugins::screen::PluginsScreen),
+    Plugin(crate::plugins::screen::PluginSurfaceScreen),
+}
+
+fn poll_pending_surfaces(
+    app: &mut App,
+    screen: &mut Screen,
+    modals: &mut Vec<crate::plugins::screen::PluginSurfaceScreen>,
+) -> bool {
+    let Some(rt) = app.runtime.services.plugin_runtime() else {
+        return false;
+    };
+    let mut guard = rt.lock().unwrap_or_else(|e| e.into_inner());
+    let pending_screen = guard.take_pending_screen();
+    let pending_modal = guard.take_pending_modal();
+    let mut changed = false;
+    if let Some((plugin_id, surface_id)) = pending_screen {
+        if let Some((_, reg)) = guard
+            .runtime
+            .screens()
+            .into_iter()
+            .find(|(id, _)| id == &surface_id)
+        {
+            let services = app.runtime.services.clone();
+            *screen = Screen::Plugin(crate::plugins::screen::PluginSurfaceScreen::new(
+                services,
+                plugin_id,
+                surface_id,
+                reg.title,
+                reg.key_hints,
+                false,
+                false,
+            ));
+            changed = true;
+        }
+    }
+    if let Some((plugin_id, surface_id)) = pending_modal {
+        if let Some((_, reg)) = guard
+            .runtime
+            .modals()
+            .into_iter()
+            .find(|(id, _)| id == &surface_id)
+        {
+            let services = app.runtime.services.clone();
+            modals.push(crate::plugins::screen::PluginSurfaceScreen::new(
+                services,
+                plugin_id,
+                surface_id,
+                reg.title,
+                vec![],
+                true,
+                reg.fullscreen,
+            ));
+            changed = true;
+        }
+    }
+    changed
 }
 
 /// Own the terminal event stream and forward events into the UI inbox:
@@ -633,6 +697,8 @@ async fn run_tui(
         SummarizePrompt(crate::edittui::SummarizePromptExit),
         Config(Box<crate::edittui::ConfigExit>),
         Models(crate::modelpick::ModelsExit),
+        Plugins,
+        Plugin(serde_json::Value),
     }
     let mut tick = tokio::time::interval(Duration::from_millis(250));
     // A stall must not produce a burst of back-to-back ticks trying to
@@ -659,7 +725,12 @@ async fn run_tui(
     let mut screen = Screen::Chat;
     let mut screen_token: Option<tokio_util::sync::CancellationToken> = None;
     let mut screen_mouse_was_on = true;
+    let mut plugin_modals: Vec<crate::plugins::screen::PluginSurfaceScreen> = Vec::new();
     loop {
+        if poll_pending_surfaces(app, &mut screen, &mut plugin_modals) {
+            dirty = true;
+            bypass = true;
+        }
         // The picture window closed or another modal covers it: take the
         // terminal-drawn picture off the screen.
         let image_modal_active = matches!(screen, Screen::Chat)
@@ -685,48 +756,108 @@ async fn run_tui(
         }
         if dirty && (bypass || last_draw.elapsed() >= Duration::from_millis(33)) {
             let t0 = std::time::Instant::now();
+            let plugin_services = app.runtime.services.clone();
+            let mut plugin_redraw = false;
             match &mut screen {
                 Screen::Chat => {
                     term.draw(|f| {
                         app.draw_frame(f);
+                        plugin_redraw = crate::plugins::ui::composite_frame(&plugin_services, app, f);
                     })?;
                 }
                 Screen::Api(s) => {
-                    term.draw(|f| s.draw(f))?;
+                    term.draw(|f| {
+                        s.draw(f);
+                        plugin_redraw = crate::plugins::ui::composite_frame(&plugin_services, app, f);
+                    })?;
                 }
                 Screen::Formatting(s) => {
-                    term.draw(|f| s.draw(f))?;
+                    term.draw(|f| {
+                        s.draw(f);
+                        plugin_redraw = crate::plugins::ui::composite_frame(&plugin_services, app, f);
+                    })?;
                 }
                 Screen::Lore(s) => {
-                    term.draw(|f| s.draw(f))?;
+                    term.draw(|f| {
+                        s.draw(f);
+                        plugin_redraw = crate::plugins::ui::composite_frame(&plugin_services, app, f);
+                    })?;
                 }
                 Screen::Embedding(s) => {
-                    term.draw(|f| s.draw(f))?;
+                    term.draw(|f| {
+                        s.draw(f);
+                        plugin_redraw = crate::plugins::ui::composite_frame(&plugin_services, app, f);
+                    })?;
                 }
                 Screen::Presets(s) => {
-                    term.draw(|f| s.draw(f))?;
+                    term.draw(|f| {
+                        s.draw(f);
+                        plugin_redraw = crate::plugins::ui::composite_frame(&plugin_services, app, f);
+                    })?;
                 }
                 Screen::Char(s) => {
-                    term.draw(|f| s.draw(f))?;
+                    term.draw(|f| {
+                        s.draw(f);
+                        plugin_redraw = crate::plugins::ui::composite_frame(&plugin_services, app, f);
+                    })?;
                 }
                 Screen::Pick(s) => {
-                    term.draw(|f| s.draw(f))?;
+                    term.draw(|f| {
+                        s.draw(f);
+                        plugin_redraw = crate::plugins::ui::composite_frame(&plugin_services, app, f);
+                    })?;
                 }
                 Screen::Note(s) => {
-                    term.draw(|f| s.draw(f))?;
+                    term.draw(|f| {
+                        s.draw(f);
+                        plugin_redraw = crate::plugins::ui::composite_frame(&plugin_services, app, f);
+                    })?;
                 }
                 Screen::Memory(s) => {
-                    term.draw(|f| s.draw(f))?;
+                    term.draw(|f| {
+                        s.draw(f);
+                        plugin_redraw = crate::plugins::ui::composite_frame(&plugin_services, app, f);
+                    })?;
                 }
                 Screen::SummarizePrompt(s) => {
-                    term.draw(|f| s.draw(f))?;
+                    term.draw(|f| {
+                        s.draw(f);
+                        plugin_redraw = crate::plugins::ui::composite_frame(&plugin_services, app, f);
+                    })?;
                 }
                 Screen::Config(s) => {
-                    term.draw(|f| s.draw(f))?;
+                    term.draw(|f| {
+                        s.draw(f);
+                        plugin_redraw = crate::plugins::ui::composite_frame(&plugin_services, app, f);
+                    })?;
                 }
                 Screen::Models(s) => {
+                    term.draw(|f| {
+                        s.draw(f);
+                        plugin_redraw = crate::plugins::ui::composite_frame(&plugin_services, app, f);
+                    })?;
+                }
+                Screen::Plugins(s) => {
                     term.draw(|f| s.draw(f))?;
                 }
+                Screen::Plugin(s) => {
+                    term.draw(|f| {
+                        s.draw(f);
+                        plugin_redraw =
+                            crate::plugins::ui::composite_frame(&plugin_services, app, f);
+                    })?;
+                }
+            }
+            if !matches!(screen, Screen::Plugins(_)) && !plugin_modals.is_empty() {
+                term.draw(|f| {
+                    for m in plugin_modals.iter_mut() {
+                        m.draw(f);
+                    }
+                })?;
+            }
+            if plugin_redraw {
+                dirty = true;
+                bypass = true;
             }
             app.runtime.services.stats.record_draw(t0.elapsed());
             last_draw = std::time::Instant::now();
@@ -917,6 +1048,45 @@ async fn run_tui(
                             }
                             app.on_resize(*rows);
                         }
+                        let mut bubble_event: Option<tarpi_plugin_protocol::InputEvent> = None;
+                        let mut modal_handled = false;
+                        if !matches!(screen, Screen::Plugins(_)) && !plugin_modals.is_empty() {
+                            if let Some(top) = plugin_modals.last_mut() {
+                                top.on_event(ev.clone(), &mut *app);
+                                if top.is_done() {
+                                    let res = top.result.clone();
+                                    plugin_modals.pop();
+                                    if !res.is_null() {
+                                        app.show_status(format!("plugin modal closed: {res}"), false);
+                                    }
+                                }
+                            }
+                            modal_handled = true;
+                            if !plugin_modals.is_empty() {
+                                dirty = true;
+                                bypass = true;
+                            }
+                        }
+                        let gated_ev = if modal_handled {
+                            None
+                        } else if matches!(screen, Screen::Plugins(_)) || matches!(screen, Screen::Plugin(_)) {
+                            Some(ev)
+                        } else {
+                            let mut current = Some(ev);
+                            if let Some(Event::Key(k)) = &current {
+                                if crate::plugins::hooks::dispatch_key_actions(&mut *app, k) {
+                                    current = None;
+                                }
+                            }
+                            if let Some(e) = current {
+                                let g = crate::plugins::hooks::gateway_input(&mut *app, e);
+                                bubble_event = g.bubble_event;
+                                g.event
+                            } else {
+                                None
+                            }
+                        };
+                        if let Some(ev) = gated_ev {
                         match &mut screen {
                             Screen::Chat => match ev {
                                 Event::Resize(..) => {}
@@ -1096,6 +1266,24 @@ async fn run_tui(
                                     closed = Some(Closed::Models(s.exit()));
                                 }
                             }
+                            Screen::Plugins(s) => {
+                                s.on_event(ev, &mut *app, inbox_tx);
+                                if s.is_done() {
+                                    closed = Some(Closed::Plugins);
+                                }
+                            }
+                            Screen::Plugin(s) => {
+                                s.on_event(ev, &mut *app);
+                                if s.is_done() {
+                                    closed = Some(Closed::Plugin(s.result.clone()));
+                                }
+                            }
+                        }
+                        }
+                        if let Some(be) = bubble_event {
+                            if !matches!(screen, Screen::Plugins(_)) {
+                                crate::plugins::hooks::gateway_bubble(&mut *app, &be);
+                            }
                         }
                         if needs_draw {
                             dirty = true;
@@ -1128,6 +1316,15 @@ async fn run_tui(
                                 }
                                 Closed::Config(exit) => app.config_closed(*exit, rows),
                                 Closed::Models(exit) => app.models_closed(Ok(exit), rows).await,
+                                Closed::Plugins => {}
+                                Closed::Plugin(result) => {
+                                    if !result.is_null() {
+                                        app.show_status(
+                                            format!("plugin surface closed: {result}"),
+                                            false,
+                                        );
+                                    }
+                                }
                             }
                             // Do not fire the ticks that piled up while a manager was open.
                             tick.reset();
@@ -1135,6 +1332,7 @@ async fn run_tui(
                     }
                     Some(UiMsg::Gen(m)) => {
                         app.on_gen_event(m).await;
+                        app.apply_plugin_generation_outcome().await;
                         dirty = true;
                     }
                     Some(UiMsg::FormattingSaved(res)) => {
@@ -1257,6 +1455,70 @@ async fn run_tui(
                         app.note_job_failed(e);
                         dirty = true;
                     }
+                    Some(UiMsg::Plugin(msg)) => {
+                        match msg {
+                            plugins::PluginUiMsg::Notice { message, error } => {
+                                app.show_status(message, error);
+                                dirty = true;
+                            }
+                            plugins::PluginUiMsg::Redraw => {
+                                dirty = true;
+                                bypass = true;
+                            }
+                            plugins::PluginUiMsg::Event(ev) => {
+                                let svc = app.runtime.services.clone();
+                                if let Some(rt) = svc.plugin_runtime() {
+                                    let mut ps = rt.lock().unwrap_or_else(|e| e.into_inner());
+                                    ps.runtime.deliver_event(ev);
+                                    ps.drain_commands(&mut *app);
+                                    if ps.take_redraw() {
+                                        dirty = true;
+                                    }
+                                    for (msg, is_err) in ps.take_notices() {
+                                        app.show_status(msg, is_err);
+                                    }
+                                }
+                            }
+                            plugins::PluginUiMsg::BuildProgress { label } => {
+                                if let Screen::Plugins(s) = &mut screen {
+                                    s.on_build_progress(label.clone());
+                                }
+                                app.show_status(label, false);
+                                dirty = true;
+                            }
+                            plugins::PluginUiMsg::BuildDone { result } => {
+                                if let Screen::Plugins(s) = &mut screen {
+                                    s.on_build_done(result.clone());
+                                }
+                                match result {
+                                    Ok(o) => app.show_status(format!("plugin {} {} {}", o.kind.label(), o.id, o.version), false),
+                                    Err(e) => app.show_status(format!("plugin build failed: {e}"), true),
+                                }
+                                dirty = true;
+                            }
+                            plugins::PluginUiMsg::ServiceDone { request_id, result } => {
+                                let payload = match result {
+                                    Ok(v) => serde_json::json!({"request_id": request_id, "ok": true, "result": v}),
+                                    Err(e) => serde_json::json!({"request_id": request_id, "ok": false, "error": e}),
+                                };
+                                let svc = app.runtime.services.clone();
+                                if let Some(rt) = svc.plugin_runtime() {
+                                    let mut ps = rt.lock().unwrap_or_else(|e| e.into_inner());
+                                    ps.runtime.deliver_event(tarpi_plugin_protocol::PluginEvent {
+                                        topic: "service.complete".into(),
+                                        plugin_id: None,
+                                        payload,
+                                        request_id: Some(request_id),
+                                    });
+                                    ps.drain_commands(&mut *app);
+                                }
+                                dirty = true;
+                            }
+                            plugins::PluginUiMsg::WorkerDone { .. } => {
+                                dirty = true;
+                            }
+                        }
+                    }
                     None => break,
                 }
             }
@@ -1266,8 +1528,69 @@ async fn run_tui(
                     app.runtime.should_quit = true;
                 }
                 app.on_tick().await;
+                let svc = app.runtime.services.clone();
+                if let Some(rt) = svc.plugin_runtime() {
+                    let mut ps = rt.lock().unwrap_or_else(|e| e.into_inner());
+                    ps.tick(&mut *app);
+                    let pending_svc = ps.take_pending_services();
+                    if !pending_svc.is_empty() {
+                        let svc = app.runtime.services.clone();
+                        let tx = inbox_tx.clone();
+                        for req in pending_svc {
+                            let svc2 = svc.clone();
+                            let tx2 = tx.clone();
+                            app.runtime.services.spawn_service(async move {
+                                let res = tokio::task::spawn_blocking(move || {
+                                    crate::plugins::services::call_service_blocking(
+                                        &svc2,
+                                        &req.service,
+                                        &req.method,
+                                        req.params,
+                                        None,
+                                    )
+                                })
+                                .await
+                                .map_err(|e| format!("service task {e}"))
+                                .and_then(|r| r.map_err(|e| e.message));
+                                let _ = tx2
+                                    .send(crate::services::UiMsg::Plugin(
+                                        crate::plugins::PluginUiMsg::ServiceDone {
+                                            request_id: req.request_id,
+                                            result: res.map_err(|e| e),
+                                        },
+                                    ))
+                                    .await;
+                            });
+                        }
+                    }
+                    if ps.take_redraw() {
+                        dirty = true;
+                        bypass = true;
+                    }
+                    for (msg, is_err) in ps.take_notices() {
+                        app.show_status(msg, is_err);
+                    }
+                }
+                app.apply_plugin_generation_outcome().await;
+                if app.runtime.plugin_submit_pending {
+                    app.runtime.plugin_submit_pending = false;
+                    app.submit().await;
+                    dirty = true;
+                    bypass = true;
+                }
+                if app.runtime.plugin_save_pending {
+                    app.runtime.plugin_save_pending = false;
+                    app.save().await;
+                    dirty = true;
+                }
                 if let Screen::Lore(s) = &mut screen {
                     s.on_tick();
+                }
+                if let Screen::Plugin(s) = &mut screen {
+                    s.on_tick();
+                }
+                for m in plugin_modals.iter_mut() {
+                    m.on_tick();
                 }
                 // Panicked session jobs surface on the status row.
                 for e in app.runtime.session.poll_finished() {
@@ -1338,6 +1661,26 @@ async fn run_tui(
                     app.models_closed(Err(e), rows).await;
                 }
             }
+            dirty = true;
+            bypass = true;
+            if drain_effects(app, term, inbox_tx) {
+                inline_sent = None;
+                kitty_uploaded.clear();
+            }
+        }
+        if app.runtime.open_plugins {
+            app.runtime.open_plugins = false;
+            screen_mouse_was_on = app.mouse_reporting();
+            if !app.mouse_reporting() {
+                app.runtime.effects.push(Effect::SetMouse(true));
+            }
+            let mut cfg = crate::input::Input::default();
+            cfg.copy_config(&app.chat_session.input);
+            screen_token = Some(app.runtime.session.child());
+            screen = Screen::Plugins(crate::plugins::screen::PluginsScreen::new(
+                app.runtime.services.clone(),
+                &cfg,
+            ));
             dirty = true;
             bypass = true;
             if drain_effects(app, term, inbox_tx) {
@@ -1610,8 +1953,6 @@ async fn run_tui(
 }
 
 fn main() -> Result<()> {
-    #[cfg(all(feature = "tract", target_os = "android"))]
-    onnxembed::ensure_android_vulkan_loader();
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()?;
@@ -1639,37 +1980,153 @@ where
 }
 
 async fn run() -> Result<()> {
-    let mut cli = Cli::parse();
+    crate::plugins::evaluate_process_gates_from_argv(std::env::args());
+    let raw_args: Vec<String> = std::env::args().skip(1).collect();
+    // `tarpi <plugin-command> --help` would otherwise be caught by Clap's
+    // top-level help before the plugin CLI pre-scan. If the first word is a
+    // plugin command and help was requested, dispatch it now (after gates).
+    if !crate::plugins::process_disabled()
+        && raw_args.iter().any(|a| a == "--help" || a == "-h")
+        && crate::plugins::plugin_cli::candidate_command(&raw_args)
+            .is_some_and(|(c, _)| !matches!(
+                c.as_str(),
+                "help" | "plugin" | "serve" | "s" | "connect" | "c" | "git-sync" | "sync" | "import-st" | "import"
+            ))
+    {
+        if let Ok(services) = crate::services::Services::new().map(std::sync::Arc::new) {
+            let session = std::sync::Arc::new(std::sync::Mutex::new(
+                crate::plugins::session::PluginSession::new(services.clone(), None),
+            ));
+            services.set_plugin_runtime(session.clone());
+            if let Some(res) = crate::plugins::plugin_cli::try_dispatch(&services, &raw_args) {
+                if let Some(rt) = services.plugin_runtime() {
+                    rt.lock().unwrap_or_else(|e| e.into_inner()).shutdown();
+                }
+                services.shutdown_workers();
+                return match res {
+                    Ok(0) => Ok(()),
+                    Ok(code) => std::process::exit(code),
+                    Err(msg) => Err(anyhow::anyhow!(msg)),
+                };
+            }
+            services.shutdown_workers();
+        }
+    }
+    let mut cli = match Cli::try_parse() {
+        Ok(c) => c,
+        Err(e) => {
+            // --help / --version are normal Clap exits, not errors.
+            if matches!(
+                e.kind(),
+                clap::error::ErrorKind::DisplayHelp | clap::error::ErrorKind::DisplayVersion
+            ) {
+                e.exit();
+            }
+            // A plugin CLI provider may own this top-level command. Load
+            // plugins only after gates and only when Clap does not recognize
+            // the command shape; otherwise exit with Clap's normal error.
+            if !crate::plugins::process_disabled() {
+                if let Ok(services) = crate::services::Services::new().map(std::sync::Arc::new) {
+                    let session = std::sync::Arc::new(std::sync::Mutex::new(
+                        crate::plugins::session::PluginSession::new(services.clone(), None),
+                    ));
+                    services.set_plugin_runtime(session.clone());
+                    if let Some(res) = crate::plugins::plugin_cli::try_dispatch(&services, &raw_args) {
+                        if let Some(rt) = services.plugin_runtime() {
+                            rt.lock().unwrap_or_else(|e| e.into_inner()).shutdown();
+                        }
+                        services.shutdown_workers();
+                        return match res {
+                            Ok(0) => Ok(()),
+                            Ok(code) => {
+                                std::process::exit(code);
+                            }
+                            Err(msg) => Err(anyhow::anyhow!(msg)),
+                        };
+                    }
+                    services.shutdown_workers();
+                }
+            }
+            e.exit();
+        }
+    };
+    if cli.disable_plugins {
+        crate::plugins::set_flag_disabled(true);
+    }
+    if matches!(cli.command, Some(Commands::Plugin(_))) {
+        return crate::plugins::cli::run().await;
+    }
     // The commands have their own arguments and `--help`: each module reads
     // them again from the command line. Everything else is the chat CLI.
     // `connect` is the chat CLI too, on a copy of another machine's data: it
     // syncs first (see `connect`), then you pick a character as usual.
     let mut sync_session: Option<connect::Session> = None;
-    let mut git_session: Option<gitsync::Session> = None;
+    let mut plugin_sync_session: Option<crate::plugins::sync::PluginSyncSession> = None;
     // Process-wide services: one shared HTTP client,
     // lanes, model cache and stats, built once for every round (and
     // handed to serve/connect so their tasks/reporter live in it).
     let services = std::sync::Arc::new(crate::services::Services::new()?);
+    // Load the plugin runtime once for this process after all disable gates
+    // were evaluated (after management, which never loads plugins). The
+    // library set is fixed for the process lifetime and is shared by chat and
+    // headless modes.
+    let mode = match &cli.command {
+        Some(Commands::ImportSt(_)) => ("import-st", true),
+        Some(Commands::Serve(_)) => ("serve", true),
+        Some(Commands::Connect(_)) => ("connect", true),
+        Some(Commands::GitSync(_)) => ("git-sync", true),
+        Some(Commands::Sync(_)) => ("sync", true),
+        _ => ("chat", false),
+    };
+    let plugin_session = std::sync::Arc::new(std::sync::Mutex::new({
+        let mut ps = crate::plugins::session::PluginSession::new(services.clone(), None);
+        ps.set_mode(mode.0, None, mode.1);
+        ps
+    }));
+    services.set_plugin_runtime(plugin_session);
     // Subcommands that exit without opening the chat screen still go
     // through the writer flush below: `serve`/`connect` writes land in
     // the same per-file writers as chat saves.
     let early_exit: Option<Result<()>> = match cli.command.take() {
-        Some(Commands::ImportSt(_)) => Some(import_st::run().await),
+        Some(Commands::ImportSt(_)) => Some(import_st::run(services.clone()).await),
         Some(Commands::Serve(_)) => Some(serve::run(services.clone()).await),
-        Some(Commands::GitSync(_)) => Some(gitsync::run_cli().await),
+        Some(Commands::GitSync(_)) => {
+            let argv: Vec<String> = std::env::args().skip(1).collect();
+            let idx = argv
+                .iter()
+                .position(|a| a == "git-sync")
+                .map(|i| i + 1)
+                .unwrap_or(argv.len());
+            let rest = argv.get(idx..).unwrap_or(&[]).to_vec();
+            Some(plugins::sync::run_cli(services.clone(), Some("git"), &rest).await)
+        }
+        Some(Commands::Sync(_)) => {
+            let argv: Vec<String> = std::env::args().skip(1).collect();
+            let idx = argv
+                .iter()
+                .position(|a| a == "sync")
+                .map(|i| i + 1)
+                .unwrap_or(argv.len());
+            let rest = argv.get(idx..).unwrap_or(&[]).to_vec();
+            Some(plugins::sync::run_cli(services.clone(), None, &rest).await)
+        }
+        Some(Commands::Plugin(_)) => unreachable!("plugin management is handled before services"),
         Some(Commands::Connect(_)) => match connect::run(services.clone()).await? {
             connect::ConnectRun::Session(s) => {
                 sync_session = Some(s);
                 None
             }
-            connect::ConnectRun::Git(s) => {
-                git_session = Some(s);
+            connect::ConnectRun::Plugin(s) => {
+                plugin_sync_session = Some(s);
                 None
             }
         },
         None => None,
     };
     if let Some(result) = early_exit {
+        if let Some(rt) = services.plugin_runtime() {
+            rt.lock().unwrap_or_else(|e| e.into_inner()).shutdown();
+        }
         let unflushed = services.flush_all_writers(Duration::from_secs(10)).await;
         if unflushed > 0 {
             eprintln!(
@@ -1677,6 +2134,21 @@ async fn run() -> Result<()> {
             );
         }
         return result;
+    }
+    // `tarpi <plugin-command>` with no extra arguments parses as a
+    // character name; give registered plugin CLI commands precedence.
+    if cli.command.is_none() {
+        if let Some(res) = crate::plugins::plugin_cli::try_dispatch(&services, &raw_args) {
+            if let Some(rt) = services.plugin_runtime() {
+                rt.lock().unwrap_or_else(|e| e.into_inner()).shutdown();
+            }
+            services.shutdown_workers();
+            return match res {
+                Ok(0) => Ok(()),
+                Ok(code) => std::process::exit(code),
+                Err(msg) => Err(anyhow::anyhow!(msg)),
+            };
+        }
     }
     let cfg = config::load_in(&services.root())?;
     let characters = charstore::list_async(&services).await?;
@@ -1714,10 +2186,12 @@ async fn run() -> Result<()> {
     // `connect --use git` already brought its own session above, and a
     // plain `tarpi` never starts one, so an ordinary session never syncs
     // in the background and quitting it never waits on the network.
-    if git_session.is_none() && sync_session.is_some() {
-        match gitsync::start_session(services.clone(), &cfg, false, false, None, false).await {
-            Ok(s) => git_session = s,
-            Err(e) => eprintln!("tarpi: git sync: {:#}", e),
+    if plugin_sync_session.is_none() && sync_session.is_some() {
+        if cfg.sync().provider_config("git").is_some() {
+            match plugins::sync::start_background(services.clone(), &cfg, "git", false).await {
+                Ok(s) => plugin_sync_session = s,
+                Err(e) => eprintln!("tarpi: git sync: {:#}", e),
+            }
         }
     }
 
@@ -1902,6 +2376,16 @@ async fn run() -> Result<()> {
         app.apply_config(&cfg);
         app.set_max_rows(crossterm::terminal::size().map(|(_, h)| h).unwrap_or(0));
         app.set_mouse_reporting(mouse_on);
+        let svc = app.runtime.services.clone();
+        if let Some(rt) = svc.plugin_runtime() {
+            let mut ps = rt.lock().unwrap_or_else(|e| e.into_inner());
+            ps.set_inbox(inbox_tx.clone());
+            ps.startup(&mut app);
+            ps.on_session_open(&mut app, &avatar, &file);
+            for (msg, is_err) in ps.take_notices() {
+                app.show_status(msg, is_err);
+            }
+        }
         if startup {
             app.open_startup_picker().await;
         }
@@ -2006,6 +2490,9 @@ async fn run() -> Result<()> {
             }
         }
     }
+    if let Some(rt) = services.plugin_runtime() {
+        rt.lock().unwrap_or_else(|e| e.into_inner()).shutdown();
+    }
     if std::env::var_os("TARPI_ASYNC_STATS").is_some() {
         services.stats.print();
     }
@@ -2013,7 +2500,7 @@ async fn run() -> Result<()> {
     if let Some(session) = sync_session {
         session.finish().await;
     }
-    if let Some(session) = git_session {
+    if let Some(session) = plugin_sync_session {
         session.finish().await;
     }
     services.shutdown_workers();

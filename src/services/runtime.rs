@@ -114,6 +114,8 @@ pub enum UiMsg {
     ImportAskDone(crate::import::AskOutcome),
     JobFailed(String),
     TokenError(String),
+    /// Plugin build/worker/event/notice messages routed through the one UI inbox.
+    Plugin(crate::plugins::PluginUiMsg),
 }
 
 /// Reloaded file snapshots from a background check (see
@@ -316,15 +318,23 @@ pub struct Services {
     /// The `connect` reporter sink: set by
     /// `connect::run`, read by `report` from anywhere.
     reporter: watch::Sender<Option<tokio::sync::mpsc::Sender<String>>>,
+    /// Process-wide plugin manager: local plugin directory, gates, registry.
+    pub plugins: Arc<crate::plugins::PluginManager>,
+    /// UI-thread plugin runtime shared with the App; None outside UI sessions.
+    pub plugin_runtime: std::sync::OnceLock<
+        Arc<std::sync::Mutex<crate::plugins::session::PluginSession>>,
+    >,
 }
 
 impl Services {
     pub fn new() -> anyhow::Result<Services> {
         let (model_cache, keepalive) = watch::channel(ModelCache::default());
+        let root0 = crate::config::storage_root();
+        let plugins = crate::plugins::PluginManager::new(&root0);
         Ok(Services {
             http: conn::build_client()?,
             embeddings: crate::embeddings::EmbeddingCache::default(),
-            root: StdMutex::new(crate::config::storage_root()),
+            root: StdMutex::new(root0),
             lanes: Lanes::new(),
             stats: Arc::new(Stats::new()),
             model_cache,
@@ -336,7 +346,23 @@ impl Services {
             store_workers: Arc::new(StdMutex::new(HashMap::new())),
             task_handles: Arc::new(StdMutex::new(Vec::new())),
             reporter: watch::channel(None).0,
+            plugins,
+            plugin_runtime: std::sync::OnceLock::new(),
         })
+    }
+
+    /// Attach the UI-thread plugin session once at startup.
+    pub fn set_plugin_runtime(
+        &self,
+        session: Arc<std::sync::Mutex<crate::plugins::session::PluginSession>>,
+    ) {
+        let _ = self.plugin_runtime.set(session);
+    }
+
+    pub fn plugin_runtime(
+        &self,
+    ) -> Option<Arc<std::sync::Mutex<crate::plugins::session::PluginSession>>> {
+        self.plugin_runtime.get().cloned()
     }
 
     /// The storage root owned by these services. Store facades pass this to
@@ -560,6 +586,37 @@ impl Services {
         conn_rev: u64,
         force: bool,
     ) -> Result<Arc<Vec<ModelEntry>>, String> {
+        if conn.kind == "plugin" {
+            let backend = if conn.backend.is_empty() {
+                conn.params.get("backend").and_then(|v| v.as_str()).unwrap_or("").to_string()
+            } else {
+                conn.backend.clone()
+            };
+            let mut settings = conn.params.clone();
+            if !conn.api_key.is_empty() {
+                settings.insert("api_key".into(), serde_json::Value::String(conn.api_key.clone()));
+            }
+            let _ = conn_rev;
+            let _ = force;
+            let list = crate::plugins::backend::list_models_sync(
+                self,
+                &backend,
+                serde_json::Value::Object(settings),
+            )?;
+            let entries: Vec<ModelEntry> = list
+                .into_iter()
+                .map(|m| ModelEntry {
+                    id: m.id,
+                    name: m.label.unwrap_or_default(),
+                    context: m.context_length.map(|n| n as i64),
+                    max_output: None,
+                    price: String::new(),
+                    efforts: Vec::new(),
+                    reasoning: None,
+                })
+                .collect();
+            return Ok(Arc::new(entries));
+        }
         let key = conn.model_list_key();
         // The cache sequence as seen before claiming/joining: the wait
         // below only accepts a publish newer than this.

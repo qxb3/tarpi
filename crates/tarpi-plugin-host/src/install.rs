@@ -1,0 +1,794 @@
+//! Plugin install transaction: resolve a Git repository, build one cdylib into
+//! a staging directory, capture checksums and metadata, then commit the
+//! registry entry under the registry lock.
+
+use crate::registry::{
+    cache_root, clean_stale_staging, data_root, ensure_layout, gc_store, load_registry,
+    now_unix_string, registry_path, save_registry, store_root, RegistryLock,
+};
+use crate::sha256::sha256_file;
+use std::collections::BTreeMap;
+use std::ffi::CStr;
+use std::fs;
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::time::{SystemTime, UNIX_EPOCH};
+use tarpi_plugin_protocol::{
+    error_code, validate_plugin_id, validate_relative_path, AssetRecord, BuildMeta, Health,
+    InstalledPlugin, PluginError, PluginManifest, PluginRegistry, ABI_MAJOR, ABI_MINOR,
+};
+
+#[derive(Clone, Debug, Default)]
+pub struct InstallOptions {
+    pub repo: String,
+    pub rev: Option<String>,
+    pub disabled: bool,
+    pub replace: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum InstallKind {
+    Installed,
+    Updated,
+    Replaced,
+    Idempotent,
+}
+
+impl InstallKind {
+    pub fn label(self) -> &'static str {
+        match self {
+            InstallKind::Installed => "installed",
+            InstallKind::Updated => "updated",
+            InstallKind::Replaced => "replaced",
+            InstallKind::Idempotent => "already installed",
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct InstallOutcome {
+    pub id: String,
+    pub version: String,
+    pub commit: String,
+    pub kind: InstallKind,
+    pub source: String,
+}
+
+/// Normalize a repository specification for conflict checks.
+pub fn normalize_source(repo: &str) -> String {
+    let r = repo.trim();
+    if let Some(path) = r.strip_prefix("file://") {
+        if let Ok(c) = fs::canonicalize(path) {
+            return format!("file://{}", c.display());
+        }
+        return format!("file://{}", path.trim_end_matches('/'));
+    }
+    if Path::new(r).exists() {
+        if let Ok(c) = fs::canonicalize(r) {
+            return format!("file://{}", c.display());
+        }
+    }
+    let mut s = r.trim_end_matches('/').to_string();
+    if let Some(stripped) = s.strip_suffix(".git") {
+        s = stripped.to_string();
+    }
+    s
+}
+
+fn split_repo_ref(opts: &InstallOptions) -> (String, Option<String>) {
+    if opts.rev.is_some() {
+        return (opts.repo.trim().to_string(), opts.rev.clone());
+    }
+    // `repo#ref` is accepted as an alternative to `--rev` for remote URLs and
+    // local paths alike (the last `#` separates the ref).
+    if let Some((repo, r)) = opts.repo.rsplit_once('#') {
+        if !r.is_empty() && !repo.ends_with('/') && repo.contains('/') {
+            return (repo.to_string(), Some(r.to_string()));
+        }
+    }
+    (opts.repo.trim().to_string(), None)
+}
+
+fn git(args: &[&str], cwd: Option<&Path>) -> Result<String, PluginError> {
+    let mut cmd = Command::new("git");
+    cmd.args(args);
+    if let Some(c) = cwd {
+        cmd.current_dir(c);
+    }
+    let out = cmd.output().map_err(|e| {
+        PluginError::new(
+            error_code::LOAD_FAILED,
+            format!("cannot run git (is Git installed?): {e}"),
+        )
+    })?;
+    if !out.status.success() {
+        return Err(PluginError::new(
+            error_code::LOAD_FAILED,
+            format!(
+                "git {} failed: {}",
+                args.join(" "),
+                String::from_utf8_lossy(&out.stderr).trim()
+            ),
+        ));
+    }
+    Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
+}
+
+fn install_root_name() -> String {
+    let pid = std::process::id();
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    format!("stage-{pid}-{nanos}")
+}
+
+/// Execute `tarpi plugin add`. Concurrent builds never hold the registry lock
+/// while compiling; only the final commit is serialized.
+pub fn install_plugin(
+    plugins_dir: &Path,
+    opts: &InstallOptions,
+    progress: &mut dyn FnMut(&str),
+) -> Result<InstallOutcome, PluginError> {
+    if opts.repo.trim().is_empty() {
+        return Err(PluginError::new(
+            error_code::INVALID_REQUEST,
+            "repository URL or local path is required",
+        ));
+    }
+    ensure_layout(plugins_dir).map_err(|e| {
+        PluginError::new(error_code::PLUGIN_FAULT, format!("create plugin dirs: {e}"))
+    })?;
+    let _ = clean_stale_staging(plugins_dir);
+
+    let (repo, rev) = split_repo_ref(opts);
+    let source_key = normalize_source(&repo);
+    let stage_root = cache_root(plugins_dir)
+        .join("staging")
+        .join(install_root_name());
+    let clone_dir = stage_root.join("repo");
+    fs::create_dir_all(&stage_root).map_err(|e| {
+        PluginError::new(
+            error_code::PLUGIN_FAULT,
+            format!("create staging {}: {e}", stage_root.display()),
+        )
+    })?;
+    let cleanup = StagingCleanup(stage_root.clone());
+
+    progress(&format!("cloning {repo}"));
+    git(&["clone", "--quiet", &repo, &clone_dir.to_string_lossy()], None)?;
+    if let Some(r) = &rev {
+        progress(&format!("checking out {r}"));
+        git(&["checkout", "--quiet", r], Some(&clone_dir))?;
+    }
+    let commit = git(&["rev-parse", "HEAD"], Some(&clone_dir))?;
+    if commit.len() < 40 || !commit.chars().all(|c| c.is_ascii_hexdigit()) {
+        return Err(PluginError::new(
+            error_code::LOAD_FAILED,
+            format!("git resolved an invalid commit `{commit}`"),
+        ));
+    }
+    let short_commit = &commit[..12.min(commit.len())];
+
+    let manifest_path = clone_dir.join("tarpi-plugin.toml");
+    let manifest_text = fs::read_to_string(&manifest_path).map_err(|e| {
+        PluginError::new(
+            error_code::INVALID_MANIFEST,
+            format!("missing readable tarpi-plugin.toml in repository: {e}"),
+        )
+    })?;
+    let manifest = PluginManifest::parse_toml(&manifest_text)?;
+    // Validate generated plugin id is safe to use as a path component.
+    validate_plugin_id(&manifest.id)?;
+
+    let cargo_toml = clone_dir.join("Cargo.toml");
+    if !cargo_toml.is_file() {
+        return Err(PluginError::new(
+            error_code::INVALID_MANIFEST,
+            "repository has no Cargo.toml",
+        ));
+    }
+
+    let log_rel = format!("cache/logs/{}-{}.log", manifest.id, short_commit);
+    let log_path = plugins_dir.join(&log_rel);
+    if let Some(parent) = log_path.parent() {
+        let _ = fs::create_dir_all(parent);
+    }
+    let mut log_file = fs::File::create(&log_path).map_err(|e| {
+        PluginError::new(
+            error_code::PLUGIN_FAULT,
+            format!("create build log {}: {e}", log_path.display()),
+        )
+    })?;
+
+    progress(&format!(
+        "building {} {} ({})",
+        manifest.id, manifest.version, short_commit
+    ));
+    let target_dir = cache_root(plugins_dir).join("target");
+    let mut cmd = Command::new("cargo");
+    cmd.current_dir(&clone_dir)
+        .arg("build")
+        .arg("--release")
+        .arg("--message-format=json-render-diagnostics")
+        .env("CARGO_TARGET_DIR", &target_dir);
+    if let Some(crate_name) = &manifest.crate_name {
+        cmd.arg("-p").arg(crate_name);
+    }
+    let out = cmd.output().map_err(|e| {
+        PluginError::new(
+            error_code::LOAD_FAILED,
+            format!("cannot run cargo (is Cargo installed?): {e}"),
+        )
+    })?;
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    let _ = writeln!(log_file, "stdout:\n{stdout}\nstderr:\n{stderr}");
+    if !out.status.success() {
+        let _ = writeln!(
+            log_file,
+            "build failed with status {}; log: {}",
+            out.status,
+            log_path.display()
+        );
+        return Err(PluginError::new(
+            error_code::LOAD_FAILED,
+            format!(
+                "cargo build failed for {}; see {}: {}",
+                manifest.id,
+                log_path.display(),
+                stderr.lines().rev().find(|l| !l.trim().is_empty()).unwrap_or("build failed")
+            ),
+        ));
+    }
+
+    // Locate the cdylib compiler artifact.
+    let mut cdylibs: Vec<PathBuf> = Vec::new();
+    for line in stdout.lines() {
+        let Ok(v) = serde_json::from_str::<serde_json::Value>(line) else {
+            continue;
+        };
+        if v.get("reason").and_then(|r| r.as_str()) != Some("compiler-artifact") {
+            continue;
+        }
+        let kinds = v
+            .pointer("/target/kind")
+            .and_then(|k| k.as_array())
+            .cloned()
+            .unwrap_or_default();
+        let is_cdylib = kinds.iter().any(|k| k.as_str() == Some("cdylib"));
+        if !is_cdylib {
+            continue;
+        }
+        if let Some(name) = &manifest.crate_name {
+            let pkg = v
+                .pointer("/package_id")
+                .and_then(|p| p.as_str())
+                .unwrap_or("");
+            // cargo package_id formats include `name@version` in newer cargo
+            // or `name version` in older cargo.
+            if !pkg.contains(&format!("{name}@")) && !pkg.contains(&format!("{name} ")) && !pkg.contains(&format!("/{name}")) && !pkg.starts_with(name) {
+                // fall through: still accept if only one cdylib exists
+            }
+        }
+        if let Some(files) = v.get("filenames").and_then(|f| f.as_array()) {
+            for f in files {
+                if let Some(s) = f.as_str() {
+                    let p = PathBuf::from(s);
+                    if is_dylib(&p) {
+                        cdylibs.push(p);
+                    }
+                }
+            }
+        }
+    }
+    cdylibs.sort();
+    cdylibs.dedup();
+    let artifact = if cdylibs.len() == 1 {
+        cdylibs.remove(0)
+    } else if cdylibs.is_empty() {
+        return Err(PluginError::new(
+            error_code::MISSING_ARTIFACT,
+            format!("cargo build produced no cdylib artifact for {}", manifest.id),
+        ));
+    } else {
+        return Err(PluginError::new(
+            error_code::MISSING_ARTIFACT,
+            format!(
+                "cargo build produced multiple cdylib artifacts for {}; set `crate = \"...\"` in tarpi-plugin.toml",
+                manifest.id
+            ),
+        ));
+    };
+
+    // Manifest/descriptor match before touching the registry: read only the
+    // descriptor symbol; plugin `create`/`init` are never invoked by add.
+    verify_descriptor(&artifact, &manifest)?;
+
+    let install_stage = stage_root.join("install");
+    fs::create_dir_all(install_stage.join("lib")).map_err(|e| {
+        PluginError::new(
+            error_code::PLUGIN_FAULT,
+            format!("create install staging: {e}"),
+        )
+    })?;
+    let lib_ext = artifact
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or("so");
+    let artifact_name = format!("plugin.{lib_ext}");
+    let staged_artifact = install_stage.join(&artifact_name);
+    copy_file(&artifact, &staged_artifact)?;
+    let artifact_sha = sha256_file(&staged_artifact).map_err(|e| {
+        PluginError::new(
+            error_code::PLUGIN_FAULT,
+            format!("checksum artifact: {e}"),
+        )
+    })?;
+
+    // Copy declared assets into lib/ beside the artifact. Look in the repo
+    // first, then next to the built cdylib, then in the build output root.
+    let build_out_dir = artifact.parent().unwrap_or(Path::new("."));
+    let mut assets: Vec<AssetRecord> = Vec::new();
+    for decl in &manifest.assets {
+        validate_relative_path(decl)?;
+        let normalized = decl.replace('\\', "/");
+        let candidates = [
+            clone_dir.join(&normalized),
+            build_out_dir.join(&normalized),
+            target_dir.join("release").join(&normalized),
+            target_dir.join(&normalized),
+        ];
+        let src = candidates
+            .into_iter()
+            .find(|p| p.is_file())
+            .ok_or_else(|| {
+                PluginError::new(
+                    error_code::MISSING_ARTIFACT,
+                    format!("declared asset `{decl}` was not produced by the build"),
+                )
+            })?;
+        let dest_rel = if normalized.starts_with("lib/") {
+            normalized.clone()
+        } else {
+            format!("lib/{}", normalized.trim_start_matches('/'))
+        };
+        validate_relative_path(&dest_rel)?;
+        let dest = install_stage.join(&dest_rel);
+        if let Some(parent) = dest.parent() {
+            fs::create_dir_all(parent).map_err(|e| {
+                PluginError::new(error_code::PLUGIN_FAULT, format!("asset dir: {e}"))
+            })?;
+        }
+        copy_file(&src, &dest)?;
+        let sha = sha256_file(&dest).map_err(|e| {
+            PluginError::new(error_code::PLUGIN_FAULT, format!("checksum asset: {e}"))
+        })?;
+        let size = fs::metadata(&dest).map(|m| m.len()).unwrap_or(0);
+        assets.push(AssetRecord {
+            path: dest_rel,
+            sha256: sha,
+            size,
+        });
+    }
+
+    let cargo_version = Command::new("cargo")
+        .arg("--version")
+        .output()
+        .ok()
+        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string());
+    let rustc_version = Command::new("rustc")
+        .arg("--version")
+        .output()
+        .ok()
+        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string());
+    let target = host_target_triple();
+    let build_meta = BuildMeta {
+        target,
+        profile: "release".into(),
+        cargo_version,
+        rustc_version,
+        built_at: now_unix_string(),
+        log_path: Some(log_rel.clone()),
+        cargo_lock: Some("Cargo.lock".into()),
+    };
+    // Archive manifest/build metadata and Cargo.lock beside the artifact.
+    let manifest_json = serde_json::to_string_pretty(&manifest).map_err(|e| {
+        PluginError::new(
+            error_code::PLUGIN_FAULT,
+            format!("serialize manifest: {e}"),
+        )
+    })?;
+    fs::write(install_stage.join("manifest.json"), manifest_json)
+        .map_err(|e| PluginError::new(error_code::PLUGIN_FAULT, format!("write manifest.json: {e}")))?;
+    let build_json = serde_json::to_string_pretty(&build_meta).map_err(|e| {
+        PluginError::new(
+            error_code::PLUGIN_FAULT,
+            format!("serialize build metadata: {e}"),
+        )
+    })?;
+    fs::write(install_stage.join("build.json"), build_json)
+        .map_err(|e| PluginError::new(error_code::PLUGIN_FAULT, format!("write build.json: {e}")))?;
+    let lock_src = clone_dir.join("Cargo.lock");
+    if lock_src.is_file() {
+        copy_file(&lock_src, &install_stage.join("Cargo.lock"))?;
+    }
+
+    // Commit under the registry lock: re-check conflicts against the current
+    // registry, move staged artifact into content-addressed store, update
+    // registry atomically, GC old artifacts.
+    let lock = RegistryLock::acquire(plugins_dir)?;
+    let mut reg = load_registry(plugins_dir)?;
+    let existing = reg.plugins.get(&manifest.id).cloned();
+    let mut kind = InstallKind::Installed;
+    let mut enabled = !opts.disabled;
+    if let Some(existing) = &existing {
+        let old_key = normalize_source(&existing.source);
+        if old_key != source_key && !opts.replace {
+            return Err(PluginError::new(
+                error_code::CONFLICT,
+                format!(
+                    "plugin id `{}` is already installed from {}; pass --replace to replace it from {}",
+                    manifest.id, existing.source, repo
+                ),
+            ));
+        }
+        if old_key != source_key {
+            kind = InstallKind::Replaced;
+        } else if existing.commit == commit && existing.version == manifest.version {
+            kind = InstallKind::Idempotent;
+        } else {
+            kind = InstallKind::Updated;
+        }
+        // Updates preserve the existing per-plugin enable flag.
+        enabled = existing.enabled;
+    }
+    let version_dir = format!("{}-{}", manifest.version, short_commit);
+    let install_rel = format!("store/{}/{}", manifest.id, version_dir);
+    let artifact_rel = format!("{}/{}", install_rel, artifact_name);
+    let install_abs = plugins_dir.join(&install_rel);
+    if let Some(parent) = install_abs.parent() {
+        fs::create_dir_all(parent)
+            .map_err(|e| PluginError::new(error_code::PLUGIN_FAULT, format!("create store: {e}")))?;
+    }
+
+    let entry = InstalledPlugin {
+        id: manifest.id.clone(),
+        version: manifest.version.clone(),
+        abi: manifest.abi,
+        name: manifest.name.clone(),
+        description: manifest.description.clone(),
+        source: repo.clone(),
+        requested_ref: rev.clone(),
+        commit: commit.clone(),
+        artifact: artifact_rel.clone(),
+        artifact_sha256: artifact_sha.clone(),
+        assets: assets.clone(),
+        install_dir: install_rel.clone(),
+        installed_at: now_unix_string(),
+        manifest: manifest.clone(),
+        build: build_meta,
+        enabled,
+    };
+
+    // Same commit idempotency: if the existing artifact is already in place
+    // and verifies, keep it rather than rewriting files.
+    let mut replaced_store = false;
+    if kind == InstallKind::Idempotent && existing.as_ref().is_some_and(|e| {
+        e.artifact == artifact_rel
+            && e.artifact_sha256 == artifact_sha
+            && e.install_dir == install_rel
+            && crate::registry::verify_entry(plugins_dir, e).is_ok()
+    }) {
+        // keep existing files; just ensure registry object stays unchanged
+    } else {
+        if install_abs.exists() {
+            fs::remove_dir_all(&install_abs).map_err(|e| {
+                PluginError::new(
+                    error_code::PLUGIN_FAULT,
+                    format!("replace existing artifact dir: {e}"),
+                )
+            })?;
+        }
+        move_dir(&install_stage, &install_abs)?;
+        replaced_store = true;
+    }
+    // Verify staged metadata against what will be recorded.
+    let verify_target = if replaced_store {
+        &entry
+    } else {
+        existing.as_ref().unwrap_or(&entry)
+    };
+    if let Err(e) = crate::registry::verify_entry(plugins_dir, verify_target) {
+        // Do not leave a broken store entry referenced by the registry.
+        if replaced_store {
+            let _ = fs::remove_dir_all(&install_abs);
+        }
+        return Err(e);
+    }
+
+    reg.plugins.insert(manifest.id.clone(), entry.clone());
+    if let Err(e) = save_registry(plugins_dir, &mut reg) {
+        if replaced_store {
+            let _ = fs::remove_dir_all(&install_abs);
+        }
+        return Err(e);
+    }
+    let _ = gc_store(plugins_dir, &reg);
+    drop(lock);
+    let _ = writeln!(log_file, "installed {} {} commit {}", manifest.id, manifest.version, commit);
+    drop(cleanup);
+
+    Ok(InstallOutcome {
+        id: manifest.id,
+        version: manifest.version,
+        commit,
+        kind,
+        source: repo,
+    })
+}
+
+fn is_dylib(path: &Path) -> bool {
+    matches!(
+        path.extension().and_then(|e| e.to_str()),
+        Some("so") | Some("dylib") | Some("dll")
+    )
+}
+
+fn copy_file(src: &Path, dst: &Path) -> Result<(), PluginError> {
+    if let Some(parent) = dst.parent() {
+        fs::create_dir_all(parent)
+            .map_err(|e| PluginError::new(error_code::PLUGIN_FAULT, format!("create dir: {e}")))?;
+    }
+    fs::copy(src, dst).map(|_| ()).map_err(|e| {
+        PluginError::new(
+            error_code::PLUGIN_FAULT,
+            format!("copy {} -> {}: {e}", src.display(), dst.display()),
+        )
+    })
+}
+
+fn move_dir(src: &Path, dst: &Path) -> Result<(), PluginError> {
+    if let Some(parent) = dst.parent() {
+        fs::create_dir_all(parent)
+            .map_err(|e| PluginError::new(error_code::PLUGIN_FAULT, format!("create dir: {e}")))?;
+    }
+    match fs::rename(src, dst) {
+        Ok(()) => Ok(()),
+        Err(_) => {
+            copy_dir_recursive(src, dst)?;
+            fs::remove_dir_all(src).ok();
+            Ok(())
+        }
+    }
+}
+
+fn copy_dir_recursive(src: &Path, dst: &Path) -> Result<(), PluginError> {
+    fs::create_dir_all(dst)
+        .map_err(|e| PluginError::new(error_code::PLUGIN_FAULT, format!("create dir: {e}")))?;
+    for ent in fs::read_dir(src)
+        .map_err(|e| PluginError::new(error_code::PLUGIN_FAULT, format!("read dir: {e}")))?
+    {
+        let ent = ent.map_err(|e| PluginError::new(error_code::PLUGIN_FAULT, format!("dir entry: {e}")))?;
+        let ty = ent.file_type().map_err(|e| PluginError::new(error_code::PLUGIN_FAULT, e.to_string()))?;
+        if ty.is_dir() {
+            copy_dir_recursive(&ent.path(), &dst.join(ent.file_name()))?;
+        } else if ty.is_file() {
+            copy_file(&ent.path(), &dst.join(ent.file_name()))?;
+        }
+    }
+    Ok(())
+}
+
+struct StagingCleanup(PathBuf);
+impl Drop for StagingCleanup {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+fn verify_descriptor(path: &Path, manifest: &PluginManifest) -> Result<(), PluginError> {
+    unsafe {
+        let lib = libloading::Library::new(path).map_err(|e| {
+            PluginError::new(
+                error_code::LOAD_FAILED,
+                format!("built cdylib cannot be opened: {e}"),
+            )
+        })?;
+        let sym: libloading::Symbol<unsafe extern "C" fn() -> *const tarpi_plugin_protocol::PluginDescriptor> =
+            lib.get(b"tarpi_plugin_v1\0").map_err(|e| {
+                PluginError::new(
+                    error_code::MISSING_SYMBOL,
+                    format!("built cdylib has no tarpi_plugin_v1 export: {e}"),
+                )
+            })?;
+        let desc = sym();
+        if desc.is_null() {
+            return Err(PluginError::new(
+                error_code::MISSING_SYMBOL,
+                "tarpi_plugin_v1 returned a null descriptor",
+            ));
+        }
+        let d = &*desc;
+        if d.abi_major != ABI_MAJOR {
+            return Err(PluginError::new(
+                error_code::ABI_MISMATCH,
+                format!(
+                    "descriptor ABI major {} does not match host ABI {}",
+                    d.abi_major, ABI_MAJOR
+                ),
+            ));
+        }
+        if d.abi_minor > ABI_MINOR {
+            return Err(PluginError::new(
+                error_code::ABI_MISMATCH,
+                format!(
+                    "plugin requires ABI minor {} but host supports {}",
+                    d.abi_minor, ABI_MINOR
+                ),
+            ));
+        }
+        let id = CStr::from_ptr(d.id).to_string_lossy();
+        let version = CStr::from_ptr(d.version).to_string_lossy();
+        if id != manifest.id {
+            return Err(PluginError::new(
+                error_code::INVALID_MANIFEST,
+                format!(
+                    "manifest id `{}` does not match descriptor id `{id}`",
+                    manifest.id
+                ),
+            ));
+        }
+        if version != manifest.version {
+            return Err(PluginError::new(
+                error_code::INVALID_MANIFEST,
+                format!(
+                    "manifest version `{}` does not match descriptor version `{version}`",
+                    manifest.version
+                ),
+            ));
+        }
+        if manifest.abi != d.abi_major {
+            return Err(PluginError::new(
+                error_code::ABI_MISMATCH,
+                format!(
+                    "manifest ABI {} does not match descriptor ABI {}",
+                    manifest.abi, d.abi_major
+                ),
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn host_target_triple() -> String {
+    std::env::var("TARPI_TARGET_TRIPLE").ok().or_else(|| {
+        let out = Command::new("rustc").arg("-vV").output().ok()?;
+        let text = String::from_utf8_lossy(&out.stdout);
+        text.lines()
+            .find_map(|l| l.strip_prefix("host: ").map(|s| s.trim().to_string()))
+    }).unwrap_or_else(|| format!("{}-{}", std::env::consts::OS, std::env::consts::ARCH))
+}
+
+/// Remove a plugin entry and artifact; keep data unless `purge`.
+pub fn remove_plugin(
+    plugins_dir: &Path,
+    id: &str,
+    purge: bool,
+) -> Result<InstalledPlugin, PluginError> {
+    validate_plugin_id(id)?;
+    let _lock = RegistryLock::acquire(plugins_dir)?;
+    let mut reg = load_registry(plugins_dir)?;
+    let Some(entry) = reg.plugins.remove(id) else {
+        return Err(PluginError::new(
+            error_code::NOT_FOUND,
+            format!("plugin `{id}` is not installed"),
+        ));
+    };
+    save_registry(plugins_dir, &mut reg)?;
+    if let Ok(dir) = crate::registry::resolve_relative(plugins_dir, &entry.install_dir, "store/") {
+        let _ = fs::remove_dir_all(&dir);
+    }
+    if purge {
+        let data = data_root(plugins_dir).join(id);
+        if data.exists() {
+            fs::remove_dir_all(&data).map_err(|e| {
+                PluginError::new(
+                    error_code::PLUGIN_FAULT,
+                    format!("purge plugin data {}: {e}", data.display()),
+                )
+            })?;
+        }
+    }
+    let _ = gc_store(plugins_dir, &reg);
+    Ok(entry)
+}
+
+pub fn set_master_enabled(plugins_dir: &Path, enabled: bool) -> Result<(), PluginError> {
+    let _lock = RegistryLock::acquire(plugins_dir)?;
+    let mut reg = load_registry(plugins_dir)?;
+    reg.enabled = enabled;
+    save_registry(plugins_dir, &mut reg)?;
+    Ok(())
+}
+
+pub fn set_plugin_enabled(
+    plugins_dir: &Path,
+    id: &str,
+    enabled: bool,
+) -> Result<InstalledPlugin, PluginError> {
+    validate_plugin_id(id)?;
+    let _lock = RegistryLock::acquire(plugins_dir)?;
+    let mut reg = load_registry(plugins_dir)?;
+    let Some(entry) = reg.plugins.get_mut(id) else {
+        return Err(PluginError::new(
+            error_code::NOT_FOUND,
+            format!("plugin `{id}` is not installed"),
+        ));
+    };
+    entry.enabled = enabled;
+    let out = entry.clone();
+    save_registry(plugins_dir, &mut reg)?;
+    Ok(out)
+}
+
+pub fn list_with_health(
+    plugins_dir: &Path,
+) -> Result<Vec<(InstalledPlugin, Health)>, PluginError> {
+    let reg = load_registry(plugins_dir)?;
+    Ok(reg
+        .plugins
+        .values()
+        .map(|e| (e.clone(), crate::registry::entry_health(plugins_dir, e)))
+        .collect())
+}
+
+/// Ensure a plugin data directory exists and return it.
+pub fn plugin_data_dir(plugins_dir: &Path, id: &str) -> Result<PathBuf, PluginError> {
+    validate_plugin_id(id)?;
+    let dir = data_root(plugins_dir).join(id);
+    fs::create_dir_all(&dir).map_err(|e| {
+        PluginError::new(
+            error_code::PLUGIN_FAULT,
+            format!("create plugin data dir {}: {e}", dir.display()),
+        )
+    })?;
+    Ok(dir)
+}
+
+/// Read the raw registry source path for diagnostics.
+pub fn registry_display(plugins_dir: &Path) -> String {
+    registry_path(plugins_dir).display().to_string()
+}
+
+/// Sort install metadata for deterministic list output.
+pub fn sorted_entries(reg: &PluginRegistry) -> Vec<&InstalledPlugin> {
+    let mut v: Vec<&InstalledPlugin> = reg.plugins.values().collect();
+    v.sort_by(|a, b| a.id.cmp(&b.id));
+    v
+}
+
+/// Build a map of installed plugins for callers that need lookup.
+pub fn entries_map(reg: &PluginRegistry) -> BTreeMap<String, InstalledPlugin> {
+    reg.plugins.clone()
+}
+
+/// Remove all files under cache/staging (used by tests and recovery).
+pub fn clear_staging(plugins_dir: &Path) -> usize {
+    let dir = cache_root(plugins_dir).join("staging");
+    let mut n = 0;
+    if let Ok(rd) = fs::read_dir(&dir) {
+        for ent in rd.flatten() {
+            if fs::remove_dir_all(ent.path()).is_ok() {
+                n += 1;
+            }
+        }
+    }
+    n
+}
+
+// Public helper used by tests and the CLI install path.
+pub fn plugins_store_root(plugins_dir: &Path) -> PathBuf {
+    store_root(plugins_dir)
+}

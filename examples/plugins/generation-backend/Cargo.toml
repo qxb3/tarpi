@@ -1,0 +1,11 @@
+[package]
+name = "example-generation-backend"
+version = "0.1.0"
+edition = "2021"
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+tarpi-plugin = { path = "../../../crates/tarpi-plugin" }
+serde_json = "1"

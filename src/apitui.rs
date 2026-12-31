@@ -92,6 +92,86 @@ fn address_locked(kind: &str) -> bool {
     })
 }
 
+
+fn intern(s: &str) -> &'static str {
+    use std::collections::HashMap;
+    use std::sync::{Mutex, OnceLock};
+    static INTERN: OnceLock<Mutex<HashMap<String, &'static str>>> = OnceLock::new();
+    let map = INTERN.get_or_init(|| Mutex::new(HashMap::new()));
+    let mut g = map.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(v) = g.get(s) {
+        return *v;
+    }
+    let leaked: &'static str = Box::leak(s.to_string().into_boxed_str());
+    g.insert(s.to_string(), leaked);
+    leaked
+}
+
+fn plugin_backend_defs(services: &Arc<Services>, conn: &Connection) -> Vec<ParamDef> {
+    let mut defs = conn.provider().map(|p| p.params()).unwrap_or_default();
+    let backend = if conn.backend.is_empty() {
+        conn.params
+            .get("backend")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string()
+    } else {
+        conn.backend.clone()
+    };
+    if backend.is_empty() {
+        return defs;
+    }
+    let rt = match services.plugin_runtime() {
+        Some(rt) => rt,
+        None => return defs,
+    };
+    let g = rt.lock().unwrap_or_else(|e| e.into_inner());
+    let Some((idx, reg)) = g.runtime.find_generation_backend(&backend) else {
+        return defs;
+    };
+    let _ = idx;
+    for field in &reg.settings_schema {
+        if field.key == "backend"
+            || field.key == "model"
+            || field.key == "max_context"
+            || field.key == "amount_gen"
+            || field.key == "api_key"
+        {
+            continue;
+        }
+        let kind = match field.kind {
+            tarpi_plugin_protocol::SettingKind::Bool => ParamKind::Toggle {
+                default: field.default.as_bool().unwrap_or(false),
+            },
+            tarpi_plugin_protocol::SettingKind::Integer => ParamKind::Number {
+                default: field.default.as_i64().unwrap_or(0),
+            },
+            tarpi_plugin_protocol::SettingKind::Number => ParamKind::Slider {
+                min: 0.0,
+                max: 1000.0,
+                step: 1.0,
+                default: field.default.as_f64().unwrap_or(0.0),
+            },
+            _ => ParamKind::Text {
+                default: intern(
+                    field
+                        .default
+                        .as_str()
+                        .unwrap_or(""),
+                ),
+            },
+        };
+        defs.push(ParamDef {
+            key: intern(&field.key),
+            label: intern(&field.label),
+            group: "Plugin backend",
+            help: intern(&field.description),
+            kind,
+        });
+    }
+    defs
+}
+
 /// Rows of the grouped provider picker visible at once (headers and blank
 /// spacers included).
 const PICK_KIND_VISIBLE: usize = 14;
@@ -355,11 +435,15 @@ impl Tui {
 
     /// Recompute the settings list for the selected connection.
     fn rebuild(&mut self) {
-        self.defs = self
-            .conn()
-            .and_then(|c| c.provider())
-            .map(|p| p.params())
-            .unwrap_or_default();
+        self.defs = if let Some(c) = self.conn() {
+            if c.kind == "plugin" {
+                plugin_backend_defs(&self.services, c)
+            } else {
+                c.provider().map(|p| p.params()).unwrap_or_default()
+            }
+        } else {
+            Vec::new()
+        };
         self.rows.clear();
         if self.conn().is_some() {
             self.rows.push(Row::Header("Connection"));
@@ -536,6 +620,10 @@ impl Tui {
         if d.key == "model" {
             self.invalidate_probe();
             self.update_model_limits();
+        }
+        if d.key == "backend" {
+            self.invalidate_probe();
+            self.rebuild();
         }
     }
 
@@ -1229,8 +1317,30 @@ impl Tui {
         self.testing = true;
         let tx = self.tx.clone();
         let http = self.services.http.clone();
+        let svc = self.services.clone();
         self.services.spawn_service(async move {
-            let res = conn::probe(&http, &c).await.map_err(|e| format!("{:#}", e));
+            let res = if c.kind == "plugin" {
+                let svc2 = svc.clone();
+                let c2 = c.clone();
+                let r = tokio::task::spawn_blocking(move || {
+                    crate::plugins::backend::probe_connection_sync(&svc2, &c2)
+                })
+                .await;
+                match r {
+                    Ok(Ok(info)) => Ok(Info {
+                        model: info
+                            .get("message")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("plugin backend ready")
+                            .to_string(),
+                        n_ctx: None,
+                    }),
+                    Ok(Err(e)) => Err(e),
+                    Err(e) => Err(format!("probe task failed: {e}")),
+                }
+            } else {
+                conn::probe(&http, &c).await.map_err(|e| format!("{:#}", e))
+            };
             let _ = tx.send((req, res)).await;
         });
     }
@@ -3300,7 +3410,7 @@ mod tests {
         assert!(titles.contains(&"Gateways and routers"));
         assert!(titles.contains(&"Local / self-hosted"));
         let generic: Vec<&str> = groups[0].1.iter().map(|p| p.kind()).collect();
-        assert_eq!(generic, ["openai", "chat"]);
+        assert_eq!(generic, ["openai", "chat", "plugin"]);
         assert!(groups[0]
             .1
             .iter()

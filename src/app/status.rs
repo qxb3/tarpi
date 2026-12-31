@@ -88,6 +88,7 @@ impl App {
         self.ui.status = Some((msg.into(), is_error, Instant::now()));
     }
 
+
     /// Text and "is error" flag for the bottom status line.
     /// Where the backend can tokenize: only through the standalone connection.
     pub(super) fn token_backend(&self) -> Option<tokens::Backend> {

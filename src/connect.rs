@@ -95,14 +95,33 @@ struct ConnectCli {
     #[arg(long)]
     local_api: bool,
 
-    /// Provider for this run: `server` or `git` (overrides `sync: use:`).
-    #[arg(long = "use", value_name = "PROVIDER", value_parser = ["server", "git"])]
+    /// Provider for this run: `server` or a loaded sync plugin provider id (overrides `sync: use:`).
+    #[arg(long = "use", value_name = "PROVIDER")]
     provider: Option<String>,
 }
 
 /// The server's address as `host:port` (the default port is added when there
 /// is none; a leading `http://` or `tcp://`, as older versions of this setting
 /// were written, is ignored).
+fn copy_dir_seed(src: &std::path::Path, dst: &std::path::Path) {
+    let Ok(rd) = std::fs::read_dir(src) else { return };
+    let _ = std::fs::create_dir_all(dst);
+    for e in rd.flatten() {
+        let name = e.file_name();
+        let Some(name) = name.to_str() else { continue };
+        if name.ends_with(".tmp") || name.contains(".conflict-") {
+            continue;
+        }
+        let s = e.path();
+        let d = dst.join(name);
+        if s.is_dir() {
+            copy_dir_seed(&s, &d);
+        } else if s.is_file() {
+            let _ = std::fs::copy(&s, &d);
+        }
+    }
+}
+
 fn normalize(address: &str) -> String {
     let t = address.trim().trim_end_matches('/');
     let rest = t.split_once("://").map(|(_, r)| r).unwrap_or(t);
@@ -408,10 +427,21 @@ pub struct Client {
     clean_api_keys: bool,
     state: HashMap<String, String>,
     scanner: Arc<std::sync::Mutex<Scanner>>,
+    services: Arc<crate::services::Services>,
+    /// Optional plugin category items negotiated via additive `extra_items`.
+    extra_items: Vec<String>,
 }
 
 impl Client {
-    fn new(addr: String, rpc: Rpc, root: PathBuf, scope: Scope, clean_api_keys: bool) -> Client {
+    fn new(
+        addr: String,
+        rpc: Rpc,
+        root: PathBuf,
+        scope: Scope,
+        clean_api_keys: bool,
+        services: Arc<crate::services::Services>,
+        extra_items: Vec<String>,
+    ) -> Client {
         let state = std::fs::read_to_string(root.join(".sync-state.json"))
             .ok()
             .and_then(|t| serde_json::from_str::<HashMap<String, String>>(&t).ok())
@@ -424,6 +454,33 @@ impl Client {
             scope,
             clean_api_keys,
             state,
+            services,
+            extra_items,
+        }
+    }
+
+    fn is_extra_path(&self, rel: &str) -> bool {
+        crate::plugins::sync::category_path_allowed(rel, &self.extra_items)
+    }
+
+    fn allowed_path(&self, rel: &str) -> bool {
+        self.scope.includes(rel) || self.is_extra_path(rel)
+    }
+
+    fn local_path(&self, rel: &str) -> PathBuf {
+        if self.is_extra_path(rel) {
+            crate::plugins::sync::category_local_path(&self.services, rel)
+                .unwrap_or_else(|| to_fs(&self.root, rel))
+        } else {
+            to_fs(&self.root, rel)
+        }
+    }
+
+    fn clean_for(&self, rel: &str, bytes: &[u8]) -> Vec<u8> {
+        if self.is_extra_path(rel) {
+            crate::plugins::sync::clean_category_bytes(&self.services, rel, bytes)
+        } else {
+            crate::mirror::clean_sync_bytes(rel, bytes, self.clean_api_keys)
         }
     }
 
@@ -442,8 +499,15 @@ impl Client {
         let files = m
             .files
             .into_iter()
-            .filter(|e| valid_path(&e.path) && self.scope.includes(&e.path))
+            .filter(|e| {
+                (valid_path(&e.path) && self.scope.includes(&e.path))
+                    || self.is_extra_path(&e.path)
+            })
             .map(|e| (e.path.clone(), e))
+            .collect();
+        let unreadable = unreadable
+            .into_iter()
+            .filter(|p| self.allowed_path(p))
             .collect();
         Ok((files, unreadable))
     }
@@ -514,9 +578,11 @@ impl Client {
 
     async fn pull(&mut self, rel: &str) -> Result<()> {
         let (bytes, mtime) = self.download(rel).await?;
-        let dest = to_fs(&self.root, rel);
-        let cleaned = is_sync_cleaned_file(rel, self.clean_api_keys);
-        let write_bytes = if cleaned {
+        let dest = self.local_path(rel);
+        let cleaned = self.is_extra_path(rel) || is_sync_cleaned_file(rel, self.clean_api_keys);
+        let write_bytes = if self.is_extra_path(rel) {
+            bytes.clone()
+        } else if cleaned {
             let old = std::fs::read(&dest).ok();
             merge_sync_bytes(rel, old.as_deref(), &bytes, self.clean_api_keys)
         } else {
@@ -530,7 +596,7 @@ impl Client {
     }
 
     async fn push(&mut self, rel: &str, remote_hash: Option<String>) -> Result<()> {
-        let path = to_fs(&self.root, rel);
+        let path = self.local_path(rel);
         let (bytes, mtime) = {
             let p = path.clone();
             tokio::task::spawn_blocking(move || -> Result<(Vec<u8>, u64)> {
@@ -544,7 +610,9 @@ impl Client {
             .await
             .map_err(|e| anyhow!(e))??
         };
-        let send_bytes = if is_sync_cleaned_file(rel, self.clean_api_keys) {
+        let send_bytes = if self.is_extra_path(rel) {
+            self.clean_for(rel, &bytes)
+        } else if is_sync_cleaned_file(rel, self.clean_api_keys) {
             clean_sync_bytes(rel, &bytes, self.clean_api_keys)
         } else {
             bytes
@@ -563,7 +631,7 @@ impl Client {
 
     /// Keep this device's version of a file before the server's replaces it.
     async fn backup_local(&self, rel: &str) -> Result<()> {
-        let path = to_fs(&self.root, rel);
+        let path = self.local_path(rel);
         let rel_owned = rel.to_string();
         tokio::task::spawn_blocking(move || crate::mirror::backup_to_conflict(&path))
             .await
@@ -575,12 +643,36 @@ impl Client {
     /// Keep the server's version of a file here before this device's replaces it.
     async fn backup_remote(&self, rel: &str) -> Result<()> {
         let (bytes, _) = self.download(rel).await?;
-        let path = to_fs(&self.root, rel);
+        let path = self.local_path(rel);
         tokio::task::spawn_blocking(move || crate::mirror::write_conflict_copy(&path, &bytes))
             .await
             .map_err(|e| anyhow!(e))?
             .map(|_| ())
             .map_err(|e| e.context(format!("keeping the server's copy of {}", rel)))
+    }
+
+    async fn local_unchanged(&self, rel: &str, expected: Option<&str>) -> bool {
+        let path = self.local_path(rel);
+        let services = self.services.clone();
+        let rel_owned = rel.to_string();
+        let extra = self.is_extra_path(rel);
+        let clean_api = self.clean_api_keys;
+        let expected_owned = expected.map(str::to_string);
+        tokio::task::spawn_blocking(move || {
+            let Ok(bytes) = std::fs::read(&path) else {
+                return expected_owned.is_none();
+            };
+            let cleaned = if extra {
+                crate::plugins::sync::clean_category_bytes(&services, &rel_owned, &bytes)
+            } else if is_sync_cleaned_file(&rel_owned, clean_api) {
+                clean_sync_bytes(&rel_owned, &bytes, clean_api)
+            } else {
+                bytes
+            };
+            Some(hash_bytes(&cleaned).as_str()) == expected_owned.as_deref()
+        })
+        .await
+        .unwrap_or(false)
     }
 
     async fn apply(
@@ -604,12 +696,9 @@ impl Client {
                 // while to arrive): if this device changed the file since, the
                 // download would wipe that change out. Leave it; the next
                 // round sees both versions and settles it as a conflict.
-                if !copy_unchanged_for(
-                    &to_fs(&self.root, &p),
-                    &p,
-                    local.get(&p).map(|e| e.hash.as_str()),
-                    self.clean_api_keys,
-                ) {
+                if !self.local_unchanged(&p, local.get(&p).map(|e| e.hash.as_str()))
+                    .await
+                {
                     return Ok(());
                 }
                 self.pull(&p).await?;
@@ -619,12 +708,9 @@ impl Client {
                 // Same race guard as a plain pull: a file saved here after the
                 // listing must not be replaced (even with a conflict copy of
                 // the newest content) by the round that made the listing.
-                if !copy_unchanged_for(
-                    &to_fs(&self.root, &p),
-                    &p,
-                    local.get(&p).map(|e| e.hash.as_str()),
-                    self.clean_api_keys,
-                ) {
+                if !self.local_unchanged(&p, local.get(&p).map(|e| e.hash.as_str()))
+                    .await
+                {
                     return Ok(());
                 }
                 self.backup_local(&p).await?;
@@ -635,18 +721,10 @@ impl Client {
             Action::DeleteLocal(p) => {
                 // Same reason as for a download: never delete a file that was
                 // changed here after the listing (a chat that just got a new message).
-                let dest = to_fs(&self.root, &p);
-                let unchanged = {
-                    let d = dest.clone();
-                    let want = local.get(&p).map(|e| e.hash.clone());
-                    let rel = p.clone();
-                    let clean = self.clean_api_keys;
-                    tokio::task::spawn_blocking(move || {
-                        copy_unchanged_for(&d, &rel, want.as_deref(), clean)
-                    })
-                    .await
-                    .unwrap_or(false)
-                };
+                let dest = self.local_path(&p);
+                let unchanged = self
+                    .local_unchanged(&p, local.get(&p).map(|e| e.hash.as_str()))
+                    .await;
                 if !unchanged {
                     return Ok(());
                 }
@@ -696,7 +774,7 @@ impl Client {
             .map(|d| crate::mirror::SyncLock::acquire(&d.join(".sync.lock")))
             .transpose()?;
         let (remote, remote_unreadable) = self.remote_manifest().await?;
-        if remote.is_empty() && self.state.keys().any(|p| self.scope.includes(p)) {
+        if remote.is_empty() && self.state.keys().any(|p| self.allowed_path(p)) {
             bail!(
                 "the server lists no files, but this copy has been in step with it before; \
                  nothing is deleted (is tarpi serve using another config folder?)"
@@ -705,10 +783,12 @@ impl Client {
         let sc = self.scanner.clone();
         let root = self.root.clone();
         let clean = self.clean_api_keys;
+        let services = self.services.clone();
+        let extra_items = self.extra_items.clone();
         let (found, local_unreadable) = tokio::task::spawn_blocking(move || {
             let mut scanner = sc.lock().unwrap_or_else(|e| e.into_inner());
             let mut found = scanner.scan();
-            let unreadable = scanner.unreadable();
+            let mut unreadable = scanner.unreadable();
             for e in &mut found {
                 if is_sync_cleaned_file(&e.path, clean) {
                     if let Ok(raw) = std::fs::read(to_fs(&root, &e.path)) {
@@ -717,6 +797,12 @@ impl Client {
                         e.size = cleaned.len() as u64;
                     }
                 }
+            }
+            if !extra_items.is_empty() {
+                let (extra, extra_bad) =
+                    crate::plugins::sync::scan_selected_categories(&services, &extra_items, clean);
+                found.extend(extra);
+                unreadable.extend(extra_bad);
             }
             (found, unreadable)
         })
@@ -733,12 +819,19 @@ impl Client {
         // server's files are simply downloaded again.
         if local.is_empty()
             && local_unreadable.is_empty()
-            && self.state.keys().any(|p| self.scope.includes(p))
+            && self.state.keys().any(|p| self.allowed_path(p))
         {
             // Forget only what this scope covers: entries for kinds the
             // server no longer offers stay remembered (and untouched), so
             // offering them again later resumes where it left off.
-            self.state.retain(|p, _| !self.scope.includes(p));
+            let extra_items = self.extra_items.clone();
+            let scope = self.scope;
+            let services = self.services.clone();
+            self.state.retain(|p, _| {
+                !(scope.includes(p)
+                    || crate::plugins::sync::category_path_allowed(p, &extra_items))
+            });
+            let _ = services;
         }
 
         // Files either side has but could not read are neither deleted nor
@@ -749,7 +842,7 @@ impl Client {
         // Only the offered kinds are ever acted on. A path remembered from
         // an earlier, wider offer is left exactly as it is (not settled,
         // not deleted) while the server does not offer it.
-        actions.retain(|a| self.scope.includes(a.path()) && !is_skipped(&skip, a.path()));
+        actions.retain(|a| self.allowed_path(a.path()) && !is_skipped(&skip, a.path()));
         let mut stats = Stats {
             pulled: 0,
             pushed: 0,
@@ -901,6 +994,15 @@ async fn open(
     services: &std::sync::Arc<crate::services::Services>,
 ) -> Result<Client> {
     let cfg = config::load()?;
+    match crate::plugins::hooks::headless_hook(
+        &services,
+        "connect.before",
+        json!({"argv_use": std::env::args().collect::<Vec<_>>().iter().position(|a| a == "--use").map(|i| std::env::args().nth(i + 1)).flatten()}),
+        true,
+    ) {
+        tarpi_plugin_protocol::HookOutcome::Cancel { reason } => bail!("{reason}"),
+        _ => {}
+    }
     let sync = cfg.sync();
     let address = sync
         .serve_url
@@ -952,6 +1054,13 @@ async fn open(
     // anything reads the data, so a kind that is not offered keeps this
     // device's own file.
     let scope = effective_scope(offered_scope(&hello.head)?, local_api);
+    let peer_extra: Vec<String> = hello
+        .head
+        .get("extra_items")
+        .and_then(|v| v.as_array())
+        .map(|a| a.iter().filter_map(|x| x.as_str().map(str::to_string)).collect())
+        .unwrap_or_default();
+    let extra_items = crate::plugins::sync::negotiate_extra_items(services, &peer_extra);
     config::set_api_local(!scope.api);
     config::set_formatting_shared(scope.formatting);
     config::set_config_shared(scope.config);
@@ -1010,14 +1119,22 @@ async fn open(
             "warning: the server has sync.server.clean_api_keys false: raw API keys in api.yaml/embeddings.yaml are synced over this link"
         );
     }
-    Ok(Client::new(addr, rpc, root, scope, clean_api_keys))
+    Ok(Client::new(
+        addr,
+        rpc,
+        root,
+        scope,
+        clean_api_keys,
+        services.clone(),
+        extra_items,
+    ))
 }
 
 /// What `connect::run` chose to do: start the server provider's session or
 /// the Git provider's session.
 pub enum ConnectRun {
     Session(Session),
-    Git(crate::gitsync::Session),
+    Plugin(crate::plugins::sync::PluginSyncSession),
 }
 
 /// Connect, bring the local copy up to date, and start keeping it in step.
@@ -1027,7 +1144,10 @@ pub async fn run(services: std::sync::Arc<crate::services::Services>) -> Result<
     // argv is `tarpi connect ...`; drop the program name so "connect" plays
     // the part of the binary name in clap's messages.
     // `tarpi c` is short for `tarpi connect`; usage texts should say the long name.
-    let mut argv: Vec<String> = std::env::args().skip(1).collect();
+    let mut argv: Vec<String> = std::env::args()
+        .skip(1)
+        .filter(|a| a != "--disable-plugins" && !a.starts_with("--disable-plugins="))
+        .collect();
     if let Some(first) = argv.first_mut() {
         if first == "c" {
             *first = "connect".to_string();
@@ -1040,31 +1160,81 @@ pub async fn run(services: std::sync::Arc<crate::services::Services>) -> Result<
         .provider
         .clone()
         .unwrap_or_else(|| sync.use_provider.clone());
-    if which == "git" {
-        if !sync.git.is_configured() {
-            bail!(
-                "--use git: `sync.git.remote` is not set in config.yaml (add sync: git: remote: ...)"
-            );
+    if which != "server" {
+        if !crate::plugins::sync::provider_available(&services, &which) {
+            bail!("{}", crate::plugins::sync::missing_provider_guidance(&which));
         }
-        // A Git connect session works on its own copy of the repository data
-        // (under `remote/git-<hash>`), not on this device's `~/.config/tarpi`:
-        // plain local sessions and connected sessions stay separate, and a
-        // local delete does not remove the chat from the repository.
         let local =
             config::local_dir().ok_or_else(|| anyhow!("no config directory on this system"))?;
-        let copy_root = crate::gitsync::connect_root(&local, &sync.git);
+        let (copy_root, _local, _paths, _config) =
+            crate::plugins::sync::prepare_connect_copy(&services, &cfg, &which)
+                .map_err(|e| anyhow!("{e}"))?;
         std::fs::create_dir_all(&copy_root)
             .with_context(|| format!("creating {}", copy_root.display()))?;
-        config::set_data_dir(copy_root);
+        // Seed an empty connect copy from this device's own data (existing
+        // repository data always wins once the first round runs).
+        let empty = std::fs::read_dir(&copy_root)
+            .map(|mut d| d.next().is_none())
+            .unwrap_or(false);
+        if empty {
+            let local_root = config::StorageRoot::for_root(local.clone());
+            if let Some(data_dir) = local_root.data_root() {
+                if data_dir != copy_root {
+                    for name in [
+                        "characters",
+                        "chats",
+                        "lorebooks",
+                        "persona",
+                        "presets",
+                        "api.yaml",
+                        "formatting.yaml",
+                        "system-prompt.jsonl",
+                        "vector-memory.yaml",
+                        "embeddings.yaml",
+                        "config.yaml",
+                        "command_history",
+                        "global-variables.json",
+                    ] {
+                        let src = data_dir.join(name);
+                        let dst = copy_root.join(name);
+                        if src.is_file() {
+                            let _ = std::fs::copy(&src, &dst);
+                        } else if src.is_dir() {
+                            copy_dir_seed(&src, &dst);
+                        }
+                    }
+                }
+            }
+        }
+        config::set_data_dir(copy_root.clone());
         services.set_root(config::storage_root());
-        // The repository's `.item-settings` drives the shared/API/config
-        // flags once the initial round has loaded it.
+        println!("Syncing with provider {which} ...");
+        let stats = crate::plugins::sync::sync_round(
+            &services,
+            &cfg,
+            &which,
+            crate::plugins::sync::SyncMode::Once,
+            Some(&copy_root),
+            "connect",
+            None,
+        )
+        .map_err(|e| anyhow!("{e}"))?;
+        for w in &stats.warnings {
+            eprintln!("warning: {w}");
+        }
+        crate::plugins::sync::apply_connect_scope(&services, &stats.scope_names);
+        println!("{}", stats.describe());
         let session =
-            crate::gitsync::start_session(services.clone(), &cfg, true, true, Some(local), true)
-                .await?;
+            crate::plugins::sync::start_background(services.clone(), &cfg, &which, false).await?;
+        let _ = crate::plugins::hooks::headless_hook(
+            &services,
+            "connect.after",
+            json!({"provider": which, "ok": session.is_some()}),
+            true,
+        );
         return match session {
-            Some(s) => Ok(ConnectRun::Git(s)),
-            None => bail!("--use git: `sync.git.remote` is not set in config.yaml"),
+            Some(s) => Ok(ConnectRun::Plugin(s)),
+            None => bail!("sync provider `{which}` could not start a background session"),
         };
     }
     let mut client = open(cli.token.clone(), cli.local_api, &services).await?;
@@ -1096,7 +1266,7 @@ pub async fn run(services: std::sync::Arc<crate::services::Services>) -> Result<
             .expect("connect runs on the tokio runtime")
     };
 
-    if client.scope.names().is_empty() {
+    if client.scope.names().is_empty() && client.extra_items.is_empty() {
         println!("Syncing with {} (the server offers nothing) ...", addr);
     } else {
         println!(
@@ -1179,6 +1349,12 @@ pub async fn run(services: std::sync::Arc<crate::services::Services>) -> Result<
         })
         .expect("connect runs on the tokio runtime");
 
+    let _ = crate::plugins::hooks::headless_hook(
+        &services,
+        "connect.after",
+        json!({"provider": "server", "ok": true}),
+        true,
+    );
     Ok(ConnectRun::Session(Session {
         client,
         rpc,
@@ -1263,7 +1439,8 @@ mod tests {
         assert_eq!(cli.provider.as_deref(), Some("git"));
         let cli = ConnectCli::parse_from(["connect", "--use=server"]);
         assert_eq!(cli.provider.as_deref(), Some("server"));
-        assert!(ConnectCli::try_parse_from(["connect", "--use", "bogus"]).is_err());
+        let bogus = ConnectCli::try_parse_from(["connect", "--use", "bogus"]).unwrap();
+        assert_eq!(bogus.provider.as_deref(), Some("bogus"));
         assert!(ConnectCli::try_parse_from(["connect", "--migrate"]).is_err());
     }
 
@@ -1364,7 +1541,16 @@ mod tests {
             [(rel.to_string(), entry(b"one"))].into_iter().collect();
         let remote: HashMap<String, Entry> =
             [(rel.to_string(), entry(b"remote"))].into_iter().collect();
-        let mut client = Client::new("test".into(), rpc, root.clone(), Scope::ALL, false);
+        let services = Arc::new(crate::services::Services::new().unwrap());
+        let mut client = Client::new(
+            "test".into(),
+            rpc,
+            root.clone(),
+            Scope::ALL,
+            false,
+            services,
+            Vec::new(),
+        );
         // A local save landed after this round's listing was made.
         std::fs::write(&path, b"two").unwrap();
         let mut stats = Stats {

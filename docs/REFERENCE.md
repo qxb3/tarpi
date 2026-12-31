@@ -54,7 +54,8 @@ tarpi tarpi -l           # list Tarpi's chats
 tarpi import-st <url>    # copy characters, chats, personas, prompts and presets from SillyTavern
 tarpi serve              # share your data with other devices (short: s)
 tarpi connect [token]    # sync with the provider chosen by `sync: use:` (short: c)
-tarpi git-sync           # sync local data with the Git repository set under `sync.git:`
+tarpi git-sync           # sync via the git plugin (requires tarpi-git-sync)
+tarpi sync [--provider <id>] [--once|--pull|--push|--status|--set-items]
 ```
 
 Character names match the card name or file name, ignoring case. A unique part of the name is enough. Chats are numbered per character (`Tarpi01`, `Tarpi02`, ...), and you can give a number, an exact name, or part of a name.
@@ -692,7 +693,7 @@ Changes save immediately to `~/.config/tarpi/embeddings.yaml`, which `serve` and
 | **LocalM2v** | Model file | The path to a Model2Vec `.m2v` file that you supply. `~` expands to your home folder. tarpi never downloads models. |
 | | Status | Shows `ready · <dims> dims · <size> MiB`, or a clear error about the path or header. |
 | **LocalOnnx** | Model file | The path to an ONNX model file or directory containing `onnx/model.onnx` (or another `*.onnx`), plus `tokenizer.json` and optional `config.json` / `1_Pooling/config.json`. `~` expands to your home folder. tarpi never downloads models. |
-| | Runtime | `Tract` and/or `ONNX Runtime`, depending on the Cargo features compiled in (`tract`, `onnx`, or both). Default is `Tract` when `tract` is compiled (or when neither feature is set), otherwise `ONNX Runtime`; a feature-gated `onnx` build defaults to `ONNX Runtime`. Tract is pure Rust (CPU and experimental tract-wgpu GPU; Android uses the temporary `tarpi-tract-wgpu` fork). ONNX Runtime uses the official ONNX Runtime library with a mature CPU path and a WebGPU GPU provider on supported desktop targets, and a system-installed ONNX Runtime library on Android/Termux and other dynamic targets. With no runtime feature compiled, LocalOnnx is not offered for new connections and saved LocalOnnx connections report unavailable. |
+| | Runtime | `Tract` and/or `ONNX Runtime`, available when the corresponding runtime plugin (`tarpi-tract-embed` / `tarpi-onnx-embed`) is installed and enabled. With no runtime plugin loaded, LocalOnnx is not offered for new connections and saved LocalOnnx connections report unavailable with guidance. |
 | | Device | `CPU` (default) or `GPU`. GPU uses WebGPU (Vulkan, Metal or Direct3D 12) through the selected Runtime. A GPU choice requires a compatible device and driver; CPU always works. On Android/Termux, Tract GPU automatically uses Vulkan and needs no extra Termux package when the device's vendor Vulkan driver works; Turnip is optional on Adreno. |
 | | Status | Shows `ready · <dims> dims · <size> MiB` from metadata, or a clear error about missing model/tokenizer/config files. |
 
@@ -726,7 +727,7 @@ If the endpoint is offline, times out, is missing a model, or returns bad data, 
 
 ### Local embeddings
 
-tarpi has two local embedding backends with no separate service. LocalM2v and the Tract runtime of LocalOnnx are pure Rust and run on x86_64, aarch64, and 32-bit ARMv7 Linux and Termux; Tract GPU also works on Termux through Vulkan (the system driver or Turnip). LocalOnnx can also select ONNX Runtime: desktop builds bundle it, while Android/Termux and other dynamic targets load a system-installed `libonnxruntime.so`. Each model is loaded once and reloaded only when its metadata changes.
+tarpi has two local embedding backend families (LocalM2v and LocalOnnx) supplied by optional plugins with no separate service. LocalM2v and the Tract runtime of LocalOnnx are pure Rust and run on x86_64, aarch64, and 32-bit ARMv7 Linux and Termux; Tract GPU also works on Termux through Vulkan (the system driver or Turnip). LocalOnnx can also select ONNX Runtime: desktop builds bundle it, while Android/Termux and other dynamic targets load a system-installed `libonnxruntime.so`. Each model is loaded once and reloaded only when its metadata changes.
 
 #### LocalM2v (Model2Vec `.m2v`)
 
@@ -872,6 +873,32 @@ tools:
 In `ask`, the model can pass `allow_custom: true` to add a typed custom-answer row. If the model still asks for tools after the last allowed round, tarpi asks once more without tools. If it still asks, the round stops with an error. A backend that rejects tools with a 400 or 422 error shows that error and suggests `/tools off`. The error is not retried silently.
 
 ---
+
+## Plugins
+
+tarpi supports native in-process Rust plugins (trusted `cdylib` code, no sandbox or capability prompts). They can add overlays/slots/screens/modals, commands, input/actions, prompt/generation hooks, tools, embedding runtimes, generation backends, sync providers/categories, CLI commands, and named services.
+
+### Plugin management
+
+```
+tarpi plugin add <repo> [--rev <rev>] [--disabled] [--replace]
+tarpi plugin remove <id> [--purge]
+tarpi plugin list [--json]          # alias: ls
+tarpi plugin enable <id>            # or --all
+tarpi plugin disable <id>           # or --all
+```
+
+Inside a chat, `/plugins` opens the host-only manager (list, details, toggle, add form with background build, filter, remove/purge confirmation, settings forms, keybinding capture, logs). `/plugins`, the management CLI, the loader, and safety gates cannot be hooked or drawn over by plugins.
+
+Disable gates, checked before any plugin library is opened: `--disable-plugins`, `TARPI_DISABLE_PLUGINS=1` (truthy), persisted master switch (`tarpi plugin disable --all`), and per-plugin flags. Management and `/plugins` still work while disabled. `tarpi serve` and server `connect` stay built in and work with `--disable-plugins`.
+
+Plugins live in `$XDG_CONFIG_HOME/tarpi/plugins` (or the platform local config root), never the synced `remote/` copy; binaries and `registry.json` are never synced. Plugin user settings live in `plugins/data/<id>/settings.json` (local unless an explicit sync category includes them). See [docs/plugins/](plugins/README.md) for authoring, ABI, hooks, operations, UI, providers, and generated references.
+
+### Migrated features and old-to-new mapping
+
+- **Tools:** the base build offers no model tools. Install `tarpi-tool-call` (`https://github.com/qxb3/tarpi-tool-call`, id `dev.qxb3.tarpi-tool-call`) to restore `roll_dice`, `random_choice`, `tarot_draw`, `search_chat`, `search_lorebook`, `character_info`, `get_time`, and `ask`. Without it (or under `--disable-plugins`) calls return normal missing-tool errors.
+- **Embeddings:** the base build exposes only `Api`. Saved `embeddings.yaml` local connections stay intact but report unavailable until their runtime plugin is enabled: `tarpi-tract-embed` (`local_onnx/tract`), `tarpi-onnx-embed` (`local_onnx/ort`), or `tarpi-m2v-embed` (`local_m2v`). The four old release variants/AUR variants are replaced by one binary plus optional plugin repos.
+- **Sync:** `tarpi serve` / server `connect` remain built in (`use: server`). Git sync requires `tarpi-git-sync` (`https://github.com/qxb3/tarpi-git-sync`, provider `git`); `sync.git:` config and `remote/git*` caches are preserved. `tarpi sync [--provider <id>] [--once|--pull|--push|--status|--set-items]` selects a provider; `tarpi git-sync ...` remains a compatibility alias. Explicit Git requests without the plugin fail with install guidance (no silent fallback); background Git sync skips with a warning. Sync items may include plugin categories `x.<plugin-id>.<category>` (data under `plugins/data/<id>/sync/<category>/`); unknown names in `.item-settings` are ignored by peers that do not know them.
 
 ## Sync
 
@@ -1194,11 +1221,11 @@ Everything tarpi uses is kept in `~/.config/tarpi/`. Copy the folder to back it 
 
 ### Building
 
-The installer downloads a release binary for Linux on x86_64, aarch64 or armv7, or for Termux. It installs to `~/.local/bin`, or to `$PREFIX/bin` on Termux. Where no binary exists, it builds from source. Options go after `sh -s --`: `--method binary|source|aur`, `--variant default|tract|onnx|tract-onnx` (default is the no-LocalOnnx build), `--version vX.Y.Z`, and `--prefix DIR`.
+The installer downloads the single Api-only release binary for Linux on x86_64, aarch64 or armv7, or for Termux. It installs to `~/.local/bin`, or to `$PREFIX/bin` on Termux. Where no binary exists, it builds from source. Options go after `sh -s --`: `--method binary|source|aur`, `--version vX.Y.Z`, and `--prefix DIR`. Optional local embedding runtimes are installed as plugins.
 
-On Arch Linux, use `yay -S tarpi-bin` for the prebuilt default package or `yay -S tarpi` to build the default from source. The LocalOnnx variants are `tarpi-bin-tract`, `tarpi-bin-onnx`, `tarpi-bin-tract-onnx`, plus the source packages `tarpi-tract`, `tarpi-onnx` and `tarpi-tract-onnx`; all conflict with each other.
+On Arch Linux, use `yay -S tarpi-bin` for the prebuilt package or `yay -S tarpi` to build from source. Local embedding runtimes are plugins, not AUR package variants.
 
-To build by hand, install a Rust toolchain from [rustup.rs](https://rustup.rs). The first build takes a few minutes. Cargo features select the LocalOnnx runtimes: `tract`, `onnx`, or both (`--features tract,onnx`). The default build has no runtime features, compiles neither backend, and hides LocalOnnx from the new-connection kind picker.
+To build by hand, install a Rust toolchain from [rustup.rs](https://rustup.rs). The first build takes a few minutes. The base build has no local runtime backends and hides local kinds from the new-connection picker; install the embedding runtime plugins to enable them.
 
 ```
 cargo build --release
@@ -1219,7 +1246,7 @@ Saves are serialised per file, and tarpi never silently overwrites a file that c
 
 ## Development
 
-- `cargo test --locked` runs the tests. CI runs the tests and `cargo build --release --locked` for the default, `tract`, `onnx` and `tract,onnx` feature sets on Linux; on Windows it builds all four feature sets and runs the default tests.
+- `cargo test --workspace` runs the tests. CI builds one Api-only `tarpi` binary per target; plugin crates have their own tests, and plugin repos pin the SDK tag.
 - `tools/live-harness/` drives the real binary in a pseudo-terminal against mock backends. It checks the emulated screen, the requests sent, and the files written. See its [README](../tools/live-harness/README.md).
 - `docs/LIVE_PROBES.md` describes the optional real-network probes for each provider profile, which are skipped unless credentials are set.
 - `release.sh` bumps the version, tags the release, waits for the release workflow, and updates the AUR packages.

@@ -1,0 +1,6 @@
+[plugin]
+id = "dev.qxb3.example-cli-command"
+name = "Example cli-command"
+version = "0.1.0"
+abi = 1
+description = "Example plugin: cli-command."

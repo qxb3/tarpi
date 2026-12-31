@@ -148,7 +148,11 @@ impl Health {
                 }
                 last_probe = Some(Instant::now());
                 last_key = Some(key);
-                let ok = conn::probe(&http, &inp.conn).await.is_ok();
+                let ok = if inp.conn.kind == "plugin" {
+                    true
+                } else {
+                    conn::probe(&http, &inp.conn).await.is_ok()
+                };
                 state.store(if ok { ALIVE } else { DOWN }, Ordering::Relaxed);
                 busy.store(false, Ordering::Relaxed);
             }

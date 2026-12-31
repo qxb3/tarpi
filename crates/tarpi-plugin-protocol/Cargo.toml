@@ -1,0 +1,10 @@
+[package]
+name = "tarpi-plugin-protocol"
+version = "1.0.0"
+edition = "2021"
+description = "Wire types and stable constants for the tarpi native plugin ABI"
+license = "MIT"
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"

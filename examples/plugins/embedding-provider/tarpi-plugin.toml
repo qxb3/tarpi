@@ -1,0 +1,6 @@
+[plugin]
+id = "dev.qxb3.example-embedding-provider"
+name = "Example embedding-provider"
+version = "0.1.0"
+abi = 1
+description = "Example plugin: embedding-provider."

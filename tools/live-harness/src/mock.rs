@@ -1097,7 +1097,8 @@ mod tests {
             .recv_timeout(Duration::from_secs(3))
             .expect("released stream finished");
         assert!(
-            out.contains("\"content\":\"Mock \"") && out.contains("eply."),
+            (out.contains("\"content\":\"Mock \"") || out.contains("\"text\":\"Mock \""))
+                && out.contains("eply."),
             "{out:?}"
         );
     }

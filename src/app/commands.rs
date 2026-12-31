@@ -6,7 +6,7 @@ use super::prompt;
 use super::App;
 
 impl App {
-    pub(super) async fn submit(&mut self) {
+    pub(crate) async fn submit(&mut self) {
         self.submit_inner().await;
         if self.chat_session.input.text.is_empty() && self.chat_session.editing.is_none() {
             self.chat_session.input.enter_insert();
@@ -47,7 +47,25 @@ impl App {
         if self.apply_top_completion() {
             return;
         }
-        let text = self.chat_session.input.text.trim().to_string();
+        let raw_text = self.chat_session.input.text.trim().to_string();
+        let (allowed, filtered, handled) =
+            crate::plugins::hooks::submit_before(self, &raw_text);
+        if !allowed {
+            if let Some(result) = handled {
+                self.chat_session.input.clear();
+                self.show_status(
+                    format!("plugin handled submission: {}", result),
+                    false,
+                );
+            } else if !filtered.is_empty() {
+                self.show_status(filtered, true);
+            }
+            return;
+        }
+        let text = filtered.trim().to_string();
+        if text != raw_text {
+            self.chat_session.input.text = text.clone();
+        }
         self.chat_session.hist.clear_pos();
 
         if text.is_empty() {
@@ -58,6 +76,7 @@ impl App {
             // This also retries when the last message is already the user's.
             self.chat_session.next_empty_send = true;
             self.start_generation(false).await;
+            crate::plugins::hooks::submit_after(self, &text);
             return;
         }
 
@@ -69,10 +88,31 @@ impl App {
         if let Some(cmd) = text.strip_prefix('/') {
             let cmd = cmd.trim_start();
             let head_end = cmd.find(char::is_whitespace).unwrap_or(cmd.len());
-            let head = cmd[..head_end].to_lowercase();
-            let args = cmd[head_end..].trim();
+            let mut head = cmd[..head_end].to_lowercase();
+            let mut args = cmd[head_end..].trim().to_string();
+            let mut full_text = text.clone();
+            // Host-only management command: bypasses plugin command hooks.
+            if head == "plugins" {
+                self.chat_session.input.clear();
+                self.runtime.open_plugins = true;
+                return;
+            }
+            let filter = crate::plugins::hooks::command_before(self, &head, &args, &full_text);
+            if !filter.allowed {
+                self.chat_session.input.clear();
+                if let Some(result) = filter.handled {
+                    self.show_status(format!("/{} handled: {}", filter.command, result), false);
+                } else if let Some(reason) = filter.reason {
+                    self.show_status(reason, true);
+                }
+                return;
+            }
+            head = filter.command;
+            args = filter.args;
+            full_text = filter.text;
             // Commands that were understood go in the history (see `history_key`).
             let mut known = true;
+            let mut plugin_result: Option<serde_json::Value> = None;
             match head.as_str() {
                 "help" | "h" => {
                     self.chat_session.input.clear();
@@ -287,7 +327,7 @@ impl App {
                 }
                 "undo" | "u" => {
                     // An optional count: `/undo 3` deletes the last three messages.
-                    let arg = args;
+                    let arg = args.clone();
                     let count = if arg.is_empty() {
                         Some(1)
                     } else {
@@ -341,12 +381,41 @@ impl App {
                     self.runtime.open_summarize_prompt = true;
                 }
                 _ => {
-                    known = false;
-                    self.set_status(format!("unknown command /{} (try /help)", head), true);
+                    if let Some(res) = crate::plugins::hooks::run_plugin_slash_command(
+                        self,
+                        &head,
+                        &args,
+                        &full_text,
+                    ) {
+                        match res {
+                            Ok(v) => {
+                                self.chat_session.input.clear();
+                                plugin_result = Some(v);
+                            }
+                            Err(e) => {
+                                self.chat_session.input.clear();
+                                if e.code != tarpi_plugin_protocol::error_code::PLUGIN_ERROR {
+                                    self.set_status(format!("/{}: {}", head, e.message), true);
+                                }
+                            }
+                        }
+                    } else {
+                        known = false;
+                        self.set_status(
+                            format!("unknown command /{} (try /help)", head),
+                            true,
+                        );
+                    }
                 }
             }
+            crate::plugins::hooks::command_after(
+                self,
+                &head,
+                &args,
+                plugin_result.as_ref(),
+            );
             if known {
-                self.chat_session.hist.add(&text);
+                self.chat_session.hist.add(&full_text);
             }
             return;
         }
@@ -367,13 +436,22 @@ impl App {
             &self.chat_session.character,
         ));
         self.chat_session.input.clear();
-        self.chat_session.chat.push_message(chat::user_message(
-            self.runtime.config.user_name(),
-            &message,
-        ));
+        let user_msg = chat::user_message(self.runtime.config.user_name(), &message);
+        let filtered_msg = crate::plugins::hooks::message_before(
+            self,
+            serde_json::to_value(&user_msg).unwrap_or_else(|_| serde_json::json!({})),
+        );
+        let Some(filtered_msg) = filtered_msg else {
+            return;
+        };
+        let user_msg = chat::Message::from_value(filtered_msg);
+        let msg_value = serde_json::to_value(&user_msg).unwrap_or(serde_json::Value::Null);
+        self.chat_session.chat.push_message(user_msg);
+        crate::plugins::hooks::message_after(self, &msg_value);
         self.chat_session.scroll = 0;
         self.save().await;
         self.start_generation(false).await;
+        crate::plugins::hooks::submit_after(self, &message);
     }
 }
 

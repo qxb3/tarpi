@@ -118,10 +118,14 @@ impl Scope {
                 "preset" => s.preset = true,
                 "command_hist" => s.command_hist = true,
                 other => {
-                    return Err(format!(
-                    "unknown sync item '{}' (valid: chat, api, formatting, system, config, preset, command_hist)",
-                    other
-                ))
+                    if other.starts_with("x.") {
+                        tarpi_sync_core::Scope::parse(&[raw.clone()]).map_err(|e| e)?;
+                    } else {
+                        return Err(format!(
+                        "unknown sync item '{}' (valid: chat, api, formatting, system, config, preset, command_hist, or x.<plugin-id>.<category>)",
+                        other
+                    ));
+                    }
                 }
             }
         }

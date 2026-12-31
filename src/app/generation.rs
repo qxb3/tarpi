@@ -149,7 +149,9 @@ impl App {
             lore_state: self.chat_session.chat.header().lore_state(),
             empty_send,
             tool_schema_chars: if self.tools_enabled() {
-                crate::tools::schema_chars(&crate::tools::specs())
+                crate::tools::schema_chars(&crate::plugins::tools::active_tool_specs(
+                    &self.runtime.services,
+                ))
             } else {
                 0
             },
@@ -373,13 +375,39 @@ impl App {
 
     /// Build the wire request from an already-built prompt.
     fn direct_from_prompt(
-        &self,
+        &mut self,
         c: &conn::Connection,
         tp: &textgen::TgPrompt,
         allow_tools: bool,
     ) -> anyhow::Result<conn::DirectRequest> {
+        if c.kind == "plugin" {
+            let mut body = serde_json::json!({
+                "prompt": tp.prompt,
+                "messages": [{"role": "user", "content": tp.prompt}],
+                "stop": tp.stop,
+            });
+            if allow_tools && self.tools_enabled() {
+                let specs = crate::plugins::tools::definitions_for_request(self);
+                let defs: Vec<serde_json::Value> = specs
+                    .iter()
+                    .map(|t| serde_json::json!({"name": t.name, "description": t.description, "parameters": t.parameters}))
+                    .collect();
+                if !defs.is_empty() {
+                    body["tools"] = serde_json::Value::Array(defs);
+                }
+            }
+            return Ok(conn::DirectRequest {
+                conn: c.clone(),
+                body,
+                stream: true,
+                stop: tp.stop.clone(),
+                guard: tp.guard.clone(),
+                extract_think: self.chat_session.preset.is_some(),
+                tools_offered: allow_tools && self.tools_enabled(),
+            });
+        }
         let specs = if allow_tools && self.tools_enabled() {
-            crate::tools::specs()
+            crate::plugins::tools::definitions_for_request(self)
         } else {
             Vec::new()
         };
@@ -405,26 +433,66 @@ impl App {
     /// old synchronous `start_generation_mode`).
     fn spawn_generation(
         &mut self,
-        direct: conn::DirectRequest,
+        mut direct: conn::DirectRequest,
         replace_last: bool,
         reset: bool,
         continue_from: Option<String>,
         impersonate: bool,
         box_before: String,
     ) {
+        if let Err(reason) = crate::plugins::hooks::generation_request_before(self, &mut direct) {
+            self.set_status(format!("request cancelled by plugin: {reason}"), false);
+            return;
+        }
         let id = self.runtime.jobs.bump_id();
         let tx = self.runtime.gen_tx.clone();
         self.ui.render.set_pending_flipped(false);
+        crate::plugins::hooks::generation_notify(
+            self,
+            "generation.request.after",
+            serde_json::json!({"job_id": id.to_string(), "kind": direct.conn.kind, "url": direct.conn.url}),
+        );
         // Session-owned (not a bare spawn): the handle only exists so
         // Esc can abort this one job; panics surface on the tick poll
         // and `conn::run` itself guards the streaming path.
-        let handle = self.runtime.session.spawn(conn::run(
-            direct,
-            id,
-            tx,
-            self.runtime.services.http.clone(),
-            Some(self.runtime.services.stats.clone()),
-        ));
+        let handle = if direct.conn.kind == "plugin" {
+            let services = self.runtime.services.clone();
+            let backend = if direct.conn.backend.is_empty() {
+                direct.conn.params.get("backend").and_then(|v| v.as_str()).unwrap_or("").to_string()
+            } else {
+                direct.conn.backend.clone()
+            };
+            let mut settings = direct.conn.params.clone();
+            if !direct.conn.api_key.is_empty() {
+                settings.insert("api_key".into(), serde_json::Value::String(direct.conn.api_key.clone()));
+            }
+            let request = serde_json::json!({
+                "url": direct.conn.url,
+                "body": direct.body,
+                "stream": direct.stream,
+                "stop": direct.stop,
+                "streaming": direct.stream,
+            });
+            self.runtime.session.spawn(async move {
+                crate::plugins::backend::run_plugin_backend_stream(
+                    services,
+                    backend,
+                    serde_json::Value::Object(settings),
+                    request,
+                    id,
+                    tx,
+                )
+                .await;
+            })
+        } else {
+            self.runtime.session.spawn(conn::run(
+                direct,
+                id,
+                tx,
+                self.runtime.services.http.clone(),
+                Some(self.runtime.services.stats.clone()),
+            ))
+        };
         self.runtime.jobs.begin(
             Pending {
                 text: String::new(),
@@ -477,6 +545,17 @@ impl App {
                 }
                 return true;
             }
+            let mut tp_local = tp.clone();
+            if let Err(reason) = crate::plugins::hooks::apply_prompt_final(self, &mut tp_local) {
+                if self.chat_session.tool_turn_active {
+                    self.abort_tool_turn(format!("prompt cancelled by plugin: {reason}"));
+                } else {
+                    self.chat_session.tool_rounds = 0;
+                    self.set_status(format!("prompt cancelled by plugin: {reason}"), false);
+                }
+                return true;
+            }
+            let tp = &tp_local;
             self.apply_prompt_variables(tp);
             match self.direct_from_prompt(&pg.conn, tp, pg.allow_tools) {
                 Ok(direct) => {
@@ -508,6 +587,14 @@ impl App {
         }
         if let Some(key) = self.runtime.jobs.take_view_for(stamp.job_id) {
             if self.stamp_current(stamp) {
+                let mut tp_local = tp.clone();
+                if let Err(reason) =
+                    crate::plugins::hooks::apply_prompt_final(self, &mut tp_local)
+                {
+                    self.set_status(format!("prompt cancelled by plugin: {reason}"), false);
+                    return true;
+                }
+                let tp = &tp_local;
                 let mut view = self.build_prompt_view(tp);
                 self.runtime.metrics.store_preview(key, view.clone());
                 // Keep the tab/scroll the user might already have moved while
@@ -761,8 +848,8 @@ impl App {
             self.chat_session.tool_gen_type = Some(gen_type);
         }
         // A nudge belongs to this one call, whether or not it gets to run.
-        let nudge = self.chat_session.next_nudge.take();
-        let impersonate = std::mem::take(&mut self.chat_session.next_impersonate);
+        let mut nudge = self.chat_session.next_nudge.take();
+        let mut impersonate = std::mem::take(&mut self.chat_session.next_impersonate);
         let mut empty_send = std::mem::take(&mut self.chat_session.next_empty_send);
         if self.is_generating() {
             if follow_up {
@@ -825,12 +912,12 @@ impl App {
         // `/impersonate` streams into the box live from here on; remember
         // what was in it so a failed or empty impersonation can put the
         // draft back untouched.
-        let box_before = if impersonate {
+        let mut box_before = if impersonate {
             self.chat_session.input.text.clone()
         } else {
             String::new()
         };
-        let allow_tools = if follow_up {
+        let mut allow_tools = if follow_up {
             follow_up_tools
         } else {
             continue_from.is_none() && !impersonate
@@ -845,6 +932,32 @@ impl App {
             }
             return;
         };
+        let mut intent = crate::plugins::hooks::GenerationIntent {
+            kind: gen_type.to_string(),
+            nudge: nudge.clone(),
+            allow_tools,
+            empty_send,
+            impersonate,
+        };
+        if let Err(reason) = crate::plugins::hooks::generation_before(self, &mut intent, Some(&c)) {
+            if follow_up {
+                self.abort_tool_turn(format!("generation cancelled by plugin: {reason}"));
+            } else {
+                self.chat_session.tool_rounds = 0;
+                self.set_status(format!("generation cancelled by plugin: {reason}"), false);
+            }
+            return;
+        }
+        nudge = intent.nudge;
+        allow_tools = intent.allow_tools;
+        empty_send = intent.empty_send;
+        if intent.impersonate != impersonate {
+            impersonate = intent.impersonate;
+            if impersonate && box_before.is_empty() {
+                box_before = self.chat_session.input.text.clone();
+            }
+        }
+        let gen_type: &str = &intent.kind;
         // the prompt is built on the Prompt lane from an owned
         // snapshot, stamped; generation starts when the result lands
         // (`apply_prompt_ready`). Without an inbox (tests), build inline.
@@ -858,7 +971,17 @@ impl App {
             if !allow_tools {
                 inputs.tool_schema_chars = 0;
             }
-            let tp = textgen::build_prompt_owned(&inputs);
+            crate::plugins::hooks::prompt_build_before(self, &mut inputs);
+            let mut tp = textgen::build_prompt_owned(&inputs);
+            if let Err(reason) = crate::plugins::hooks::apply_prompt_final(self, &mut tp) {
+                if follow_up {
+                    self.abort_tool_turn(format!("prompt cancelled by plugin: {reason}"));
+                } else {
+                    self.chat_session.tool_rounds = 0;
+                    self.set_status(format!("prompt cancelled by plugin: {reason}"), false);
+                }
+                return;
+            }
             match self.direct_from_prompt(&c, &tp, allow_tools) {
                 Ok(direct) => self.spawn_generation(
                     direct,
@@ -886,6 +1009,7 @@ impl App {
         if !allow_tools {
             inputs.tool_schema_chars = 0;
         }
+        crate::plugins::hooks::prompt_build_before(self, &mut inputs);
         self.runtime.jobs.set_pending_prompt(PendingGen {
             stamp,
             conn: c,
@@ -952,6 +1076,14 @@ impl App {
         }
         match ev {
             GenEvent::Chunk(t, tokens) => {
+                let Some(t) = crate::plugins::hooks::filter_stream_delta(
+                    self,
+                    "generation.stream.chunk",
+                    &t,
+                    id,
+                ) else {
+                    return;
+                };
                 let tps = self.streaming_speed();
                 let now = Instant::now();
                 if let Some(p) = self.runtime.jobs.pending_mut() {
@@ -963,6 +1095,14 @@ impl App {
                 self.sync_impersonate_box();
             }
             GenEvent::Reason(t) => {
+                let Some(t) = crate::plugins::hooks::filter_stream_delta(
+                    self,
+                    "generation.stream.reasoning",
+                    &t,
+                    id,
+                ) else {
+                    return;
+                };
                 self.runtime.jobs.push_reasoning(&t);
             }
             GenEvent::Usage(u) => {
@@ -978,8 +1118,22 @@ impl App {
                     p.tool_calls.push(call);
                 }
             }
-            GenEvent::Done => self.end_generation(Outcome::Done).await,
-            GenEvent::Error(e) => self.end_generation(Outcome::Failed(e)).await,
+            GenEvent::Done => {
+                crate::plugins::hooks::generation_notify(
+                    self,
+                    "generation.stream.end",
+                    serde_json::json!({"job_id": id.to_string(), "status": "done"}),
+                );
+                self.end_generation(Outcome::Done).await
+            }
+            GenEvent::Error(e) => {
+                crate::plugins::hooks::generation_notify(
+                    self,
+                    "generation.stream.end",
+                    serde_json::json!({"job_id": id.to_string(), "status": "error", "error": e}),
+                );
+                self.end_generation(Outcome::Failed(e)).await
+            }
         }
     }
 
@@ -1006,6 +1160,16 @@ impl App {
 
     pub(super) async fn cancel_generation(&mut self) {
         let had_reply = self.runtime.jobs.pending().is_some();
+        crate::plugins::hooks::generation_notify(
+            self,
+            "generation.stop",
+            serde_json::json!({"job_id": self.runtime.jobs.id().to_string()}),
+        );
+        crate::plugins::hooks::generation_notify(
+            self,
+            "generation.cancelled",
+            serde_json::json!({"job_id": self.runtime.jobs.id().to_string()}),
+        );
         self.chat_session.tool_rounds = 0;
         // A prompt build still in flight is dropped with the generation.
         self.runtime.jobs.drop_prompt_jobs();
@@ -1144,7 +1308,20 @@ impl App {
                         true,
                     ),
                 },
-                Some(new_text) => {
+                Some(mut new_text) => {
+                    let mut reasoning_hooked = p.reasoning.clone();
+                    let outcome_label = match &outcome {
+                        Outcome::Done => "done",
+                        Outcome::Stopped => "stopped",
+                        Outcome::Failed(_) => "error",
+                    };
+                    crate::plugins::hooks::generation_response_before_finish(
+                        self,
+                        &mut new_text,
+                        &mut reasoning_hooked,
+                        &p.tool_calls,
+                        outcome_label,
+                    );
                     // Stored exactly as joined: any closer the model
                     // still owes is display-only (see `close_for_display`
                     // while streaming), never appended here to be sent
@@ -1163,11 +1340,11 @@ impl App {
                         .and_then(chat::reasoning_of)
                         .map(str::to_string);
                     let merged = match old_reasoning {
-                        Some(old) if !old.is_empty() && !p.reasoning.trim().is_empty() => {
-                            format!("{old}\n\n{}", p.reasoning)
+                        Some(old) if !old.is_empty() && !reasoning_hooked.trim().is_empty() => {
+                            format!("{old}\n\n{}", reasoning_hooked)
                         }
                         Some(old) if !old.is_empty() => old,
-                        _ => p.reasoning.clone(),
+                        _ => reasoning_hooked.clone(),
                     };
                     self.attach_reasoning(&merged);
                     self.transfer_thinking_flip(thinking_flipped);
@@ -1194,7 +1371,21 @@ impl App {
         // display only (colours while streaming), never appended here —
         // a synthetic closer in the saved text would be sent back to
         // the model as if it wrote it.
-        let text = self.clean_reply(&p.text);
+        let mut text = self.clean_reply(&p.text);
+        let mut hooked_reasoning = p.reasoning.clone();
+        let outcome_label = match &outcome {
+            Outcome::Done => "done",
+            Outcome::Stopped => "stopped",
+            Outcome::Failed(_) => "error",
+        };
+        crate::plugins::hooks::generation_response_before_finish(
+            self,
+            &mut text,
+            &mut hooked_reasoning,
+            &p.tool_calls,
+            outcome_label,
+        );
+        let reasoning_for_commit = hooked_reasoning.clone();
 
         if text.is_empty() {
             match outcome {
@@ -1316,6 +1507,175 @@ impl App {
     /// its question in place of the input box until the user answers (or
     /// stops the turn). `remaining` calls continue after that answer.
     pub(super) async fn continue_tool_calls(&mut self, mut calls: Vec<crate::tools::ToolCall>) {
+        #[cfg(test)]
+        if crate::plugins::tools::legacy_fallback_available(&self.runtime.services) {
+            self.continue_tool_calls_legacy(calls).await;
+            return;
+        }
+        loop {
+            if calls.is_empty() {
+                break;
+            }
+            let first = calls[0].clone();
+            let input_capable =
+                crate::plugins::tools::tool_is_input_capable(&self.runtime.services, &first.name);
+            let mut take = if input_capable { 1 } else { 1 };
+            if !input_capable {
+                while take < calls.len()
+                    && !crate::plugins::tools::tool_is_input_capable(
+                        &self.runtime.services,
+                        &calls[take].name,
+                    )
+                {
+                    take += 1;
+                }
+            }
+            let batch: Vec<crate::tools::ToolCall> = calls.drain(..take).collect();
+            let context = self.plugin_tool_context().await;
+            let max_chars = self.chat_session.tools.max_result_chars;
+            let round = self.chat_session.tool_rounds;
+            let mut paused = false;
+            for (i, call) in batch.iter().enumerate() {
+                match crate::plugins::tools::execute_tool_call_async(
+                    self,
+                    call,
+                    &context,
+                    round,
+                    max_chars,
+                )
+                .await
+                {
+                    crate::plugins::tools::ToolOutcome::Done(r) => {
+                        self.chat_session
+                            .chat
+                            .push_message(chat::tool_result_message(
+                                &r.tool_call_id,
+                                &r.name,
+                                &r.content,
+                                r.is_error,
+                            ));
+                    }
+                    crate::plugins::tools::ToolOutcome::Input {
+                        plugin_id,
+                        token,
+                        request,
+                    } => {
+                        let mut remaining: Vec<crate::tools::ToolCall> =
+                            batch[i + 1..].to_vec();
+                        remaining.extend(calls.drain(..));
+                        self.chat_session.pending_ask = Some(
+                            crate::toolask::PendingAsk::new_plugin(
+                                call.clone(),
+                                request,
+                                plugin_id,
+                                token,
+                                remaining,
+                            ),
+                        );
+                        self.chat_session.comp = super::Comp::default();
+                        self.ui.pointer.clear_input_scroll();
+                        self.chat_session.scroll = 0;
+                        paused = true;
+                        break;
+                    }
+                }
+            }
+            if paused {
+                return;
+            }
+        }
+        self.chat_session.tool_rounds += 1;
+        let max_rounds = self.chat_session.tools.max_rounds.max(1);
+        self.save().await;
+        let more_tools = self.chat_session.tool_rounds < max_rounds;
+        self.start_tool_follow_up(more_tools).await;
+    }
+
+    /// Build the read-only serialized tool context snapshot (character,
+    /// chat history, active/card lorebooks, user name, time, tools config).
+    async fn plugin_tool_context(&mut self) -> serde_json::Value {
+        let avatar = self.chat_session.character.avatar.clone();
+        let root = self.runtime.services.root();
+        let (card_copied, active_books) = tokio::task::spawn_blocking(move || {
+            match root.lorebooks_dir() {
+                Some(d) => (
+                    crate::lorestore::replaces_card_book_in(&d, &avatar),
+                    crate::lorestore::active_books_in(&d, &avatar),
+                ),
+                None => (false, Vec::new()),
+            }
+        })
+        .await
+        .unwrap_or_else(|_| (false, Vec::new()));
+        let ch = &self.chat_session.character;
+        let mut lorebooks = Vec::new();
+        if !card_copied {
+            if let Some(book) = &ch.lorebook {
+                lorebooks.push(serde_json::json!({
+                    "source": "card",
+                    "entries": book.entries.iter().map(|e| serde_json::json!({
+                        "title": e.title,
+                        "keys": e.keys,
+                        "secondary": e.secondary,
+                        "content": e.content,
+                        "constant": e.constant,
+                        "selective": e.selective,
+                    })).collect::<Vec<_>>()
+                }));
+            }
+        }
+        for book in &active_books {
+            lorebooks.push(serde_json::json!({
+                "source": "active",
+                "entries": book.entries.iter().map(|e| serde_json::json!({
+                    "title": e.title,
+                    "keys": e.keys,
+                    "secondary": e.secondary,
+                    "content": e.content,
+                    "constant": e.constant,
+                    "selective": e.selective,
+                })).collect::<Vec<_>>()
+            }));
+        }
+        let history: Vec<serde_json::Value> = self
+            .chat_session
+            .chat
+            .messages()
+            .iter()
+            .map(|m| m.value().clone())
+            .collect();
+        let now = chrono::Local::now();
+        serde_json::json!({
+            "character": {
+                "name": ch.name,
+                "description": ch.description,
+                "personality": ch.personality,
+                "scenario": ch.scenario,
+                "first_mes": ch.first_mes,
+                "mes_example": ch.mes_example,
+                "system_prompt": ch.system_prompt,
+                "post_history_instructions": ch.post_history_instructions,
+                "alternate_greetings": ch.alternate_greetings,
+                "tags": ch.tags,
+            },
+            "history": history,
+            "lorebooks": lorebooks,
+            "user_name": self.runtime.config.user_name(),
+            "persona": self.runtime.config.persona_text(),
+            "now": now.to_rfc3339(),
+            "now_local": now.format("%Y-%m-%d %H:%M:%S %:z").to_string(),
+            "epoch_secs": now.timestamp(),
+            "config": {
+                "tools_enabled": self.tools_enabled(),
+                "max_rounds": self.chat_session.tools.max_rounds,
+                "max_result_chars": self.chat_session.tools.max_result_chars,
+                "model": self.runtime.backend.model(),
+            },
+        })
+    }
+
+    #[cfg(test)]
+    async fn continue_tool_calls_legacy(&mut self, mut calls: Vec<crate::tools::ToolCall>) {
         loop {
             if calls.is_empty() {
                 break;
@@ -1367,6 +1727,7 @@ impl App {
     }
 
     /// Execute one batch of non-interactive tool calls on the Tool lane.
+    #[cfg(test)]
     async fn execute_tool_batch(
         &mut self,
         calls: &[crate::tools::ToolCall],
@@ -1439,6 +1800,50 @@ impl App {
         let Some(ask) = self.chat_session.pending_ask.take() else {
             return;
         };
+        if let (Some(plugin_id), Some(token)) = (ask.plugin_id.clone(), ask.invocation_token.clone()) {
+            let context = self.plugin_tool_context().await;
+            let max_chars = self.chat_session.tools.max_result_chars;
+            match crate::plugins::tools::resume_tool_call_async(
+                self,
+                &ask.call,
+                &plugin_id,
+                &token,
+                &answer,
+                custom,
+                &context,
+                max_chars,
+            )
+            .await
+            {
+                crate::plugins::tools::ToolOutcome::Done(r) => {
+                    self.chat_session
+                        .chat
+                        .push_message(chat::tool_result_message(
+                            &r.tool_call_id,
+                            &r.name,
+                            &r.content,
+                            r.is_error,
+                        ));
+                }
+                crate::plugins::tools::ToolOutcome::Input {
+                    plugin_id,
+                    token,
+                    request,
+                } => {
+                    self.chat_session.pending_ask =
+                        Some(crate::toolask::PendingAsk::new_plugin(
+                            ask.call.clone(),
+                            request,
+                            plugin_id,
+                            token,
+                            ask.remaining.clone(),
+                        ));
+                    return;
+                }
+            }
+            self.continue_tool_calls(ask.remaining).await;
+            return;
+        }
         let mut content = serde_json::json!({
             "answer": answer,
             "custom": custom,
@@ -1467,6 +1872,17 @@ impl App {
                 false,
             );
             return;
+        }
+        if let Some(ask) = self.chat_session.pending_ask.as_ref() {
+            if let (Some(plugin_id), Some(token)) =
+                (ask.plugin_id.as_deref(), ask.invocation_token.as_deref())
+            {
+                crate::plugins::tools::cancel_plugin_tool(
+                    &self.runtime.services,
+                    plugin_id,
+                    token,
+                );
+            }
         }
         self.chat_session.pending_ask = None;
         self.chat_session.tool_rounds = 0;
@@ -1565,28 +1981,11 @@ mod tests {
         assert!(req.body.get("tools").is_none());
 
         a.chat_session.tools.enabled = true;
+        // The base build has no built-in tools: enabling tools with no active
+        // tool provider offers none.
         let req = a.direct_from_prompt(&c, &tp, true).unwrap();
-        assert!(req.tools_offered);
-        assert_eq!(req.body["tool_choice"], "auto");
-        let names: Vec<&str> = req.body["tools"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|t| t["function"]["name"].as_str().unwrap())
-            .collect();
-        assert_eq!(
-            names,
-            [
-                "roll_dice",
-                "random_choice",
-                "tarot_draw",
-                "search_chat",
-                "search_lorebook",
-                "character_info",
-                "get_time",
-                "ask"
-            ]
-        );
+        assert!(!req.tools_offered);
+        assert!(req.body.get("tools").is_none());
 
         let req = a.direct_from_prompt(&c, &tp, false).unwrap();
         assert!(!req.tools_offered);
@@ -1604,7 +2003,7 @@ mod tests {
             .set_tools_override(Some(true));
         assert!(a.tools_enabled());
         let req = a.direct_from_prompt(&c, &tp, true).unwrap();
-        assert!(req.tools_offered);
+        assert!(!req.tools_offered);
         a.chat_session
             .chat
             .header_mut()
@@ -1648,7 +2047,7 @@ mod tests {
 
     #[test]
     fn preset_extra_fields_cannot_override_protected_request_fields() {
-        let a = app();
+        let mut a = app();
         let mut c = crate::conn::Connection::new("chat", "t").unwrap();
         c.url = "http://127.0.0.1:9".into();
         c.set("model", serde_json::json!("m"));
@@ -2066,5 +2465,117 @@ mod tests {
             .messages()
             .iter()
             .any(chat::is_tool_trace));
+    }
+}
+
+impl App {
+    /// Synthetic streamed delivery from a plugin (`generation.deliver`).
+    /// A stale job token is rejected; the host keeps stamps, leak guards,
+    /// saves, and final message insertion.
+    pub(crate) fn plugin_deliver(
+        &mut self,
+        token: &str,
+        chunks: &serde_json::Value,
+        reasoning: Option<&str>,
+        end: Option<&serde_json::Value>,
+    ) -> Result<serde_json::Value, tarpi_plugin_protocol::PluginError> {
+        if self.runtime.jobs.pending().is_none() {
+            return Err(tarpi_plugin_protocol::PluginError::new(
+                tarpi_plugin_protocol::error_code::CONFLICT,
+                "no generation is waiting for synthetic delivery",
+            ));
+        }
+        if !token.is_empty() && token != self.runtime.plugin_job_token {
+            return Err(tarpi_plugin_protocol::PluginError::new(
+                tarpi_plugin_protocol::error_code::CONFLICT,
+                "stale job token for generation.deliver",
+            ));
+        }
+        let mut delivered = 0usize;
+        let mut push_text = |this: &mut App, text: &str, tokens: usize| {
+            let tps = this.streaming_speed();
+            let now = Instant::now();
+            if let Some(p) = this.runtime.jobs.pending_mut() {
+                p.push_chunk(text, tokens);
+                p.reveal(tps, now);
+            }
+        };
+        if let Some(s) = chunks.as_str() {
+            push_text(self, s, s.split_whitespace().count());
+            delivered += 1;
+        } else if let Some(arr) = chunks.as_array() {
+            for item in arr {
+                if let Some(s) = item.as_str() {
+                    push_text(self, s, s.split_whitespace().count());
+                    delivered += 1;
+                } else if let Some(obj) = item.as_object() {
+                    if let Some(t) = obj.get("text").and_then(|v| v.as_str()) {
+                        push_text(self, t, t.split_whitespace().count());
+                        delivered += 1;
+                    }
+                    if let Some(r) = obj.get("reasoning").and_then(|v| v.as_str()) {
+                        self.runtime.jobs.push_reasoning(r);
+                        delivered += 1;
+                    }
+                    if let Some(calls) = obj.get("tool_calls").and_then(|v| v.as_array()) {
+                        for c in calls {
+                            if let Some(tc) = crate::tools::ToolCall::from_wire_value(c) {
+                                if let Some(p) = self.runtime.jobs.pending_mut() {
+                                    p.tool_calls.push(tc);
+                                    delivered += 1;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if let Some(r) = reasoning {
+            self.runtime.jobs.push_reasoning(r);
+            delivered += 1;
+        }
+        if let Some(end) = end {
+            let status = match end {
+                serde_json::Value::Bool(true) => Some(None),
+                serde_json::Value::Bool(false) | serde_json::Value::Null => None,
+                serde_json::Value::String(s) if s == "error" => Some(Some(String::new())),
+                serde_json::Value::String(s) if s == "cancelled" => Some(Some("cancelled".into())),
+                serde_json::Value::String(_) => Some(None),
+                serde_json::Value::Object(o) => {
+                    let status = o.get("status").and_then(|v| v.as_str()).unwrap_or("done");
+                    if status == "error" {
+                        Some(Some(
+                            o.get("message")
+                                .and_then(|v| v.as_str())
+                                .unwrap_or("synthetic stream error")
+                                .to_string(),
+                        ))
+                    } else {
+                        Some(None)
+                    }
+                }
+                _ => None,
+            };
+            if let Some(outcome) = status {
+                self.runtime.plugin_gen_outcome = Some(outcome);
+            }
+        }
+        Ok(serde_json::json!({
+            "delivered": delivered,
+            "job_token": self.runtime.plugin_job_token,
+        }))
+    }
+
+    pub(crate) async fn apply_plugin_generation_outcome(&mut self) {
+        let Some(outcome) = self.runtime.plugin_gen_outcome.take() else {
+            return;
+        };
+        if self.runtime.jobs.pending().is_none() {
+            return;
+        }
+        match outcome {
+            None => self.end_generation(Outcome::Done).await,
+            Some(err) => self.end_generation(Outcome::Failed(err)).await,
+        }
     }
 }

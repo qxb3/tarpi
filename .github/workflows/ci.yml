@@ -16,13 +16,9 @@ concurrency:
 
 jobs:
   test:
-    name: test and release build (${{ matrix.features || 'default' }})
+    name: test and release build
     runs-on: ubuntu-latest
     timeout-minutes: 40
-    strategy:
-      fail-fast: false
-      matrix:
-        features: ["", "tract", "onnx", "tract,onnx"]
     steps:
       - uses: actions/checkout@v4
         with:
@@ -32,27 +28,17 @@ jobs:
       # crate itself is always rebuilt.
       - uses: Swatinem/rust-cache@v2
         with:
-          key: ${{ matrix.features || 'default' }}
+          key: default
       - name: Tests and release build
         shell: bash
-        env:
-          FEATURES: ${{ matrix.features }}
         run: |
-          args=(--locked)
-          if [ -n "$FEATURES" ]; then
-            args+=(--features "$FEATURES")
-          fi
-          cargo test "${args[@]}"
-          cargo build --release "${args[@]}"
+          cargo test --workspace --locked
+          cargo build --release --locked
 
   windows:
-    name: windows build (${{ matrix.features || 'default' }})
+    name: windows build
     runs-on: windows-latest
     timeout-minutes: 40
-    strategy:
-      fail-fast: false
-      matrix:
-        features: ["", "tract", "onnx", "tract,onnx"]
     steps:
       - uses: actions/checkout@v4
         with:
@@ -60,17 +46,9 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
         with:
-          key: windows-${{ matrix.features || 'default' }}
+          key: windows-default
       - name: Tests
-        if: matrix.features == ''
-        run: cargo test --locked
+        run: cargo test --workspace --locked
       - name: Release build
         shell: bash
-        env:
-          FEATURES: ${{ matrix.features }}
-        run: |
-          args=(--locked)
-          if [ -n "$FEATURES" ]; then
-            args+=(--features "$FEATURES")
-          fi
-          cargo build --release "${args[@]}"
+        run: cargo build --release --locked

@@ -20,6 +20,7 @@
 pub mod catalog;
 pub mod chatcompletion;
 pub mod openai;
+pub mod plugin;
 mod openai_compat;
 
 use crate::api::short;
@@ -1036,6 +1037,7 @@ pub fn efforts_for_model(_model: &str, entry: Option<&ModelEntry>) -> Vec<String
 
 static OPENAI: openai::OpenAi = openai::OpenAi;
 static CHAT: chatcompletion::Chat = chatcompletion::Chat;
+static PLUGIN: plugin::PluginBackend = plugin::PluginBackend;
 
 /// Every selectable connection kind: the two generic transports (text
 /// completion and chat completion) followed by the 54-profile catalog.
@@ -1043,6 +1045,7 @@ pub fn providers() -> Vec<&'static dyn Provider> {
     let mut out: Vec<&'static dyn Provider> = vec![
         &OPENAI as &'static dyn Provider,
         &CHAT as &'static dyn Provider,
+        &PLUGIN as &'static dyn Provider,
     ];
     out.extend_from_slice(catalog::providers());
     out
@@ -1060,6 +1063,9 @@ pub fn provider(kind: &str) -> Option<&'static dyn Provider> {
 pub struct Connection {
     pub name: String,
     pub kind: String,
+    /// For `kind: plugin`: the generation backend provider id.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub backend: String,
     pub url: String,
     #[serde(default)]
     pub api_key: String,
@@ -1085,6 +1091,7 @@ impl Connection {
         Some(Connection {
             name: name.to_string(),
             kind: kind.to_string(),
+            backend: String::new(),
             url: p.default_url().to_string(),
             api_key: String::new(),
             params: Map::new(),
@@ -1246,7 +1253,9 @@ impl Store {
                     None
                 }
             })?;
-        c.provider()?;
+        if c.kind != "plugin" {
+            c.provider()?;
+        }
         Some(c.clone())
     }
 

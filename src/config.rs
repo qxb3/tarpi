@@ -64,12 +64,13 @@ impl Default for ToolsConfig {
 /// `sync:` section as written in the file (every key optional).
 #[derive(Debug, Clone, Default)]
 struct SyncSection {
-    /// Default provider for `tarpi connect`: `server` or `git`.
+    /// Default provider for `tarpi sync` / `tarpi connect`.
     use_provider: Option<String>,
     /// Existing `serve` / `connect` provider (`sync.server:`).
     server: Option<SyncMap>,
-    /// Generic Git remote storage (`sync.git:`).
-    git: Option<GitSyncMap>,
+    /// Provider-owned raw sections (`sync.<provider-id>`), preserved
+    /// verbatim without core validation.
+    providers: BTreeMap<String, serde_yaml::Value>,
 }
 
 /// The `sync:` server map as written (every key optional).
@@ -81,19 +82,6 @@ struct SyncMap {
     encrypted: Option<bool>,
     clean_api_keys: Option<bool>,
     items: Option<Vec<String>>,
-}
-
-/// The `sync.git:` map as written (every key optional).
-#[derive(Debug, Clone, Default, Deserialize)]
-#[serde(default)]
-struct GitSyncMap {
-    remote: Option<String>,
-    branch: Option<String>,
-    path: Option<String>,
-    auth: Option<String>,
-    token_env: Option<String>,
-    clean_api_keys: Option<bool>,
-    interval_secs: Option<u64>,
 }
 
 impl<'de> Deserialize<'de> for SyncSection {
@@ -119,7 +107,7 @@ impl<'de> Deserialize<'de> for SyncSection {
             }
             serde_yaml::Value::Mapping(m) => m,
             _ => return Err(D::Error::custom(
-                "sync: expected a mapping (use/server/git) or a list of items",
+                "sync: expected a mapping (use/server/<provider>) or a list of items",
             )),
         };
         let mut sec = SyncSection::default();
@@ -139,62 +127,14 @@ impl<'de> Deserialize<'de> for SyncSection {
                         );
                     }
                 }
-                "git" => {
-                    if !v.is_null() {
-                        sec.git = Some(
-                            serde_yaml::from_value(v).map_err(D::Error::custom)?,
-                        );
-                    }
-                }
                 other => {
-                    return Err(D::Error::custom(format!(
-                        "sync: unknown key `{other}` (expected use, server, or git)"
-                    )))
+                    if !v.is_null() {
+                        sec.providers.insert(other.to_string(), v);
+                    }
                 }
             }
         }
         Ok(sec)
-    }
-}
-
-/// Git-backed sync provider settings with defaults filled in.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct GitSyncConfig {
-    /// Any Git remote URL (`file://`, SSH, HTTPS, self-hosted). None when not set.
-    pub remote: Option<String>,
-    /// Remote branch to store the files on. Default `main`.
-    pub branch: String,
-    /// Optional subfolder inside the repository. None means repository root.
-    pub path: Option<String>,
-    /// `auto`, `ssh`, `token`, or `helper`.
-    pub auth: String,
-    /// Environment variable holding the HTTPS token for `auth: token`.
-    pub token_env: Option<String>,
-    /// Strip API keys (`api_key` fields) from synced `api.yaml` and
-    /// `embeddings.yaml` before they enter the repository. Default true;
-    /// `false` stores raw keys (explicitly risky).
-    pub clean_api_keys: bool,
-    /// Background polling interval; 0 disables the timer.
-    pub interval_secs: u64,
-}
-
-impl Default for GitSyncConfig {
-    fn default() -> Self {
-        GitSyncConfig {
-            remote: None,
-            branch: "main".to_string(),
-            path: None,
-            auth: "auto".to_string(),
-            token_env: None,
-            clean_api_keys: true,
-            interval_secs: 60,
-        }
-    }
-}
-
-impl GitSyncConfig {
-    pub fn is_configured(&self) -> bool {
-        self.remote.as_deref().is_some_and(|r| !r.trim().is_empty())
     }
 }
 
@@ -224,11 +164,16 @@ pub struct SyncConfig {
     /// server offers and cannot choose more. `None` (the key left out): the
     /// server shares nothing until items are listed. Validated by `load`.
     pub items: Option<Vec<String>>,
-    /// Git-backed storage provider settings (`sync.git:`).
-    pub git: GitSyncConfig,
+    /// Provider-owned raw sections (`sync.<provider-id>`), preserved
+    /// verbatim for plugins to parse.
+    pub providers: BTreeMap<String, serde_yaml::Value>,
 }
 
 impl SyncConfig {
+    pub fn provider_config(&self, id: &str) -> Option<&serde_yaml::Value> {
+        self.providers.get(id)
+    }
+
     /// What a `tarpi serve` with these settings offers to connecting
     /// devices (see [`SyncConfig::items`]). Nothing when no items are listed.
     pub fn offer(&self) -> crate::mirror::Scope {
@@ -576,7 +521,6 @@ impl FileConfig {
     pub fn sync(&self) -> SyncConfig {
         let sec = self.sync.clone().unwrap_or_default();
         let server = sec.server.unwrap_or_default();
-        let g = sec.git.unwrap_or_default();
         SyncConfig {
             use_provider: sec.use_provider.unwrap_or_else(|| "server".to_string()),
             serve_url: server.serve_url,
@@ -584,18 +528,7 @@ impl FileConfig {
             encrypted: server.encrypted.unwrap_or(true),
             clean_api_keys: server.clean_api_keys.unwrap_or(true),
             items: server.items,
-            git: GitSyncConfig {
-                remote: g.remote,
-                branch: g.branch.unwrap_or_else(|| "main".to_string()),
-                path: g
-                    .path
-                    .map(|p| p.trim().trim_matches('/').to_string())
-                    .filter(|p| !p.is_empty()),
-                auth: g.auth.unwrap_or_else(|| "auto".to_string()),
-                token_env: g.token_env,
-                clean_api_keys: g.clean_api_keys.unwrap_or(true),
-                interval_secs: g.interval_secs.unwrap_or(60),
-            },
+            providers: sec.providers,
         }
     }
 
@@ -1026,6 +959,13 @@ impl StorageRoot {
     pub fn embeddings_path(&self) -> Option<PathBuf> {
         self.data.as_ref().map(|d| d.join("embeddings.yaml"))
     }
+
+    /// Local plugin root: `$XDG_CONFIG_HOME/tarpi/plugins` (platform fallback
+    /// via the local config root). Plugins are machine-local and are never
+    /// redirected by `connect`.
+    pub fn plugins_dir(&self) -> Option<PathBuf> {
+        self.local.as_ref().map(|d| d.join("plugins"))
+    }
 }
 
 /// `global-variables.json` under the shared data root: ST-style global
@@ -1331,80 +1271,16 @@ fn validate(cfg: &FileConfig, yaml: &std::path::Path) -> Result<()> {
             bail!("{}: sync.server.items: {}", yaml.display(), e);
         }
     }
-    if sync.use_provider != "server" && sync.use_provider != "git" {
+    if sync.use_provider.trim().is_empty()
+        || !sync
+            .use_provider
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
+    {
         bail!(
-            "{}: sync.use: expected `server` or `git`, got `{}`",
+            "{}: sync.use: expected a provider id (`server` or a loaded plugin provider), got `{}`",
             yaml.display(),
             sync.use_provider
-        );
-    }
-    let git_block = cfg.sync.as_ref().and_then(|s| s.git.as_ref()).is_some();
-    if git_block || sync.git.is_configured() {
-        let g = &sync.git;
-        if !g.is_configured() {
-            bail!("{}: sync.git.remote is required", yaml.display());
-        }
-        if let Some(remote) = &g.remote {
-            let r = remote.trim();
-            if r.is_empty() || r.chars().any(char::is_control) || r.starts_with('-') {
-                bail!(
-                    "{}: sync.git.remote: expected a Git URL or path without control characters",
-                    yaml.display()
-                );
-            }
-            if let Some((scheme, rest)) = r.split_once("://") {
-                let authority = rest.split('/').next().unwrap_or("");
-                if matches!(scheme.to_ascii_lowercase().as_str(), "http" | "https")
-                    && authority.contains('@')
-                {
-                    bail!(
-                        "{}: sync.git.remote must not embed credentials in an http(s) URL; use auth/token_env or a credential helper",
-                        yaml.display()
-                    );
-                }
-            }
-        }
-        if !valid_git_branch(&g.branch) {
-            bail!(
-                "{}: sync.git.branch: invalid branch name `{}`",
-                yaml.display(),
-                g.branch
-            );
-        }
-        if let Some(path) = &g.path {
-            if !valid_git_path(path) {
-                bail!(
-                    "{}: sync.git.path: invalid repository path `{}`",
-                    yaml.display(),
-                    path
-                );
-            }
-        }
-        if !matches!(g.auth.as_str(), "auto" | "ssh" | "token" | "helper") {
-            bail!(
-                "{}: sync.git.auth: expected auto, ssh, token or helper, got `{}`",
-                yaml.display(),
-                g.auth
-            );
-        }
-        if let Some(remote) = &g.remote {
-            if let Err(e) = validate_git_remote_auth(remote.trim(), &g.auth) {
-                bail!("{}: {e}", yaml.display());
-            }
-        }
-        if let Some(env) = &g.token_env {
-            if env.trim().is_empty() || env.chars().any(char::is_whitespace) {
-                bail!(
-                    "{}: sync.git.token_env: invalid environment variable name",
-                    yaml.display()
-                );
-            }
-        }
-    }
-    if sync.use_provider == "git" && !sync.git.is_configured() {
-        bail!(
-            "{}: sync.use: `git` requires sync.git.remote to be set",
-            yaml.display()
         );
     }
     if cfg.vim().enabled && cfg.vim().leader_char().is_none() {
@@ -1419,129 +1295,6 @@ fn validate(cfg: &FileConfig, yaml: &std::path::Path) -> Result<()> {
         bail!("{}: {}", yaml.display(), e);
     }
     Ok(())
-}
-
-pub(crate) fn valid_git_branch(s: &str) -> bool {
-    let t = s.trim();
-    !t.is_empty()
-        && t == s
-        && !t.starts_with('-')
-        && !t.starts_with('/')
-        && !t.ends_with('/')
-        && !t.ends_with('.')
-        && !t.contains("..")
-        && !t.contains("@{")
-        && !t.contains("//")
-        && !t
-            .chars()
-            .any(|c| c.is_whitespace() || c.is_control() || "~^:?*[\\".contains(c))
-        && t.split('/').all(|c| {
-            !c.is_empty() && !c.starts_with('.') && !c.ends_with('.') && !c.ends_with(".lock")
-        })
-}
-
-fn valid_git_path(s: &str) -> bool {
-    !s.is_empty()
-        && s.len() <= 400
-        && !s.starts_with('/')
-        && !s.ends_with('/')
-        && !s.contains(['\\', '\0'])
-        && !s.chars().any(char::is_control)
-        && s.split('/').all(|c| !c.is_empty() && c != "." && c != "..")
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum GitRemoteKind {
-    Http,
-    Ssh,
-    Git,
-    File,
-    Local,
-    Other,
-}
-
-impl GitRemoteKind {
-    fn label(self) -> &'static str {
-        match self {
-            GitRemoteKind::Http => "HTTP(S)",
-            GitRemoteKind::Ssh => "SSH",
-            GitRemoteKind::Git => "git://",
-            GitRemoteKind::File => "file://",
-            GitRemoteKind::Local => "local path",
-            GitRemoteKind::Other => "non-HTTP(S)",
-        }
-    }
-}
-
-/// Classify a Git remote URL the way Git transports do: scheme URLs,
-/// scp-like `[user@]host:path`, or a local path.
-fn git_remote_kind(remote: &str) -> GitRemoteKind {
-    let r = remote.trim();
-    if let Some((scheme, _rest)) = r.split_once("://") {
-        return match scheme.to_ascii_lowercase().as_str() {
-            "http" | "https" => GitRemoteKind::Http,
-            "ssh" | "git+ssh" | "ssh+git" => GitRemoteKind::Ssh,
-            "git" => GitRemoteKind::Git,
-            "file" => GitRemoteKind::File,
-            _ => GitRemoteKind::Other,
-        };
-    }
-    if r.starts_with('/')
-        || r.starts_with("./")
-        || r.starts_with("../")
-        || r.starts_with('\\')
-        || r.starts_with(".\\")
-        || r.starts_with("..\\")
-    {
-        return GitRemoteKind::Local;
-    }
-    let Some(colon) = r.find(':') else {
-        return GitRemoteKind::Local;
-    };
-    let before = &r[..colon];
-    let after = &r[colon + 1..];
-    // Windows drive paths (`C:\repo`, `C:/repo`) are local, not scp-like.
-    let dos_drive = before.len() == 1
-        && before.as_bytes()[0].is_ascii_alphabetic()
-        && (after.starts_with('\\') || after.starts_with('/'));
-    let slash_before_colon = r.find('/').is_some_and(|slash| slash < colon);
-    // `ext::command` is a Git remote-helper address, not scp-like.
-    let helper_syntax = after.starts_with(':');
-    if !before.is_empty() && !dos_drive && !slash_before_colon && !helper_syntax {
-        return GitRemoteKind::Ssh;
-    }
-    GitRemoteKind::Local
-}
-
-/// Check that the configured authentication mode matches the remote
-/// transport. `auto` works with anything; `token` and `helper` are HTTP(S)
-/// only; `ssh` requires an SSH remote.
-pub(crate) fn validate_git_remote_auth(remote: &str, auth: &str) -> Result<()> {
-    let kind = git_remote_kind(remote);
-    match auth {
-        "auto" => Ok(()),
-        "token" | "helper" => {
-            if kind == GitRemoteKind::Http {
-                Ok(())
-            } else {
-                bail!(
-                    "sync.git.auth: `{auth}` requires an http(s) remote URL, got {} remote `{remote}`",
-                    kind.label()
-                )
-            }
-        }
-        "ssh" => {
-            if kind == GitRemoteKind::Ssh {
-                Ok(())
-            } else {
-                bail!(
-                    "sync.git.auth: `ssh` requires an SSH remote (user@host:path or ssh://...), got {} remote `{remote}`",
-                    kind.label()
-                )
-            }
-        }
-        _ => Ok(()),
-    }
 }
 
 /// Lightweight live status for the `/config` header.
@@ -1607,6 +1360,35 @@ pub fn unknown_config_keys(text: &str) -> Vec<String> {
     };
     let mut out = Vec::new();
     fn walk(value: &serde_yaml::Value, path: &str, out: &mut Vec<String>) {
+        // Keys under sync.<provider-id> are provider-owned raw YAML.
+        if path.starts_with("sync.") && path != "sync.server" {
+            return;
+        }
+        // A provider section under sync: is raw YAML owned by that provider.
+        if path == "sync" {
+            if let Some(map) = value.as_mapping() {
+                let mut out_sync = Vec::new();
+                for (k, v) in map {
+                    let Some(key) = k.as_str() else { continue };
+                    if matches!(key, "use" | "server") {
+                        let p = format!("sync.{key}");
+                        walk(v, &p, &mut out_sync);
+                    } else if matches!(
+                        key,
+                        "serve_url" | "serve_trust_all" | "encrypted" | "clean_api_keys" | "items"
+                    ) {
+                        let hint = crate::keybinds::closest_name(key, &["use", "server"]);
+                        let msg = match hint {
+                            Some(h) => format!("`sync.{key}` (did you mean `{h}`?)"),
+                            None => format!("`sync.{key}`"),
+                        };
+                        out_sync.push(msg);
+                    }
+                }
+                out.extend(out_sync);
+                return;
+            }
+        }
         let known: &[&str] = match path {
             "" => &[
                 "chars_per_token",
@@ -1618,22 +1400,13 @@ pub fn unknown_config_keys(text: &str) -> Vec<String> {
                 "msg_separator",
                 "keybinds",
             ],
-            "sync" => &["use", "server", "git"],
+            "sync" => &["use", "server"],
             "sync.server" => &[
                 "serve_url",
                 "serve_trust_all",
                 "encrypted",
                 "clean_api_keys",
                 "items",
-            ],
-            "sync.git" => &[
-                "remote",
-                "branch",
-                "path",
-                "auth",
-                "token_env",
-                "clean_api_keys",
-                "interval_secs",
             ],
             "mouse" => &["open_keyboard_on_tap", "tap_to_move_cursor"],
             "editor" => &[
@@ -1868,9 +1641,9 @@ mod tests {
         assert!(unknown_config_keys("# only a comment\n").is_empty());
 
         // Unknown at every level, with dotted paths and did-you-mean hints.
-        let text = "bogus: 1\neditor:\n  vim:\n    enable: false\n  wrapp: true\nsync:\n  git:\n    public: true\n    remot: x\n";
+        let text = "bogus: 1\neditor:\n  vim:\n    enable: false\n  wrapp: true\nsync:\n  server:\n    serve_urll: x\n";
         let unknown = unknown_config_keys(text);
-        assert_eq!(unknown.len(), 5, "{unknown:?}");
+        assert_eq!(unknown.len(), 4, "{unknown:?}");
         assert!(
             unknown.iter().any(|u| u.starts_with("`bogus`")),
             "{unknown:?}"
@@ -1881,13 +1654,7 @@ mod tests {
                 .any(|u| u == "`editor.vim.enable` (did you mean `enabled`?)"),
             "{unknown:?}"
         );
-        assert_eq!(unknown[3], "`sync.git.public`", "{unknown:?}");
-        assert!(
-            unknown
-                .iter()
-                .any(|u| u == "`sync.git.remot` (did you mean `remote`?)"),
-            "{unknown:?}"
-        );
+        assert_eq!(unknown[3], "`sync.server.serve_urll` (did you mean `serve_url`?)", "{unknown:?}");
         // parse_text (the /config save path) refuses them all.
         let err = parse_text(text).unwrap_err().to_string();
         assert!(err.contains("unknown option(s):"), "{err}");
@@ -1933,14 +1700,14 @@ mod tests {
         // Nested typos in editor:/sync. are refused at load, named in full.
         std::fs::write(
             root.config_path().unwrap(),
-            "editor:\n  vim:\n    enable: false\nsync:\n  server:\n    serve_urll: x:1\n  git:\n    remot: r.git\n",
+            "editor:\n  vim:\n    enable: false\nsync:\n  server:\n    serve_urll: x:1\n  git:\n    remote: r.git\n",
         )
         .unwrap();
         let err = load_in(&root).unwrap_err().to_string();
         assert!(err.contains("unknown option(s):"), "{err}");
         assert!(err.contains("`editor.vim.enable`"), "{err}");
         assert!(err.contains("`sync.server.serve_urll`"), "{err}");
-        assert!(err.contains("`sync.git.remot`"), "{err}");
+        assert!(!err.contains("`sync.git.remote`"), "provider keys are raw: {err}");
 
         // A fully-known nested config loads.
         std::fs::write(
@@ -2023,7 +1790,7 @@ mod tests {
                 encrypted: true,
                 clean_api_keys: true,
                 items: None,
-                git: GitSyncConfig::default(),
+                providers: Default::default(),
             }
         );
         assert_eq!(parse_text(TEMPLATE).unwrap().sync(), d);
@@ -2086,8 +1853,8 @@ mod tests {
         assert_eq!(offer.names(), ["command_hist"]);
         assert!(offer.includes("command_history"));
         // Old flat sync keys are refused.
-        let err = format!("{:#}", parse_text("sync:\n  serve_url: x:1\n").unwrap_err());
-        assert!(err.contains("unknown key `serve_url`"), "{err}");
+        let err = parse_text("sync:\n  serve_url: x:1\n").unwrap_err().to_string();
+        assert!(err.contains("sync.serve_url"), "{err}");
     }
 
     #[test]
@@ -2119,7 +1886,7 @@ mod tests {
     }
 
     #[test]
-    fn nested_sync_providers_use_selector_and_git_defaults() {
+    fn nested_sync_providers_use_selector_and_preserve_raw_sections() {
         let cfg = parse_text(
             "sync:\n  use: git\n  server:\n    serve_url: 10.0.0.2:9000\n    serve_trust_all: true\n    encrypted: false\n    items: [chat, system]\n  git:\n    remote: https://github.com/me/tarpi-data.git\n    branch: data\n    path: /tarpi/data/\n    auth: token\n    token_env: MY_TOKEN\n    interval_secs: 0\n",
         )
@@ -2130,153 +1897,37 @@ mod tests {
         assert!(s.serve_trust_all);
         assert!(!s.encrypted);
         assert_eq!(s.offer().names(), vec!["chat", "system"]);
-        assert_eq!(
-            s.git.remote.as_deref(),
-            Some("https://github.com/me/tarpi-data.git")
-        );
-        assert_eq!(s.git.branch, "data");
-        assert_eq!(s.git.path.as_deref(), Some("tarpi/data"));
-        assert_eq!(s.git.auth, "token");
-        assert_eq!(s.git.token_env.as_deref(), Some("MY_TOKEN"));
-        assert!(s.git.clean_api_keys, "clean_api_keys defaults true for git");
+        let git = s.provider_config("git").unwrap();
+        assert_eq!(git.get("remote").and_then(|v| v.as_str()), Some("https://github.com/me/tarpi-data.git"));
+        assert_eq!(git.get("branch").and_then(|v| v.as_str()), Some("data"));
+        assert_eq!(git.get("path").and_then(|v| v.as_str()), Some("/tarpi/data/"));
         assert!(s.clean_api_keys, "clean_api_keys defaults true for server");
-        assert_eq!(s.git.interval_secs, 0);
-        // Separate options for server and git.
         let cfg = parse_text(
             "sync:\n  server:\n    serve_trust_all: true\n    clean_api_keys: false\n  git:\n    remote: git@github.com:me/x.git\n    clean_api_keys: false\n",
         )
         .unwrap();
         let s = cfg.sync();
         assert!(!s.clean_api_keys);
-        assert!(!s.git.clean_api_keys);
+        assert_eq!(s.provider_config("git").and_then(|v| v.get("clean_api_keys")).and_then(|v| v.as_bool()), Some(false));
         // Old flat keys are refused rather than migrating.
-        let err = format!(
-            "{:#}",
-            parse_text("sync:\n  serve_url: x:1\n  clean_api_keys: false\n").unwrap_err()
-        );
-        assert!(err.contains("unknown key `serve_url`"), "{err}");
+        let err = parse_text("sync:\n  serve_url: x:1\n  clean_api_keys: false\n")
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("sync.serve_url"), "{err}");
     }
 
     #[test]
     fn sync_validation_rejects_bad_provider_settings() {
-        let err = parse_text("sync:\n  use: cloud\n").unwrap_err().to_string();
+        // Any syntactically valid provider id is accepted; availability is
+        // checked against loaded providers at runtime.
+        let cfg = parse_text("sync:\n  use: cloud\n").unwrap();
+        assert_eq!(cfg.sync().use_provider, "cloud");
+        let err = parse_text("sync:\n  use: bad/id\n").unwrap_err().to_string();
         assert!(err.contains("sync.use"), "{err}");
-        let err = parse_text("sync:\n  use: git\n").unwrap_err().to_string();
-        assert!(err.contains("requires sync.git.remote"), "{err}");
-        let err = parse_text("sync:\n  git:\n    clean_api_keys: false\n")
-            .unwrap_err()
-            .to_string();
-        assert!(err.contains("sync.git.remote is required"), "{err}");
-        let err = parse_text("sync:\n  git:\n    remote: x\n    branch: \"bad branch\"\n")
-            .unwrap_err()
-            .to_string();
-        assert!(err.contains("sync.git.branch"), "{err}");
-        for bad in [".hidden", "foo.lock", "a/.b"] {
-            let err = parse_text(&format!(
-                "sync:\n  git:\n    remote: x\n    branch: \"{bad}\"\n"
-            ))
-            .unwrap_err()
-            .to_string();
-            assert!(err.contains("sync.git.branch"), "{bad}: {err}");
-        }
-        let err = parse_text("sync:\n  git:\n    remote: x\n    path: \"../escape\"\n")
-            .unwrap_err()
-            .to_string();
-        assert!(err.contains("sync.git.path"), "{err}");
-        let err = parse_text("sync:\n  git:\n    remote: x\n    auth: magic\n")
-            .unwrap_err()
-            .to_string();
-        assert!(err.contains("sync.git.auth"), "{err}");
-        let err = parse_text("sync:\n  git:\n    remote: https://user:token@example.com/r.git\n")
-            .unwrap_err()
-            .to_string();
-        assert!(err.contains("must not embed credentials"), "{err}");
-        let err = parse_text("sync:\n  git:\n    remote: x\n    token_env: \"  \"\n")
-            .unwrap_err()
-            .to_string();
-        assert!(err.contains("token_env"), "{err}");
-        let err = format!(
-            "{:#}",
-            parse_text("sync:\n  git:\n    remote: x\n    items: [nope]\n").unwrap_err()
-        );
-        assert!(err.contains("`sync.git.items`"), "{err}");
-        let err = format!("{:#}", parse_text("sync:\n  mystery: {}\n").unwrap_err());
-        assert!(err.contains("unknown key `mystery`"), "{err}");
-        let err = format!(
-            "{:#}",
-            parse_text("sync:\n  serve_url: x\n  git:\n    remote: y\n").unwrap_err()
-        );
-        assert!(err.contains("unknown key `serve_url`"), "{err}");
-    }
-
-    #[test]
-    fn git_auth_must_match_remote_transport() {
-        let parse_git = |remote: &str, auth: &str| {
-            parse_text(&format!(
-                "sync:\n  git:\n    remote: {remote}\n    auth: {auth}\n"
-            ))
-        };
-        for (remote, auth) in [
-            ("https://github.com/me/r.git", "token"),
-            ("http://git.example/r.git", "token"),
-            ("https://github.com/me/r.git", "helper"),
-            ("git@github.com:me/r.git", "ssh"),
-            ("ssh://git@github.com/me/r.git", "ssh"),
-            ("git+ssh://git@github.com/me/r.git", "ssh"),
-            ("https://github.com/me/r.git", "auto"),
-            ("git@github.com:me/r.git", "auto"),
-            ("file:///tmp/r.git", "auto"),
-            ("/tmp/r.git", "auto"),
-            ("git://github.com/me/r.git", "auto"),
-        ] {
-            parse_git(remote, auth)
-                .unwrap_or_else(|e| panic!("{remote} with auth {auth} should be valid: {e}"));
-        }
-        for (remote, auth, needle) in [
-            (
-                "git@github.com:me/r.git",
-                "token",
-                "requires an http(s) remote",
-            ),
-            (
-                "ssh://git@github.com/me/r.git",
-                "token",
-                "requires an http(s) remote",
-            ),
-            ("/tmp/r.git", "token", "requires an http(s) remote"),
-            ("file:///tmp/r.git", "token", "requires an http(s) remote"),
-            (
-                "git@github.com:me/r.git",
-                "helper",
-                "requires an http(s) remote",
-            ),
-            (
-                "https://github.com/me/r.git",
-                "ssh",
-                "requires an SSH remote",
-            ),
-            ("file:///tmp/r.git", "ssh", "requires an SSH remote"),
-            ("/tmp/r.git", "ssh", "requires an SSH remote"),
-            ("git://github.com/me/r.git", "ssh", "requires an SSH remote"),
-        ] {
-            let err = parse_git(remote, auth).unwrap_err().to_string();
-            assert!(err.contains("sync.git.auth"), "{remote}/{auth}: {err}");
-            assert!(err.contains(needle), "{remote}/{auth}: {err}");
-        }
-    }
-
-    #[test]
-    fn config_toml_is_not_read_and_shared_config_keeps_local_yaml_sync() {
-        let base = std::env::temp_dir().join(format!(
-            "tarpi-cfg-old-{}",
-            uuid::Uuid::new_v4().simple()
-        ));
-        std::fs::create_dir_all(&base).unwrap();
-        std::fs::write(base.join("config.toml"), "chars_per_token = 4.5\n").unwrap();
-        let root = StorageRoot::for_root(base.clone());
-        let cfg = load_in(&root).unwrap();
-        assert_eq!(cfg.chars_per_token, None);
-
+        // Provider-specific sections are raw and validated by the provider plugin.
+        let cfg = parse_text("sync:\n  use: git\n  git:\n    remote: local.git\n").unwrap();
+        assert_eq!(cfg.sync().provider_config("git").and_then(|v| v.get("remote")).and_then(|v| v.as_str()), Some("local.git"));
+        let base = std::env::temp_dir().join(format!("tarpi-cfg-sync-{}", uuid::Uuid::new_v4().simple()));
         let local = base.join("local");
         let data = base.join("data");
         std::fs::create_dir_all(&local).unwrap();
@@ -2303,7 +1954,7 @@ mod tests {
         let s = cfg.sync();
         assert_eq!(s.use_provider, "git");
         assert_eq!(s.serve_url.as_deref(), Some("local:1"));
-        assert_eq!(s.git.remote.as_deref(), Some("local.git"));
+        assert_eq!(s.provider_config("git").and_then(|v| v.get("remote")).and_then(|v| v.as_str()), Some("local.git"));
         let _ = std::fs::remove_dir_all(&base);
     }
 
@@ -2343,7 +1994,7 @@ mod tests {
         );
         let s = cfg.sync();
         assert_eq!(s.use_provider, "git", "local provider selector survives");
-        assert_eq!(s.git.remote.as_deref(), Some("local-remote.git"));
+        assert_eq!(s.provider_config("git").and_then(|v| v.get("remote")).and_then(|v| v.as_str()), Some("local-remote.git"));
         assert_eq!(s.serve_url.as_deref(), Some("localhost:9999"));
         let _ = std::fs::remove_dir_all(&base);
     }

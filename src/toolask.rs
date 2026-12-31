@@ -25,6 +25,9 @@ pub struct PendingAsk {
     pub request: AskRequest,
     /// Calls after this `ask` in the same batch, run once it is answered.
     pub remaining: Vec<ToolCall>,
+    /// Plugin worker invocation token for generic interactive tools.
+    pub plugin_id: Option<String>,
+    pub invocation_token: Option<String>,
     /// Selected item: `0..choices.len()` is a choice; `choices.len()` is the
     /// custom-answer row when `allow_custom` is on.
     pub selected: usize,
@@ -45,11 +48,26 @@ impl PendingAsk {
             call,
             request,
             remaining,
+            plugin_id: None,
+            invocation_token: None,
             selected: 0,
             custom,
             custom_active: false,
             rows: Vec::new(),
         }
+    }
+
+    pub fn new_plugin(
+        call: ToolCall,
+        request: AskRequest,
+        plugin_id: String,
+        token: String,
+        remaining: Vec<ToolCall>,
+    ) -> PendingAsk {
+        let mut ask = PendingAsk::new(call, request, remaining);
+        ask.plugin_id = Some(plugin_id);
+        ask.invocation_token = Some(token);
+        ask
     }
 
     pub fn item_count(&self) -> usize {

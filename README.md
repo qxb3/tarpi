@@ -56,14 +56,13 @@ Run `install.sh`:
 curl -fsSL https://raw.githubusercontent.com/qxb3/tarpi/main/install.sh | sh
 ```
 
-`install.sh` downloads the release binary for your system and installs it to `~/.local/bin` (on Termux, `$PREFIX/bin`). Where no release binary exists, it builds from source. Prebuilt binaries are available for Linux on x86_64, aarch64 and armv7, and Termux. Every target ships four variants: the default build (no local ONNX runtime, so LocalOnnx is unavailable), `-tract`, `-onnx`, and `-tract-onnx`. On Linux x86_64, the `-onnx` and `-tract-onnx` binaries also need `libwebgpu_dawn.so` from the same release beside the binary or in the library path. On Termux, the `-tract` and `-tract-onnx` binaries can use LocalOnnx GPU through Vulkan automatically (via the temporary `tarpi-tract-wgpu` fork crate): a working vendor Vulkan driver needs no extra Termux package, and Adreno users can install Turnip with `pkg install vulkan-loader-generic mesa-vulkan-icd-freedreno`.
+`install.sh` downloads the release binary for your system and installs it to `~/.local/bin` (on Termux, `$PREFIX/bin`). Where no release binary exists, it builds from source. Prebuilt binaries are available for Linux on x86_64, aarch64 and armv7, and Termux. There is one Api-only `tarpi` binary. Optional local embedding runtimes (Tract, ONNX Runtime, LocalM2v) and model tools are installed as native plugins; see [Plugins](#plugins).
 
 Options go after `sh -s --`:
 
 | Option | Meaning |
 | --- | --- |
 | `--method binary\|source\|aur` | Choose the install method instead of detecting it |
-| `--variant default\|tract\|onnx\|tract-onnx` | Pick the LocalOnnx runtime: none (default), Tract, ONNX Runtime, or both |
 | `--version vX.Y.Z` | Install a specific release |
 | `--prefix DIR` | Install into a different directory |
 
@@ -71,29 +70,18 @@ Options go after `sh -s --`:
 # Default release build
 curl -fsSL https://raw.githubusercontent.com/qxb3/tarpi/main/install.sh | sh
 
-# LocalOnnx with both Tract and ONNX Runtime
-curl -fsSL https://raw.githubusercontent.com/qxb3/tarpi/main/install.sh | sh -s -- --variant tract-onnx
-
 # Specific release into a custom directory
-curl -fsSL https://raw.githubusercontent.com/qxb3/tarpi/main/install.sh | sh -s -- --version v0.25.0 --prefix "$HOME/.local/bin"
+# Specific release into a custom directory
+curl -fsSL https://raw.githubusercontent.com/qxb3/tarpi/main/install.sh | sh -s -- --version v0.26.0 --prefix "$HOME/.local/bin"
 ```
 
 ### Arch Linux (AUR)
 
-tarpi is in the AUR as eight packages: four build from source and four install the prebuilt binary. They all conflict with each other and provide `tarpi`, so installing one replaces another. Source packages need `cargo` (declared in `makedepends`); binary packages install the release binaries for `x86_64`, `aarch64`, and `armv7h`.
-
-| LocalOnnx runtimes | Source package | Prebuilt package |
-| --- | --- | --- |
-| None (default) | `tarpi` | `tarpi-bin` |
-| Tract | `tarpi-tract` | `tarpi-bin-tract` |
-| ONNX Runtime | `tarpi-onnx` | `tarpi-bin-onnx` |
-| Tract + ONNX Runtime | `tarpi-tract-onnx` | `tarpi-bin-tract-onnx` |
+tarpi is in the AUR as `tarpi` (builds from source) and `tarpi-bin` (prebuilt binary). Both conflict and provide `tarpi`. Source package needs `cargo`; binary package installs the release binary for `x86_64`, `aarch64`, and `armv7h`. Optional local embedding runtimes are separate plugins, not AUR package variants.
 
 ```sh
-yay -S tarpi-bin              # prebuilt, no LocalOnnx runtime
-yay -S tarpi-bin-tract-onnx   # prebuilt, Tract and ONNX Runtime
-yay -S tarpi                  # build the default variant from source
-yay -S tarpi-onnx             # build with ONNX Runtime from source
+yay -S tarpi-bin     # prebuilt
+yay -S tarpi         # build from source
 ```
 
 ### Windows
@@ -108,11 +96,8 @@ Invoke-WebRequest "https://raw.githubusercontent.com/qxb3/tarpi/main/install.bat
 It installs `tarpi.exe` to `%LOCALAPPDATA%\Programs\tarpi` and adds that folder to your user `PATH`. Prebuilt Windows binaries are available for x86_64. Pass arguments directly to `install.bat`:
 
 ```powershell
-# LocalOnnx with ONNX Runtime (also: tract, tract-onnx)
-& "$env:TEMP\install.bat" --variant onnx
-
-# Specific release and both LocalOnnx runtimes
-& "$env:TEMP\install.bat" --variant tract-onnx --version v0.25.0
+# Specific release
+& "$env:TEMP\install.bat" --version v0.26.0
 
 # Custom install directory, without changing PATH
 & "$env:TEMP\install.bat" --prefix D:\tools\tarpi --no-path
@@ -120,14 +105,11 @@ It installs `tarpi.exe` to `%LOCALAPPDATA%\Programs\tarpi` and adds that folder 
 
 | Option | Meaning |
 | --- | --- |
-| `--variant default\|tract\|onnx\|tract-onnx` | Pick the LocalOnnx runtime (default: `default`) |
 | `--version vX.Y.Z` | Install a specific release instead of the latest |
 | `--prefix DIR` | Install into a different directory instead of `%LOCALAPPDATA%\Programs\tarpi` |
 | `--no-path` | Do not add the install directory to your user `PATH` |
 
-On Windows, the `-onnx` and `-tract-onnx` binaries load `onnxruntime.dll` at runtime; place it beside `tarpi.exe`, on `PATH`, or point `ORT_DYLIB_PATH` at it.
-
-To install on Windows without the script, download `tarpi-x86_64-pc-windows-gnu.exe` (or a `-tract`, `-onnx`, `-tract-onnx` variant) from the [latest release](https://github.com/qxb3/tarpi/releases/latest), rename it to `tarpi.exe`, and put it in `%LOCALAPPDATA%\Programs\tarpi` (or any folder on your `PATH`).
+To install on Windows without the script, download `tarpi-x86_64-pc-windows-gnu.exe` from the [latest release](https://github.com/qxb3/tarpi/releases/latest), rename it to `tarpi.exe`, and put it in `%LOCALAPPDATA%\Programs\tarpi` (or any folder on your `PATH`).
 
 `TARPI_VARIANT`, `TARPI_VERSION`, and `TARPI_PREFIX` work as environment overrides for both `install.sh` and `install.bat`.
 
@@ -148,7 +130,7 @@ New-Item -ItemType Directory -Force "$env:LOCALAPPDATA\Programs\tarpi" | Out-Nul
 Copy-Item target\release\tarpi.exe "$env:LOCALAPPDATA\Programs\tarpi\tarpi.exe"
 ```
 
-Cargo features select the LocalOnnx runtimes: `--features tract`, `--features onnx`, or `--features tract,onnx`. With no features (the default), LocalOnnx is not offered when creating an embedding connection and no ONNX/tract dependencies are compiled.
+The base build has no local embedding runtimes and no built-in model tools. Install native plugins for those features; see [Plugins](#plugins).
 
 ## Quick start
 
@@ -258,9 +240,33 @@ summarize-prompt.yaml  the prompt /summarize sends (/summarize-prompt)
 global-variables.json  global preset variables ($name)
 presets/               RP presets (/presets)
 chats/<Name>/*.jsonl   one folder of chats per character
+plugins/               native plugins, registry, local data (never synced binaries/registry)
 ```
 
 All of these are plain text files you can open and edit. The [data files](docs/REFERENCE.md#data-files) section explains each one.
+
+## Plugins
+
+tarpi supports native in-process Rust plugins: trusted code that can add UI layers and screens, commands, input/action hooks, prompt and generation hooks, tools, embedding runtimes, generation backends, sync providers/categories, CLI commands, and services.
+
+```sh
+tarpi plugin add https://github.com/qxb3/tarpi-tool-call       # the eight legacy model tools
+tarpi plugin add https://github.com/qxb3/tarpi-git-sync        # Git sync provider
+tarpi plugin add https://github.com/qxb3/tarpi-tract-embed     # LocalOnnx via Tract
+tarpi plugin add https://github.com/qxb3/tarpi-onnx-embed      # LocalOnnx via ONNX Runtime
+tarpi plugin add https://github.com/qxb3/tarpi-m2v-embed       # LocalM2v
+tarpi plugin list
+tarpi plugin disable dev.qxb3.tarpi-tool-call
+tarpi plugin disable --all
+tarpi --disable-plugins ...    # one plugin-free run; management still works
+TARPI_DISABLE_PLUGINS=1 tarpi ...
+```
+
+Inside a chat, `/plugins` is the host-only manager (add, remove, enable/disable, master switch, settings, keybinding capture, logs, build status). Plugins live in `$XDG_CONFIG_HOME/tarpi/plugins` (or the platform local config folder), never in the synced `remote/` copy. Installing a plugin runs `cargo build` and loads native code with your full user privileges; there is no sandbox or permission prompt.
+
+The base build's only embedding provider is `Api`; saved local connections remain in `embeddings.yaml` and report unavailable until their runtime plugin is enabled. The base build offers no model tools; install `tarpi-tool-call` to restore `roll_dice`, `random_choice`, `tarot_draw`, `search_chat`, `search_lorebook`, `character_info`, `get_time`, and `ask`. Git sync also requires the `tarpi-git-sync` plugin; `tarpi serve` / server `connect` stay built in and work with `--disable-plugins`.
+
+Authoring and reference docs live in [docs/plugins/](docs/plugins/README.md). Hard rules and migration mappings are in [docs/plugins/MIGRATIONS.md](docs/plugins/MIGRATIONS.md) and [docs/plugins/AGENTS.md](docs/plugins/AGENTS.md).
 
 ## Syncing between devices
 
@@ -274,7 +280,7 @@ tarpi serve
 tarpi connect <token>
 ```
 
-The link is encrypted by default. tarpi can also sync through a Git repository such as GitHub, GitLab or Codeberg. Both options are covered in the [sync](docs/REFERENCE.md#sync) section.
+The link is encrypted by default. tarpi can also sync through a Git repository such as GitHub, GitLab or Codeberg using the `tarpi-git-sync` plugin (provider `git`). Both options are covered in the [sync](docs/REFERENCE.md#sync) section.
 
 ## Troubleshooting
 
@@ -291,11 +297,11 @@ The link is encrypted by default. tarpi can also sync through a Git repository s
 
 ## Limits
 
-tarpi has no group chats. Tool calling works only on chat-completion connections. Token counts used to trim history are estimates until the backend reports exact numbers. Sync copies whole files and does not merge changes inside a chat. The [limitations](docs/REFERENCE.md#limitations) section lists everything.
+tarpi has no group chats. Plugins are trusted native code with no sandbox; enable them only from sources you trust. Tool calling works only on chat-completion connections and needs a tool provider plugin. Local embedding runtimes need their provider plugin. Token counts used to trim history are estimates until the backend reports exact numbers. Sync copies whole files and does not merge changes inside a chat. The [limitations](docs/REFERENCE.md#limitations) section lists everything.
 
 ## Development
 
-- `cargo test --locked` runs the test suite. CI runs the tests and `cargo build --release --locked` for the default, `tract`, `onnx` and `tract,onnx` feature sets on Linux; on Windows it builds all four feature sets and runs the default tests. Tagged releases publish those four variants for every prebuilt target.
+- `cargo test --workspace` runs the Rust test suite (host + plugin crates). Generated plugin references are checked by a drift test; `tests/plugin_e2e.sh` exercises install/CLI/sync with isolated XDG config; `scripts/plugin_bench.sh` records baseline numbers. CI builds one Api-only `tarpi` binary per supported target; optional runtimes live in plugin repos.
 - [`tools/live-harness/`](tools/live-harness/README.md) drives the real binary in a pseudo-terminal against mock backends and checks the screen, the requests it sends and the files it writes.
 - [`docs/LIVE_PROBES.md`](docs/LIVE_PROBES.md) describes optional probes that test each provider catalog profile against its real network endpoint.
 - `release.sh` bumps the version, tags the release, waits for the release workflow, updates the AUR files, and pushes each AUR package over SSH.

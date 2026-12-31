@@ -411,7 +411,7 @@ impl App {
     }
 
     /// Replace the whole box with `text`, cursor at the end.
-    pub(super) fn set_input_text(&mut self, text: &str) {
+    pub(crate) fn set_input_text(&mut self, text: &str) {
         self.chat_session.input.clear();
         self.chat_session.input.insert_str(text);
         self.chat_session.input.cursor = self.chat_session.input.len_chars();

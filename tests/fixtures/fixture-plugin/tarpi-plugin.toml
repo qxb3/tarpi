@@ -1,0 +1,6 @@
+[plugin]
+id = "org.example.fixture"
+name = "Fixture"
+version = "0.1.0"
+abi = 1
+description = "Test fixture exercising hooks, commands, providers, workers, UI, and faults."

@@ -154,11 +154,7 @@ pub enum OnnxRuntime {
 
 impl Default for OnnxRuntime {
     fn default() -> Self {
-        if cfg!(feature = "tract") || !cfg!(feature = "onnx") {
-            OnnxRuntime::Tract
-        } else {
-            OnnxRuntime::Ort
-        }
+        OnnxRuntime::Tract
     }
 }
 
@@ -167,20 +163,6 @@ impl OnnxRuntime {
         match self {
             OnnxRuntime::Tract => "Tract",
             OnnxRuntime::Ort => "ONNX Runtime",
-        }
-    }
-
-    pub fn supported(self) -> bool {
-        match self {
-            OnnxRuntime::Tract => cfg!(feature = "tract"),
-            OnnxRuntime::Ort => cfg!(feature = "onnx"),
-        }
-    }
-
-    pub fn gpu_supported(self) -> bool {
-        match self {
-            OnnxRuntime::Tract => cfg!(feature = "tract"),
-            OnnxRuntime::Ort => cfg!(feature = "onnx") && cfg!(ort_webgpu),
         }
     }
 }
@@ -642,29 +624,28 @@ struct CacheKey {
     text: u64,
 }
 
-/// A resolved local embedding model handle, either Model2Vec `.m2v` or ONNX.
+/// A resolved local embedding model handle backed by an active plugin
+/// provider. The plugin owns the loaded model cache; the host caches the
+/// provider/model identity in its vector cache scope.
 #[derive(Clone)]
-enum LocalHandle {
-    M2v(crate::localm2v::ModelHandle),
-    #[cfg(any(feature = "tract", feature = "onnx"))]
-    Onnx(crate::onnxembed::ModelHandle),
+struct LocalHandle {
+    plugin_id: String,
+    provider_identity: String,
+    model_identity: String,
+    canonical_path: std::path::PathBuf,
+    version: u64,
+    runtime_wire: String,
+    model_path: String,
+    device: OnnxDevice,
 }
 
 impl LocalHandle {
     fn version(&self) -> u64 {
-        match self {
-            LocalHandle::M2v(h) => h.version(),
-            #[cfg(any(feature = "tract", feature = "onnx"))]
-            LocalHandle::Onnx(h) => h.version(),
-        }
+        self.version
     }
 
     fn canonical_path(&self) -> &std::path::Path {
-        match self {
-            LocalHandle::M2v(h) => h.canonical_path(),
-            #[cfg(any(feature = "tract", feature = "onnx"))]
-            LocalHandle::Onnx(h) => h.canonical_path(),
-        }
+        &self.canonical_path
     }
 }
 
@@ -681,6 +662,7 @@ struct RoleSpec {
     input_type: Option<&'static str>,
     scope: CacheKey,
     local_handle: Option<LocalHandle>,
+    role: String,
 }
 
 impl RoleSpec {
@@ -772,6 +754,7 @@ impl RoleSpec {
             input_type,
             scope,
             local_handle: local.cloned(),
+            role: role.label().to_string(),
         }
     }
 
@@ -783,60 +766,81 @@ impl RoleSpec {
     }
 }
 
-#[cfg(any(feature = "tract", feature = "onnx"))]
-async fn resolve_local_handle(c: &EmbeddingConnection) -> Result<LocalHandle, String> {
-    match c.kind {
-        ConnectionKind::LocalM2v => Ok(LocalHandle::M2v(
-            crate::localm2v::resolve(&c.model_path).await?,
-        )),
-        ConnectionKind::LocalOnnx => Ok(LocalHandle::Onnx(
-            crate::onnxembed::resolve(&c.model_path, c.onnx_device, c.runtime).await?,
-        )),
-        ConnectionKind::Api => Err("not a local embedding connection".to_string()),
+async fn resolve_local_handle(
+    services: &Services,
+    c: &EmbeddingConnection,
+) -> Result<LocalHandle, String> {
+    if c.kind == ConnectionKind::Api {
+        return Err("not a local embedding connection".to_string());
     }
+    let handle = crate::plugins::embedding::resolve_async(services, c).await?;
+    Ok(LocalHandle {
+        plugin_id: handle.plugin_id,
+        provider_identity: handle.provider_identity,
+        model_identity: handle.model_identity,
+        canonical_path: std::path::PathBuf::from(handle.canonical_path),
+        version: handle.version,
+        runtime_wire: handle.runtime,
+        model_path: c.model_path.clone(),
+        device: c.onnx_device,
+    })
 }
 
-#[cfg(not(any(feature = "tract", feature = "onnx")))]
-async fn resolve_local_handle(c: &EmbeddingConnection) -> Result<LocalHandle, String> {
-    match c.kind {
-        ConnectionKind::LocalM2v => Ok(LocalHandle::M2v(
-            crate::localm2v::resolve(&c.model_path).await?,
-        )),
-        ConnectionKind::LocalOnnx => Err(
-            "LocalOnnx is not available in this build (rebuild with --features tract or --features onnx)"
-                .to_string(),
-        ),
-        ConnectionKind::Api => Err("not a local embedding connection".to_string()),
-    }
-}
-
-/// Metadata-only validation for LocalOnnx, used by the `/embedding` UI.
-pub fn validate_onnx_model(
-    path: &str,
-    device: OnnxDevice,
-    runtime: OnnxRuntime,
+/// Metadata-only validation for a local connection, used by `/embedding`.
+pub fn validate_connection(
+    services: &Services,
+    c: &EmbeddingConnection,
 ) -> Result<(usize, u64), String> {
-    #[cfg(any(feature = "tract", feature = "onnx"))]
-    {
-        crate::onnxembed::validate(path, device, runtime).map(|i| (i.dims, i.size))
-    }
-    #[cfg(not(any(feature = "tract", feature = "onnx")))]
-    {
-        let _ = (path, device, runtime);
-        Err(
-            "LocalOnnx is not available in this build (rebuild with --features tract or --features onnx)"
-                .to_string(),
-        )
+    match c.kind {
+        ConnectionKind::Api => Err("not a local embedding connection".to_string()),
+        _ => {
+            let provider = crate::plugins::embedding::find_provider(services, c.kind, Some(c.runtime))
+                .ok_or_else(|| {
+                    crate::plugins::embedding::missing_reason(services, c)
+                        .unwrap_or_else(|| "embedding provider missing".into())
+                })?;
+            let rt = services
+                .plugin_runtime()
+                .ok_or_else(|| "plugin runtime is not available".to_string())?;
+            let mut g = rt.lock().unwrap_or_else(|e| e.into_inner());
+            let runtime = if c.kind == ConnectionKind::LocalOnnx {
+                crate::plugins::embedding::runtime_wire(c.runtime).to_string()
+            } else {
+                String::new()
+            };
+            let device = match c.onnx_device {
+                OnnxDevice::Cpu => "cpu",
+                OnnxDevice::Gpu => "gpu",
+            };
+            let value = g
+                .runtime
+                .worker_call(
+                    &provider.plugin_id,
+                    "embedding.validate",
+                    json!({
+                        "model_path": c.model_path,
+                        "runtime": runtime,
+                        "device": device,
+                    }),
+                    Some(30_000),
+                )
+                .map_err(|e| e.message)?;
+            let resp: tarpi_plugin_protocol::EmbedValidateResponse =
+                serde_json::from_value(value)
+                    .map_err(|e| format!("embedding validate reply: {e}"))?;
+            Ok((resp.dims, resp.size))
+        }
     }
 }
 
 async fn role_spec(
+    services: &Services,
     cfg: &EmbeddingConfig,
     target: EmbedTarget,
     role: EmbedRole,
 ) -> Result<RoleSpec, String> {
     let local = match cfg.scope_connection(target) {
-        Some(c) if c.kind.is_local() => Some(resolve_local_handle(c).await?),
+        Some(c) if c.kind.is_local() => Some(resolve_local_handle(services, c).await?),
         _ => None,
     };
     Ok(RoleSpec::build(cfg, target, role, local.as_ref()))
@@ -1364,14 +1368,14 @@ pub async fn calibrate(
     // repeated `t` still verifies the endpoint, auth and model.
     let (query_vectors, vectors) = tokio::try_join!(
         embed_texts_role(
-            &services.http,
+            services,
             cfg,
             EmbedTarget::Lorebooks,
             EmbedRole::Query,
             std::slice::from_ref(&query_input),
         ),
         embed_cached(
-            &services.http,
+            services,
             &services.embeddings,
             cfg,
             EmbedTarget::Lorebooks,
@@ -1475,7 +1479,7 @@ pub async fn prepare(
     // On a first run, document and query requests overlap.
     let (vectors, query_vectors) = tokio::try_join!(
         embed_cached(
-            &services.http,
+            services,
             &services.embeddings,
             cfg,
             EmbedTarget::Lorebooks,
@@ -1483,7 +1487,7 @@ pub async fn prepare(
             &flat,
         ),
         embed_cached(
-            &services.http,
+            services,
             &services.embeddings,
             cfg,
             EmbedTarget::Lorebooks,
@@ -1564,7 +1568,7 @@ pub async fn prepare_memory(
     let query_texts = [query_input];
     let (vectors, query_vectors) = tokio::try_join!(
         embed_cached(
-            &services.http,
+            services,
             &services.embeddings,
             cfg,
             EmbedTarget::Memory,
@@ -1572,7 +1576,7 @@ pub async fn prepare_memory(
             &flat,
         ),
         embed_cached(
-            &services.http,
+            services,
             &services.embeddings,
             cfg,
             EmbedTarget::Memory,
@@ -1798,7 +1802,7 @@ fn collect_request(probe: EmbeddingProbe, query_mode: QueryMode, labels: bool) -
 }
 
 async fn embed_cached(
-    http: &reqwest::Client,
+    services: &Services,
     cache: &EmbeddingCache,
     cfg: &EmbeddingConfig,
     target: EmbedTarget,
@@ -1808,7 +1812,7 @@ async fn embed_cached(
     if texts.is_empty() {
         return Ok(Vec::new());
     }
-    let spec = role_spec(cfg, target, role).await?;
+    let spec = role_spec(services, cfg, target, role).await?;
     let mut out: Vec<Option<Arc<[f32]>>> = vec![None; texts.len()];
     let mut miss_texts: Vec<&str> = Vec::new();
     let mut key_to_miss: HashMap<CacheKey, usize> = HashMap::new();
@@ -1845,8 +1849,9 @@ async fn embed_cached(
                     }
                 })
                 .collect();
-            local_embed_arcs(handle, prepared).await?
+            local_embed_arcs(services, handle, &spec, prepared).await?
         } else {
+            let http = &services.http;
             let got = embed_texts_spec(http, &spec, &miss_texts).await?;
             got.into_iter()
                 .map(|v| Arc::<[f32]>::from(v.into_boxed_slice()))
@@ -1872,36 +1877,74 @@ async fn embed_cached(
         .collect::<Result<Vec<_>, _>>()
 }
 
+fn local_embed_inputs(
+    spec: &RoleSpec,
+    handle: &LocalHandle,
+    texts: Vec<String>,
+) -> Vec<(String, String)> {
+    let role = if spec.role == "query" { "query" } else { "document" };
+    texts
+        .into_iter()
+        .map(|t| (t, role.to_string()))
+        .collect()
+}
+
 async fn local_embed_arcs(
+    services: &Services,
     handle: LocalHandle,
+    spec: &RoleSpec,
     texts: Vec<String>,
 ) -> Result<Vec<Arc<[f32]>>, String> {
-    tokio::task::spawn_blocking(move || {
-        let refs: Vec<&str> = texts.iter().map(String::as_str).collect();
-        match handle {
-            LocalHandle::M2v(h) => Ok(h.embed_arcs(&refs)),
-            #[cfg(any(feature = "tract", feature = "onnx"))]
-            LocalHandle::Onnx(h) => h.embed_arcs(&refs),
-        }
-    })
-    .await
-    .map_err(|e| format!("local embedding task: {e}"))?
+    let pid = handle.plugin_id.clone();
+    let _ = pid;
+    let inputs = local_embed_inputs(spec, &handle, texts);
+    let h = handle.clone();
+    let vectors = crate::plugins::embedding::embed_async(
+        services,
+        &crate::plugins::embedding::ProviderHandle {
+            plugin_id: h.plugin_id.clone(),
+            kind: String::new(),
+            runtime: h.runtime_wire.clone(),
+            provider_identity: h.provider_identity.clone(),
+            model_identity: h.model_identity.clone(),
+            canonical_path: String::new(),
+            version: h.version,
+        },
+        inputs,
+        &h.model_path,
+        h.device,
+    )
+    .await?;
+    Ok(vectors
+        .into_iter()
+        .map(|v| Arc::<[f32]>::from(v.into_boxed_slice()))
+        .collect())
 }
 
 async fn local_embed_vecs(
+    services: &Services,
     handle: LocalHandle,
+    spec: &RoleSpec,
     texts: Vec<String>,
 ) -> Result<Vec<Vec<f32>>, String> {
-    tokio::task::spawn_blocking(move || {
-        let refs: Vec<&str> = texts.iter().map(String::as_str).collect();
-        match handle {
-            LocalHandle::M2v(h) => Ok(h.embed_vecs(&refs)),
-            #[cfg(any(feature = "tract", feature = "onnx"))]
-            LocalHandle::Onnx(h) => h.embed_vecs(&refs),
-        }
-    })
+    let inputs = local_embed_inputs(spec, &handle, texts);
+    let h = handle;
+    crate::plugins::embedding::embed_async(
+        services,
+        &crate::plugins::embedding::ProviderHandle {
+            plugin_id: h.plugin_id.clone(),
+            kind: String::new(),
+            runtime: h.runtime_wire.clone(),
+            provider_identity: h.provider_identity.clone(),
+            model_identity: h.model_identity.clone(),
+            canonical_path: String::new(),
+            version: h.version,
+        },
+        inputs,
+        &h.model_path,
+        h.device,
+    )
     .await
-    .map_err(|e| format!("local embedding task: {e}"))?
 }
 
 /// Send texts to the configured endpoint using a precomputed role spec: apply
@@ -1925,12 +1968,7 @@ async fn embed_texts_spec(
         })
         .collect();
     if spec.kind.is_local() {
-        let handle = spec
-            .local_handle
-            .clone()
-            .ok_or_else(|| "local model not resolved".to_string())?;
-        let texts: Vec<String> = prepared.iter().map(|s| s.as_ref().to_string()).collect();
-        return local_embed_vecs(handle, texts).await;
+        return Err("local embedding provider requires services".to_string());
     }
     let timeout = Duration::from_millis(spec.timeout_ms.clamp(100, 120_000));
     let mut out = Vec::with_capacity(prepared.len());
@@ -1973,7 +2011,7 @@ async fn embed_texts_spec(
 
 /// Send texts to the configured endpoint without reading or writing the cache.
 async fn embed_texts_role(
-    http: &reqwest::Client,
+    services: &Services,
     cfg: &EmbeddingConfig,
     target: EmbedTarget,
     role: EmbedRole,
@@ -1982,20 +2020,37 @@ async fn embed_texts_role(
     if texts.is_empty() {
         return Ok(Vec::new());
     }
-    let spec = role_spec(cfg, target, role).await?;
+    let spec = role_spec(services, cfg, target, role).await?;
+    if spec.kind.is_local() {
+        let handle = spec
+            .local_handle
+            .clone()
+            .ok_or_else(|| "local model not resolved".to_string())?;
+        let prepared: Vec<String> = texts
+            .iter()
+            .map(|text| {
+                if spec.prefix.is_empty() {
+                    text.clone()
+                } else {
+                    format!("{}{}", spec.prefix, text)
+                }
+            })
+            .collect();
+        return local_embed_vecs(services, handle, &spec, prepared).await;
+    }
     let refs: Vec<&str> = texts.iter().map(String::as_str).collect();
-    embed_texts_spec(http, &spec, &refs).await
+    embed_texts_spec(&services.http, &spec, &refs).await
 }
 
 /// Send query texts to the configured endpoint (test-friendly wrapper; prompt
 /// code uses the role-aware path).
 #[cfg(test)]
 pub async fn embed_texts(
-    http: &reqwest::Client,
+    services: &Services,
     cfg: &EmbeddingConfig,
     texts: &[String],
 ) -> Result<Vec<Vec<f32>>, String> {
-    embed_texts_role(http, cfg, EmbedTarget::Lorebooks, EmbedRole::Query, texts).await
+    embed_texts_role(services, cfg, EmbedTarget::Lorebooks, EmbedRole::Query, texts).await
 }
 
 fn error_detail(body: &str) -> String {
@@ -3016,7 +3071,8 @@ mod tests {
         let mut cfg = api_config(&format!("http://{addr}/v1"), "embed-model");
         cfg.connections[0].api_key = "test-key".into();
         cfg.lorebooks.enabled = true;
-        let out = embed_texts(&reqwest::Client::new(), &cfg, &["hello".to_string()])
+        let services = Services::new().unwrap();
+        let out = embed_texts(&services, &cfg, &["hello".to_string()])
             .await
             .unwrap();
         assert_eq!(out, vec![vec![0.0, 1.0]]);
@@ -3081,9 +3137,9 @@ mod tests {
         cfg.lorebooks.query_prefix = "Q: ".into();
         cfg.lorebooks.entry_prefix = "D: ".into();
         cfg.lorebooks.input_type = InputTypeMode::On;
-        let http = reqwest::Client::new();
+        let services = Services::new().unwrap();
         embed_texts_role(
-            &http,
+            &services,
             &cfg,
             EmbedTarget::Lorebooks,
             EmbedRole::Query,
@@ -3092,7 +3148,7 @@ mod tests {
         .await
         .unwrap();
         embed_texts_role(
-            &http,
+            &services,
             &cfg,
             EmbedTarget::Lorebooks,
             EmbedRole::Document,
@@ -3278,10 +3334,10 @@ mod tests {
             body
         });
         let cfg = api_config(&format!("http://{addr}/v1"), "embed-model");
-        let http = reqwest::Client::new();
+        let services = Services::new().unwrap();
         let cache = EmbeddingCache::default();
         let first = embed_cached(
-            &http,
+            &services,
             &cache,
             &cfg,
             EmbedTarget::Lorebooks,
@@ -3294,7 +3350,7 @@ mod tests {
         assert!(Arc::ptr_eq(&first[0], &first[1]), "duplicate input shared");
         assert!(!Arc::ptr_eq(&first[0], &first[2]));
         let second = embed_cached(
-            &http,
+            &services,
             &cache,
             &cfg,
             EmbedTarget::Lorebooks,
@@ -3312,64 +3368,27 @@ mod tests {
         );
     }
     #[tokio::test]
-    async fn local_connection_calibrates_and_embeds_without_network() {
-        use crate::localm2v::write_test_model;
-        let dir = std::env::temp_dir().join(format!("tarpi-embed-local-{}", uuid::Uuid::new_v4()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let path = dir.join("tiny.m2v");
-        write_test_model(&path, 256);
+    async fn local_connection_without_provider_is_unavailable_but_preserved() {
         let mut cfg = EmbeddingConfig::default();
-        cfg.connections = vec![local_conn("c1", "Local", path.to_str().unwrap())];
+        cfg.connections = vec![local_conn("c1", "Local", "/tmp/missing.m2v")];
         cfg.lorebooks.connection = "c1".into();
         cfg.memory.connection = "c1".into();
         let services = Services::new().unwrap();
-        let report = calibrate(&services, &cfg, None).await.unwrap();
-        assert_eq!(report.dimensions, 256);
-        assert_eq!(report.entries, 0);
-        let http = reqwest::Client::new();
+        // No plugin runtime: only Api exists and the saved local entry remains.
+        assert_eq!(cfg.connections.len(), 1);
+        assert_eq!(cfg.connections[0].kind, ConnectionKind::LocalM2v);
         let cache = EmbeddingCache::default();
-        let first = embed_cached(
-            &http,
+        let err = embed_cached(
+            &services,
             &cache,
             &cfg,
             EmbedTarget::Lorebooks,
             EmbedRole::Query,
-            &["hello world".to_string(), "hello world".to_string()],
+            &["hello world".to_string()],
         )
         .await
-        .unwrap();
-        assert_eq!(first[0].len(), 256);
-        assert!(Arc::ptr_eq(&first[0], &first[1]));
-        // Switching the selected connection changes the cache scope.
-        let mut other = cfg.clone();
-        other
-            .connections
-            .push(local_conn("c2", "Other", path.to_str().unwrap()));
-        other.lorebooks.connection = "c2".into();
-        let spec_a = RoleSpec::new(&cfg, EmbedTarget::Lorebooks, EmbedRole::Query);
-        let spec_b = RoleSpec::new(&other, EmbedTarget::Lorebooks, EmbedRole::Query);
-        assert_ne!(spec_a.scope, spec_b.scope);
-        // Two path spellings of the same model file share one cache scope.
-        let alias = dir.join(".").join("tiny.m2v");
-        let h1 = crate::localm2v::resolve(path.to_str().unwrap())
-            .await
-            .unwrap();
-        let h2 = crate::localm2v::resolve(alias.to_str().unwrap())
-            .await
-            .unwrap();
-        let mut alias_cfg = cfg.clone();
-        alias_cfg.connections[0].model_path = alias.to_string_lossy().into_owned();
-        let h1 = LocalHandle::M2v(h1);
-        let h2 = LocalHandle::M2v(h2);
-        let base = RoleSpec::build(&cfg, EmbedTarget::Lorebooks, EmbedRole::Query, Some(&h1));
-        let aliased = RoleSpec::build(
-            &alias_cfg,
-            EmbedTarget::Lorebooks,
-            EmbedRole::Query,
-            Some(&h2),
-        );
-        assert_eq!(base.scope, aliased.scope);
-        let _ = std::fs::remove_dir_all(dir);
+        .unwrap_err();
+        assert!(err.contains("provider") || err.contains("not available"), "{err}");
     }
 
     #[tokio::test]
@@ -3381,10 +3400,10 @@ mod tests {
         cfg.memory.connection = "c1".into();
         cfg.lorebooks.enabled = true;
         assert!(cfg.ready());
-        let http = reqwest::Client::new();
+        let services = Services::new().unwrap();
         let cache = EmbeddingCache::default();
         let err = embed_cached(
-            &http,
+            &services,
             &cache,
             &cfg,
             EmbedTarget::Lorebooks,
@@ -3393,7 +3412,7 @@ mod tests {
         )
         .await
         .unwrap_err();
-        assert!(err.contains("local embedding model"), "{err}");
+        assert!(err.contains("provider is not loaded") || err.contains("local embedding model"), "{err}");
 
         // Local model path empty: setup incomplete, prepare/ memory return None
         // rather than calling any network or local model.
@@ -3536,8 +3555,9 @@ mod tests {
         cfg.lorebooks.connection = "c1".into();
         cfg.lorebooks.enabled = true;
         assert!(cfg.ready());
+        let services = Services::new().unwrap();
         let err = embed_cached(
-            &reqwest::Client::new(),
+            &services,
             &EmbeddingCache::default(),
             &cfg,
             EmbedTarget::Lorebooks,
@@ -3587,8 +3607,9 @@ mod tests {
         cfg.connections = vec![onnx_conn("c1", "ONNX", "/tmp/onnx-model")];
         cfg.lorebooks.connection = "c1".into();
         cfg.lorebooks.enabled = true;
+        let services = Services::new().unwrap();
         let err = embed_cached(
-            &reqwest::Client::new(),
+            &services,
             &EmbeddingCache::default(),
             &cfg,
             EmbedTarget::Lorebooks,
@@ -3597,6 +3618,6 @@ mod tests {
         )
         .await
         .unwrap_err();
-        assert!(err.contains("not available in this build"), "{err}");
+        assert!(err.contains("is not loaded") || err.contains("not available"), "{err}");
     }
 }

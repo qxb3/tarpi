@@ -6,7 +6,7 @@ description = "Roleplay from the command line."
 license = "MIT"
 
 [workspace]
-members = [".", "tools/live-harness"]
+members = [".", "tools/live-harness", "crates/tarpi-plugin-protocol", "crates/tarpi-plugin", "crates/tarpi-plugin-host", "crates/tarpi-sync-core"]
 default-members = ["."]
 resolver = "2"
 
@@ -14,14 +14,6 @@ resolver = "2"
 anyhow = "1"
 chrono = "0.4"
 crc32fast = "1"
-m2v = "0.10"
-memmap2 = "0.9"
-tokenizers = { version = "1.0.1", default-features = false, features = ["wordpiece", "normalizers", "convert", "regex"], optional = true }
-tract-onnx = { version = "0.23.12", default-features = false, optional = true }
-tract-linalg = { version = "0.23.12", features = ["multithread-mm"], optional = true }
-# Temporary crates.io fork until the Android Vulkan-only wgpu change lands upstream.
-tract-wgpu = { package = "tarpi-tract-wgpu", version = "=0.23.12", optional = true }
-ndarray = { version = "0.17", optional = true }
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp"] }
 clap = { version = "4", features = ["derive", "env"] }
 crossterm = { version = "0.28", features = ["event-stream"] }
@@ -42,32 +34,13 @@ fancy-regex = "0.21.0"
 pulldown-cmark = { version = "0.13", default-features = false, features = ["html"] }
 scraper = { version = "0.29", default-features = false }
 ego-tree = "0.11"
+tarpi-plugin-protocol = { path = "crates/tarpi-plugin-protocol" }
+tarpi-plugin-host = { path = "crates/tarpi-plugin-host" }
+tarpi-sync-core = { path = "crates/tarpi-sync-core" }
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
 
-# Bundled ONNX Runtime prebuilt WebGPU/CoreML builds on supported desktop
-# targets; other targets use load-dynamic (system ONNX Runtime). All are
-# optional and only built with the `onnx` feature.
-[target.'cfg(all(target_os = "linux", target_arch = "x86_64", target_env = "gnu"))'.dependencies]
-ort = { version = "=2.0.0-rc.15", default-features = false, optional = true, features = ["std", "ndarray", "download-binaries", "tls-native", "copy-dylibs", "api-31", "webgpu"] }
-
-[target.'cfg(all(target_os = "linux", target_arch = "aarch64", target_env = "gnu"))'.dependencies]
-ort = { version = "=2.0.0-rc.15", default-features = false, optional = true, features = ["std", "ndarray", "download-binaries", "tls-native", "copy-dylibs", "api-31"] }
-
-[target.'cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))'.dependencies]
-ort = { version = "=2.0.0-rc.15", default-features = false, optional = true, features = ["std", "ndarray", "download-binaries", "tls-native", "copy-dylibs", "api-31", "webgpu"] }
-
-[target.'cfg(all(target_os = "macos", target_arch = "aarch64"))'.dependencies]
-ort = { version = "=2.0.0-rc.15", default-features = false, optional = true, features = ["std", "ndarray", "download-binaries", "tls-native", "copy-dylibs", "api-31", "coreml", "webgpu"] }
-
-[target.'cfg(not(any(all(target_os = "linux", target_arch = "x86_64", target_env = "gnu"), all(target_os = "linux", target_arch = "aarch64", target_env = "gnu"), all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"), all(target_os = "macos", target_arch = "aarch64"))))'.dependencies]
-ort = { version = "=2.0.0-rc.15", default-features = false, optional = true, features = ["std", "ndarray", "load-dynamic", "api-31"] }
-
-[features]
-default = []
-tract = ["dep:tokenizers", "dep:tract-onnx", "dep:tract-linalg", "dep:tract-wgpu"]
-onnx = ["dep:tokenizers", "dep:ort", "dep:ndarray"]
 
 [dev-dependencies]
 tokio = { version = "1", features = ["test-util"] }

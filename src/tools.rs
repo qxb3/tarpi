@@ -200,18 +200,26 @@ impl fmt::Display for ToolCall {
 /// A tool definition sent to providers.
 #[derive(Clone, Debug)]
 pub struct ToolSpec {
-    pub name: &'static str,
-    pub description: &'static str,
+    pub name: String,
+    pub description: String,
     pub parameters: Value,
 }
 
+#[cfg(test)]
 pub const ROLL_DICE: &str = "roll_dice";
+#[cfg(test)]
 pub const RANDOM_CHOICE: &str = "random_choice";
+#[cfg(test)]
 pub const TAROT_DRAW: &str = "tarot_draw";
+#[cfg(test)]
 pub const SEARCH_CHAT: &str = "search_chat";
+#[cfg(test)]
 pub const SEARCH_LOREBOOK: &str = "search_lorebook";
+#[cfg(test)]
 pub const CHARACTER_INFO: &str = "character_info";
+#[cfg(test)]
 pub const GET_TIME: &str = "get_time";
+#[cfg(test)]
 pub const ASK: &str = "ask";
 pub const ASK_MAX_CHOICES: usize = 50;
 
@@ -225,6 +233,24 @@ pub struct AskRequest {
     pub choices: Vec<String>,
     pub allow_custom: bool,
 }
+
+/// Result handed back to the model and saved as a tool message.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ToolResult {
+    pub tool_call_id: String,
+    pub name: String,
+    pub content: String,
+    pub is_error: bool,
+}
+
+#[cfg(test)]
+mod legacy {
+    use super::*;
+    use crate::character::Character;
+    use crate::lorebook::Lorebook;
+    use crate::chat;
+    use std::cell::OnceCell;
+
 
 /// Major Arcana; the minor cards are generated from ranks and suits below.
 const TAROT_MAJOR: [&str; 22] = [
@@ -256,9 +282,9 @@ const TAROT_RANKS: [&str; 14] = [
     "Knight", "Queen", "King",
 ];
 const TAROT_SUITS: [&str; 4] = ["Wands", "Cups", "Swords", "Pentacles"];
-const TAROT_DECK_LEN: usize = 78;
+pub const TAROT_DECK_LEN: usize = 78;
 
-fn tarot_name(index: usize) -> String {
+pub fn tarot_name(index: usize) -> String {
     if index < TAROT_MAJOR.len() {
         return TAROT_MAJOR[index].to_string();
     }
@@ -273,8 +299,8 @@ fn tarot_name(index: usize) -> String {
 pub fn specs() -> Vec<ToolSpec> {
     vec![
         ToolSpec {
-            name: ROLL_DICE,
-            description: "Roll dice using standard dice notation such as 2d6+1, d20, or 3d8-2. Returns the individual rolls and total.",
+            name: ROLL_DICE.to_string(),
+            description: "Roll dice using standard dice notation such as 2d6+1, d20, or 3d8-2. Returns the individual rolls and total.".to_string(),
             parameters: json!({
                 "type": "object",
                 "properties": {
@@ -287,8 +313,8 @@ pub fn specs() -> Vec<ToolSpec> {
             }),
         },
         ToolSpec {
-            name: RANDOM_CHOICE,
-            description: "Pick randomly from a list of options: decisions, loot, encounters, names, or anything else. Returns the chosen option(s).",
+            name: RANDOM_CHOICE.to_string(),
+            description: "Pick randomly from a list of options: decisions, loot, encounters, names, or anything else. Returns the chosen option(s).".to_string(),
             parameters: json!({
                 "type": "object",
                 "properties": {
@@ -312,8 +338,8 @@ pub fn specs() -> Vec<ToolSpec> {
             }),
         },
         ToolSpec {
-            name: TAROT_DRAW,
-            description: "Draw tarot cards from a shuffled 78-card deck (Major and Minor Arcana) for an in-character reading. Returns each card and whether it is upright or reversed.",
+            name: TAROT_DRAW.to_string(),
+            description: "Draw tarot cards from a shuffled 78-card deck (Major and Minor Arcana) for an in-character reading. Returns each card and whether it is upright or reversed.".to_string(),
             parameters: json!({
                 "type": "object",
                 "properties": {
@@ -331,8 +357,8 @@ pub fn specs() -> Vec<ToolSpec> {
             }),
         },
         ToolSpec {
-            name: SEARCH_CHAT,
-            description: "Search earlier messages in this chat for a word or phrase. Returns matching messages with their speaker and position.",
+            name: SEARCH_CHAT.to_string(),
+            description: "Search earlier messages in this chat for a word or phrase. Returns matching messages with their speaker and position.".to_string(),
             parameters: json!({
                 "type": "object",
                 "properties": {
@@ -343,8 +369,8 @@ pub fn specs() -> Vec<ToolSpec> {
             }),
         },
         ToolSpec {
-            name: SEARCH_LOREBOOK,
-            description: "Search the character's lorebook and active standalone lorebook entries for relevant names, places, keys or text.",
+            name: SEARCH_LOREBOOK.to_string(),
+            description: "Search the character's lorebook and active standalone lorebook entries for relevant names, places, keys or text.".to_string(),
             parameters: json!({
                 "type": "object",
                 "properties": {
@@ -355,8 +381,8 @@ pub fn specs() -> Vec<ToolSpec> {
             }),
         },
         ToolSpec {
-            name: CHARACTER_INFO,
-            description: "Read this character's card profile: description, personality, scenario, first message, example dialogue, system prompt, post-history instructions, depth prompt, or alternate greetings. Use it to recall card details that scrolled out of context.",
+            name: CHARACTER_INFO.to_string(),
+            description: "Read this character's card profile: description, personality, scenario, first message, example dialogue, system prompt, post-history instructions, depth prompt, or alternate greetings. Use it to recall card details that scrolled out of context.".to_string(),
             parameters: json!({
                 "type": "object",
                 "properties": {
@@ -368,16 +394,16 @@ pub fn specs() -> Vec<ToolSpec> {
             }),
         },
         ToolSpec {
-            name: GET_TIME,
-            description: "Get the current local and UTC date/time.",
+            name: GET_TIME.to_string(),
+            description: "Get the current local and UTC date/time.".to_string(),
             parameters: json!({
                 "type": "object",
                 "properties": {}
             }),
         },
         ToolSpec {
-            name: ASK,
-            description: "Ask the user to choose an answer in the chat input box. Pauses the reply until they pick one of the choices, or type their own answer when allow_custom is true. Returns their answer.",
+            name: ASK.to_string(),
+            description: "Ask the user to choose an answer in the chat input box. Pauses the reply until they pick one of the choices, or type their own answer when allow_custom is true. Returns their answer.".to_string(),
             parameters: json!({
                 "type": "object",
                 "properties": {
@@ -543,14 +569,6 @@ impl<'a> ToolContext<'a> {
     }
 }
 
-/// Result handed back to the model and saved as a tool message.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct ToolResult {
-    pub tool_call_id: String,
-    pub name: String,
-    pub content: String,
-    pub is_error: bool,
-}
 
 impl ToolResult {
     fn ok(call: &ToolCall, value: Value) -> ToolResult {
@@ -904,7 +922,7 @@ fn execute_inner(call: &ToolCall, ctx: &ToolContext<'_>) -> ToolResult {
             Err(e) => ToolResult::err(call, e),
         },
         other => {
-            let names: Vec<&str> = specs().iter().map(|t| t.name).collect();
+            let names: Vec<String> = specs().into_iter().map(|t| t.name).collect();
             ToolResult::err(
                 call,
                 format!(
@@ -916,7 +934,42 @@ fn execute_inner(call: &ToolCall, ctx: &ToolContext<'_>) -> ToolResult {
     }
 }
 
+}
 // ------------------------------------------------------- provider wire shapes
+
+#[cfg(test)]
+pub use legacy::*;
+
+/// Cap a serialized result at `max_chars`, keeping valid JSON: an oversized
+/// result becomes `{"truncated": true, "original_chars": N, "preview": "..."}`
+/// whose serialized form still fits the cap.
+pub(crate) fn cap_result(content: &mut String, max_chars: usize) {
+    let max_chars = max_chars.max(64);
+    let total = content.chars().count();
+    if total <= max_chars {
+        return;
+    }
+    let build = |n: usize| -> String {
+        let preview: String = content.chars().take(n).collect();
+        json!({
+            "truncated": true,
+            "original_chars": total,
+            "preview": preview,
+        })
+        .to_string()
+    };
+    let mut lo = 0usize;
+    let mut hi = total;
+    while lo < hi {
+        let mid = lo + (hi - lo).div_ceil(2);
+        if build(mid).chars().count() <= max_chars {
+            lo = mid;
+        } else {
+            hi = mid - 1;
+        }
+    }
+    *content = build(lo);
+}
 
 /// OpenAI Chat Completions `tools` array.
 pub fn openai_tools(tools: &[ToolSpec]) -> Value {
@@ -1188,7 +1241,7 @@ mod tests {
     #[test]
     fn specs_have_stable_names_and_schemas() {
         let s = specs();
-        let names: Vec<&str> = s.iter().map(|t| t.name).collect();
+        let names: Vec<&str> = s.iter().map(|t| t.name.as_str()).collect();
         assert_eq!(
             names,
             vec![
@@ -1597,7 +1650,7 @@ She keeps a black cat."
         assert!(r.is_error);
         for spec in specs() {
             assert!(
-                r.content.contains(spec.name),
+                r.content.contains(&spec.name),
                 "{} missing '{}': {}",
                 r.content,
                 spec.name,

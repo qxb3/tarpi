@@ -1,0 +1,25 @@
+//! Host-side plugin support: registry, installer, loader, ABI dispatch,
+//! hook chains, provider indexes, worker pool, and diagnostics. No dependency
+//! on tarpi's `App`; the binary supplies a [`HostBridge`] for host calls.
+
+pub mod install;
+pub mod registry;
+pub mod runtime;
+pub mod sha256;
+pub mod worker;
+
+pub use install::{
+    install_plugin, list_with_health, normalize_source, plugin_data_dir, remove_plugin,
+    set_master_enabled, set_plugin_enabled, InstallKind, InstallOptions, InstallOutcome,
+};
+pub use registry::{
+    atomic_write, cache_root, clean_stale_staging, data_root, entry_health, ensure_layout,
+    gc_store, load_registry, now_unix_string, registry_path, save_registry, store_root,
+    verify_entry, RegistryLock,
+};
+pub use runtime::{
+    load_instance, HookResult, HostBridge, LoadError, LoadOptions, LogStore, PluginInstance,
+    PluginRuntime, PluginSlot, ToggleOutcome,
+};
+pub use tarpi_plugin_protocol::CallContext;
+pub use worker::{CancelRegistry, WorkerHandle, WorkerLimits, WorkerPool, WorkerStats};

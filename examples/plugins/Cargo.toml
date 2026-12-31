@@ -1,0 +1,3 @@
+[workspace]
+resolver = "2"
+members = ["sprite-overlay","prompt-filter","custom-screen","tool-command","embedding-provider","sync-provider","sync-category","generation-backend","cli-command"]

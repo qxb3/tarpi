@@ -83,12 +83,25 @@ fn st_character_id(c: &Value, index: usize) -> i64 {
         .unwrap_or(index as i64)
 }
 
-pub async fn run() -> Result<()> {
-    let services = std::sync::Arc::new(crate::services::Services::new()?);
+pub async fn run(services: std::sync::Arc<crate::services::Services>) -> Result<()> {
     // argv is `tarpi import-st ...`; drop the program name so "import-st"
     // plays the part of the binary name in clap's messages.
-    let cli = ImportStArgs::parse_from(std::env::args().skip(1));
+    let cli = ImportStArgs::parse_from(
+        std::env::args()
+            .skip(1)
+            .filter(|a| a != "--disable-plugins" && !a.starts_with("--disable-plugins=")),
+    );
     let server = with_scheme(&cli.url);
+    if let tarpi_plugin_protocol::HookOutcome::Cancel { reason } =
+        crate::plugins::hooks::headless_hook(
+            &services,
+            "import_st.before",
+            json!({"server": server, "overwrite": cli.overwrite}),
+            true,
+        )
+    {
+        anyhow::bail!("{reason}");
+    }
 
     let api = Api::connect(&server).await.with_context(|| {
         format!(
@@ -349,6 +362,12 @@ pub async fn run() -> Result<()> {
                 .unwrap_or_else(|| "the chats folder".to_string())
         );
     }
+    let _ = crate::plugins::hooks::headless_hook(
+        &services,
+        "import_st.after",
+        json!({"server": server, "ok": true}),
+        true,
+    );
     Ok(())
 }
 

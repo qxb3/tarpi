@@ -147,14 +147,14 @@ fn generic_kinds_sit_in_front_of_the_catalog() {
     let all = super::super::providers();
     let kinds: Vec<&str> = all.iter().take(2).map(|p| p.kind()).collect();
     assert_eq!(kinds, ["openai", "chat"]);
-    assert_eq!(all.len(), 2 + PROFILES.len());
+    assert_eq!(all.len(), 3 + PROFILES.len());
     assert_eq!(all[0].label(), "Generic text completion");
     assert_eq!(all[1].label(), "Generic chat completion");
     for gone in ["llamacpp", "openrouter", "ollama"] {
         assert!(!all.iter().any(|p| p.kind() == gone), "{gone} still listed");
         assert!(super::super::provider(gone).is_none(), "{gone} must not resolve");
     }
-    for k in ["openai", "chat"] {
+    for k in ["openai", "chat", "plugin"] {
         assert!(super::super::provider(k).is_some(), "generic {k}");
     }
 }

@@ -96,6 +96,7 @@ impl<'a> TgArgs<'a> {
     }
 }
 
+#[derive(Clone)]
 pub struct TgPrompt {
     /// The prompt as text (the reply is generated from this on a Text
     /// Completion connection). For a chat-completion kind it is the same
