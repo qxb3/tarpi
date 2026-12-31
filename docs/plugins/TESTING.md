@@ -125,8 +125,9 @@ event reached the plugin surface, and confirms exit code 0 with terminal restora
 - The unavoidable environment boundary is that local execution in this session is Linux
   x86_64 only; Windows/macOS results are reported from GitHub Actions CI runs for the
   pushed commit, not claimed from local Linux runs. CI run
-  `https://github.com/qxb3/tarpi/actions/runs/52923571801` passed Ubuntu, Windows, and
-  macOS workspace tests and release builds for commit `920b153`.
+  `https://github.com/qxb3/tarpi/actions/runs/52925584819` passed Ubuntu, Windows, and
+  macOS workspace tests and release builds for commit `bfa1c49` (including installer
+  security and runtime/UI suites).
 - GPU smoke evidence: `cargo test gpu_smoke -- --ignored --nocapture` passed in
   `tarpi-tract-embed` and `tarpi-onnx-embed` (with `LD_LIBRARY_PATH` containing
   `libwebgpu_dawn.so`) on AMD Radeon RX 6600 XT / Mesa RADV Vulkan 26.3.3.
