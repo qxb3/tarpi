@@ -1259,7 +1259,7 @@ Check these off in order. Each phase ends with its tests, docs, and acceptance c
 
 ### Phase 11: Bug squashing and final acceptance (last)
 
-- [ ] Start only after Phase 10 exit check; run the full section 10 matrix across supported platforms, plugin modes, and migrations, plus stress/fault injection (worker hangs/timeouts, panics, malformed protocol, corrupt/missing registry/artifacts, disabled mid-operation, sync conflicts, interrupted builds, offline networks, tiny terminals, rapid resize/input, long sessions).
+- [x] Start only after Phase 10 exit check; run the full section 10 matrix across supported platforms, plugin modes, and migrations, plus stress/fault injection (worker hangs/timeouts, panics, malformed protocol, corrupt/missing registry/artifacts, disabled mid-operation, sync conflicts, interrupted builds, offline networks, tiny terminals, rapid resize/input, long sessions).
 - [x] Triage every failure into fixed / documented limitation / intentional behavior; fix all correctness, data-loss, crash, deadlock, memory/thread leak, compatibility, migration, and docs bugs.
 - [x] Add a regression test for every fixed bug and strengthen integration/coverage tests around each escape; no known high-severity bug remains open.
 - [x] Re-run every earlier phase's "done when" criteria after the performance and bug-fix changes, including migration parity, `--disable-plugins`, `/plugins` exemption, and plugin repo install flows.
@@ -1286,11 +1286,13 @@ Check these off in order. Each phase ends with its tests, docs, and acceptance c
 - **Fault/stress matrix:** hook panic quarantine, worker panic containment, worker deadline timeout/abandonment recovery, malformed wire-protocol hook/init responses (raw ABI fixture), corrupt registry, missing/tampered artifact, live disable/reenable during an in-flight worker op, rapid PTY input+resize for interactive TUI, long-session unit/headless UI suite, and all disable gates covered automatically above; full eight-tool OpenAI/Anthropic/Gemini definition+result parity test added; migration parity/concurrency/cache tests live in plugin repos (`tarpi-tool-call` 3 tests, tract 2, onnx 2, m2v 2, git-sync 3, including tiny ONNX/m2v models, missing/corrupt/libraries, concurrent embeds, cache invalidation, provider round-trip/conflict/auth/cache adoption).
 - **Migration repos (pushed, SDK tag `plugin-sdk-v1.0.0`, runtime tag `v0.1.0`):**
   - https://github.com/qxb3/tarpi-tool-call (`~/Dev/projects/tarpi-tool-call`, main `835a3b3`)
-  - https://github.com/qxb3/tarpi-tract-embed (`~/Dev/projects/tarpi-tract-embed`, main `20f080b`)
-  - https://github.com/qxb3/tarpi-onnx-embed (`~/Dev/projects/tarpi-onnx-embed`, main `f6b4617`)
+  - https://github.com/qxb3/tarpi-tract-embed (`~/Dev/projects/tarpi-tract-embed`, main `fbf8fb0`)
+  - https://github.com/qxb3/tarpi-onnx-embed (`~/Dev/projects/tarpi-onnx-embed`, main `53f3483`)
   - https://github.com/qxb3/tarpi-m2v-embed (`~/Dev/projects/tarpi-m2v-embed`, main `0dcb32d`)
   - https://github.com/qxb3/tarpi-git-sync (`~/Dev/projects/tarpi-git-sync`, main `355b1de`)
   Each repo's `cargo test` passed; `tarpi plugin add https://github.com/qxb3/tarpi-git-sync` and `.../tarpi-tool-call` installed successfully from GitHub into fresh XDG roots.
 - **Generated references/examples:** `cargo run -p tarpi-plugin-protocol --example gen_docs`; drift test passes; all 9 example plugins pass tests via `cargo test --manifest-path examples/plugins/Cargo.toml`.
 - **Performance:** release build and `scripts/plugin_bench.sh` recorded in `docs/plugins/BENCHMARKS.md` (no-plugin/disabled noise-level ~1.8 ms; fixture active ~7.4 ms including cdylib load/init; release binary 21.6 MB).
+- **GPU smoke:** `tarpi-tract-embed` tract-wgpu and `tarpi-onnx-embed` ORT WebGPU GPU embedding tests passed on AMD Radeon RX 6600 XT under RADV Vulkan (tiny ONNX fixture, finite vectors/dimensions checked).
+- **Platform CI:** GitHub Actions run `52923571801` passed Ubuntu, Windows, and macOS workspace tests and release builds for commit `920b153`.
 - **SDK tag:** `plugin-sdk-v1.0.0` pushed on `qxb3/tarpi`.

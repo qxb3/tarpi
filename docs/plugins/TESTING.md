@@ -111,4 +111,13 @@ event reached the plugin surface, and confirms exit code 0 with terminal restora
   Unix live-harness runs on Linux/macOS.
 - The unavoidable environment boundary is that local execution in this session is Linux
   x86_64 only; Windows/macOS results are reported from GitHub Actions CI runs for the
-  pushed commit, not claimed from local Linux runs.
+  pushed commit, not claimed from local Linux runs. CI run
+  `https://github.com/qxb3/tarpi/actions/runs/52923571801` passed Ubuntu, Windows, and
+  macOS workspace tests and release builds for commit `920b153`.
+- GPU smoke evidence: `cargo test gpu_smoke -- --ignored --nocapture` passed in
+  `tarpi-tract-embed` and `tarpi-onnx-embed` (with `LD_LIBRARY_PATH` containing
+  `libwebgpu_dawn.so`) on AMD Radeon RX 6600 XT / Mesa RADV Vulkan 26.3.3.
+- Cross-compiled releases (aarch64/armv7 Linux, Termux/Android, Windows MinGW) are built
+  by `.github/workflows/release.yml`; runtime E2E is executed on Linux x86_64 locally
+  and workspace tests/builds on hosted Linux/Windows/macOS CI. Android/Termux device
+  runtime testing is out of scope for this host (documented accepted limitation).
