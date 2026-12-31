@@ -4,7 +4,7 @@
 use std::io::{IsTerminal, Read, Write};
 use std::path::Path;
 
-use crossterm::event::{self, Event, KeyCode, KeyEventKind};
+use crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use tarpi_plugin_host::{
     clone_plugin_repo, display_source, install_cloned_plugin, load_registry, normalize_source,
     remove_plugin, resolve_repo_spec, set_master_enabled, set_plugin_enabled, GroupMember,
@@ -35,7 +35,7 @@ REPOS:
 GROUPED REPOSITORIES:
     A repository may list several plugin directories in its tarpi-plugin.toml
     using `[group]` and `paths = [...]`. `plugin add` fetches it, shows a CLI
-    checklist (Space toggle, Enter install, Esc cancel), and installs the
+    checklist (Space toggle, Enter install, Esc/Ctrl+C cancel), and installs the
     selected plugins. `--all` installs every member without prompting.
 
 ADD OPTIONS:
@@ -563,7 +563,7 @@ impl Checklist {
 
 fn selector_lines(title: &str, members: &[GroupMember], state: &Checklist) -> Vec<String> {
     let mut lines = vec![format!(
-        "Select plugins from {title} (Space toggle, Enter install, Esc cancel):"
+        "Select plugins from {title} (Space toggle, Enter install, Esc/Ctrl+C):"
     )];
     for (i, member) in members.iter().enumerate() {
         let cursor = if i == state.cursor { ">" } else { " " };
@@ -577,18 +577,43 @@ fn selector_lines(title: &str, members: &[GroupMember], state: &Checklist) -> Ve
     lines
 }
 
+fn wrap_checklist_line(line: &str, width: usize) -> Vec<String> {
+    if line.is_empty() {
+        return vec![String::new()];
+    }
+    let chars: Vec<char> = line.chars().collect();
+    chars
+        .chunks(width.max(1))
+        .map(|chunk| chunk.iter().collect())
+        .collect()
+}
+
 fn draw_checklist(
     out: &mut dyn Write,
     lines: &[String],
     previous: &mut usize,
 ) -> Result<(), String> {
+    let cols = crossterm::terminal::size()
+        .ok()
+        .map(|(c, _)| c as usize)
+        .filter(|c| *c > 0)
+        .unwrap_or(80);
+    // Keep one spare column so a full row never leaves a pending auto-wrap
+    // that would throw off the next redraw's cursor-up count.
+    let width = cols.saturating_sub(1).max(1);
+    let rows: Vec<String> = lines
+        .iter()
+        .flat_map(|line| wrap_checklist_line(line, width))
+        .collect();
     if *previous > 0 {
         write!(out, "\x1b[{}A\r\x1b[J", *previous).map_err(|e| e.to_string())?;
     }
-    for line in lines {
-        writeln!(out, "{line}").map_err(|e| e.to_string())?;
+    for row in &rows {
+        // Raw mode disables newline-to-carriage-return translation, so reset
+        // the column explicitly before every visual row.
+        writeln!(out, "\r{row}").map_err(|e| e.to_string())?;
     }
-    *previous = lines.len();
+    *previous = rows.len();
     out.flush().map_err(|e| e.to_string())
 }
 
@@ -632,20 +657,29 @@ impl Drop for RawModeGuard {
     }
 }
 
+fn select_key_from_key_event(key: KeyEvent) -> SelectKey {
+    if key.modifiers.contains(KeyModifiers::CONTROL)
+        && matches!(key.code, KeyCode::Char('c') | KeyCode::Char('C'))
+    {
+        return SelectKey::Cancel;
+    }
+    match key.code {
+        KeyCode::Up | KeyCode::Char('k') => SelectKey::Up,
+        KeyCode::Down | KeyCode::Char('j') => SelectKey::Down,
+        KeyCode::Char(' ') => SelectKey::Toggle,
+        KeyCode::Char('a') | KeyCode::Char('A') => SelectKey::ToggleAll,
+        KeyCode::Enter => SelectKey::Submit,
+        KeyCode::Esc | KeyCode::Char('q') => SelectKey::Cancel,
+        _ => SelectKey::Other,
+    }
+}
+
 fn read_tty_key() -> Result<SelectKey, String> {
     loop {
         let ev = event::read().map_err(|e| format!("read terminal key: {e}"))?;
         if let Event::Key(key) = ev {
             if matches!(key.kind, KeyEventKind::Press | KeyEventKind::Repeat) {
-                return Ok(match key.code {
-                    KeyCode::Up | KeyCode::Char('k') => SelectKey::Up,
-                    KeyCode::Down | KeyCode::Char('j') => SelectKey::Down,
-                    KeyCode::Char(' ') => SelectKey::Toggle,
-                    KeyCode::Char('a') | KeyCode::Char('A') => SelectKey::ToggleAll,
-                    KeyCode::Enter => SelectKey::Submit,
-                    KeyCode::Esc | KeyCode::Char('q') => SelectKey::Cancel,
-                    _ => SelectKey::Other,
-                });
+                return Ok(select_key_from_key_event(key));
             }
         }
     }
@@ -777,6 +811,40 @@ mod tests {
             Some(Some(vec![1]))
         );
         assert_eq!(Checklist::new(2).handle(SelectKey::Cancel), Some(None));
+    }
+
+    #[test]
+    fn ctrl_c_cancels_checklist_in_raw_mode() {
+        let key = KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL);
+        assert_eq!(select_key_from_key_event(key), SelectKey::Cancel);
+        let plain = KeyEvent::new(KeyCode::Char('c'), KeyModifiers::NONE);
+        assert_eq!(select_key_from_key_event(plain), SelectKey::Other);
+    }
+
+    #[test]
+    fn checklist_long_lines_wrap_into_counted_visual_rows() {
+        assert_eq!(
+            wrap_checklist_line("abcdefgh", 3),
+            vec!["abc".to_string(), "def".to_string(), "gh".to_string()]
+        );
+        assert_eq!(wrap_checklist_line("", 3), vec![String::new()]);
+        assert_eq!(wrap_checklist_line("abc", 1), vec!["a".to_string(), "b".to_string(), "c".to_string()]);
+    }
+
+    #[test]
+    fn checklist_rows_start_at_column_zero_in_raw_mode() {
+        let mut out = Vec::new();
+        let mut previous = 0;
+        draw_checklist(
+            &mut out,
+            &["Select:".to_string(), "> [x] one".to_string(), "  [x] two".to_string()],
+            &mut previous,
+        )
+        .unwrap();
+        assert_eq!(
+            String::from_utf8(out).unwrap(),
+            "\rSelect:\n\r> [x] one\n\r  [x] two\n"
+        );
     }
 
     #[test]

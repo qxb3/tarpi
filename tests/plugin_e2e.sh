@@ -59,12 +59,29 @@ python3 - "$BIN" "$GROUP_XDG" "$TMP/group-src" <<'PYGT'
 import os, pty, select, sys, time
 binp, xdg, repo = sys.argv[1], sys.argv[2], sys.argv[3]
 env = {**os.environ, "XDG_CONFIG_HOME": xdg, "TERM": "xterm-256color"}
+
+def wait_exit(pid, fd, out, timeout):
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        r, _, _ = select.select([fd], [], [], 0.1)
+        if r:
+            try:
+                out += os.read(fd, 65536)
+            except OSError:
+                pass
+        p, st = os.waitpid(pid, os.WNOHANG)
+        if p:
+            return os.waitstatus_to_exitcode(st), out
+    os.kill(pid, 9)
+    raise SystemExit("interactive add did not exit")
+
+# Ctrl+C cancels without installing anything.
 pid, fd = pty.fork()
 if pid == 0:
     os.execve(binp, [binp, "plugin", "add", "file://" + repo], env)
 out = b""
-deadline = time.time() + 30.0
 seen = False
+deadline = time.time() + 30.0
 while time.time() < deadline:
     r, _, _ = select.select([fd], [], [], 0.1)
     if r:
@@ -75,7 +92,34 @@ while time.time() < deadline:
         if not data:
             break
         out += data
-        if b"[x] plugin1" in out and b"[x] plugin2" in out:
+        if b"\r> [x] plugin1" in out and b"\r  [x] plugin2" in out:
+            seen = True
+            break
+if not seen:
+    os.kill(pid, 9); raise SystemExit(f"checklist did not render rows at column zero: {out!r}")
+os.write(fd, b"\x03")
+status, out = wait_exit(pid, fd, out, 10.0)
+if status != 1:
+    raise SystemExit(f"Ctrl+C cancel exit {status}: {out!r}")
+
+# Toggle plugin1 off, submit with Enter, and install only plugin2.
+pid, fd = pty.fork()
+if pid == 0:
+    os.execve(binp, [binp, "plugin", "add", "file://" + repo], env)
+out = b""
+seen = False
+deadline = time.time() + 30.0
+while time.time() < deadline:
+    r, _, _ = select.select([fd], [], [], 0.1)
+    if r:
+        try:
+            data = os.read(fd, 65536)
+        except OSError:
+            break
+        if not data:
+            break
+        out += data
+        if b"\r> [x] plugin1" in out and b"\r  [x] plugin2" in out:
             seen = True
             break
 if not seen:
@@ -83,22 +127,7 @@ if not seen:
 os.write(fd, b" ")
 time.sleep(0.1)
 os.write(fd, b"\r")
-status = None
-deadline = time.time() + 120.0
-while time.time() < deadline:
-    r, _, _ = select.select([fd], [], [], 0.1)
-    if r:
-        try:
-            data = os.read(fd, 65536)
-            out += data
-        except OSError:
-            pass
-    p, st = os.waitpid(pid, os.WNOHANG)
-    if p:
-        status = os.waitstatus_to_exitcode(st)
-        break
-if status is None:
-    os.kill(pid, 9); raise SystemExit("group add did not exit")
+status, out = wait_exit(pid, fd, out, 120.0)
 if status != 0:
     raise SystemExit(f"group add exit {status}: {out!r}")
 PYGT
