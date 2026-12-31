@@ -2034,6 +2034,7 @@ name = "tarpi-plugin-host"
 version = "1.0.0"
 dependencies = [
  "libloading",
+ "ring",
  "serde",
  "serde_json",
  "tarpi-plugin-protocol",
