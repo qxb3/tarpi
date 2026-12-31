@@ -37,12 +37,15 @@ description = "What this plugin does."
 # Optional:
 # crate = "my-plugin"
 # requires = ["other.plugin.id"]
-# [[plugin.assets]]
-# path = "lib/libfoo.so"
+# assets = ["lib/libfoo.so", "*webgpu_dawn*"]
 ```
 
 The plugin id must match `Plugin::ID` and be a safe reverse-DNS style id. Artifacts and
-declared `lib/` assets are validated and SHA-256 pinned at install.
+declared `lib/` assets are validated and SHA-256 pinned at install. An asset pattern may
+use `*`/`?` in its final component to pick the platform library the build produced (a
+wildcard may match no files when that dependency is not linked on the target). Installed
+shared libraries under `lib/` are preloaded before the plugin artifact so its runtime
+dependencies resolve from the plugin's own directory.
 
 ## Minimal plugin
 

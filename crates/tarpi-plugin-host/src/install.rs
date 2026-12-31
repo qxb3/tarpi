@@ -329,48 +329,54 @@ pub fn install_plugin(
 
     // Copy declared assets into lib/ beside the artifact. Look in the repo
     // first, then next to the built cdylib, then in the build output root.
+    // A wildcard in the final path component expands to matching platform
+    // libraries (for example `*webgpu_dawn*` picks the `.so`, `.dylib` or
+    // `.dll` the build produced) and may match nothing when the dependency is
+    // not linked on this target.
     let build_out_dir = artifact.parent().unwrap_or(Path::new("."));
+    let release_dir = target_dir.join("release");
+    let roots = [&clone_dir, build_out_dir, &release_dir, &target_dir];
     let mut assets: Vec<AssetRecord> = Vec::new();
     for decl in &manifest.assets {
         validate_relative_path(decl)?;
         let normalized = decl.replace('\\', "/");
-        let candidates = [
-            clone_dir.join(&normalized),
-            build_out_dir.join(&normalized),
-            target_dir.join("release").join(&normalized),
-            target_dir.join(&normalized),
-        ];
-        let src = candidates
-            .into_iter()
-            .find(|p| p.is_file())
-            .ok_or_else(|| {
-                PluginError::new(
-                    error_code::MISSING_ARTIFACT,
-                    format!("declared asset `{decl}` was not produced by the build"),
-                )
-            })?;
-        let dest_rel = if normalized.starts_with("lib/") {
-            normalized.clone()
-        } else {
-            format!("lib/{}", normalized.trim_start_matches('/'))
-        };
-        validate_relative_path(&dest_rel)?;
-        let dest = install_stage.join(&dest_rel);
-        if let Some(parent) = dest.parent() {
-            fs::create_dir_all(parent).map_err(|e| {
-                PluginError::new(error_code::PLUGIN_FAULT, format!("asset dir: {e}"))
-            })?;
+        let wildcard = normalized.contains(['*', '?']);
+        let mut matched: Vec<(PathBuf, String)> = Vec::new();
+        for root in roots {
+            let found = expand_asset_matches(root, &normalized, wildcard)?;
+            if !found.is_empty() {
+                matched = found;
+                break;
+            }
         }
-        copy_file(&src, &dest)?;
-        let sha = sha256_file(&dest).map_err(|e| {
-            PluginError::new(error_code::PLUGIN_FAULT, format!("checksum asset: {e}"))
-        })?;
-        let size = fs::metadata(&dest).map(|m| m.len()).unwrap_or(0);
-        assets.push(AssetRecord {
-            path: dest_rel,
-            sha256: sha,
-            size,
-        });
+        if matched.is_empty() && !wildcard {
+            return Err(PluginError::new(
+                error_code::MISSING_ARTIFACT,
+                format!("declared asset `{decl}` was not produced by the build"),
+            ));
+        }
+        for (src, dest_rel) in matched {
+            if assets.iter().any(|a| a.path == dest_rel) {
+                continue;
+            }
+            validate_relative_path(&dest_rel)?;
+            let dest = install_stage.join(&dest_rel);
+            if let Some(parent) = dest.parent() {
+                fs::create_dir_all(parent).map_err(|e| {
+                    PluginError::new(error_code::PLUGIN_FAULT, format!("asset dir: {e}"))
+                })?;
+            }
+            copy_file(&src, &dest)?;
+            let sha = sha256_file(&dest).map_err(|e| {
+                PluginError::new(error_code::PLUGIN_FAULT, format!("checksum asset: {e}"))
+            })?;
+            let size = fs::metadata(&dest).map(|m| m.len()).unwrap_or(0);
+            assets.push(AssetRecord {
+                path: dest_rel,
+                sha256: sha,
+                size,
+            });
+        }
     }
 
     let cargo_version = Command::new("cargo")
@@ -534,6 +540,105 @@ fn is_dylib(path: &Path) -> bool {
         path.extension().and_then(|e| e.to_str()),
         Some("so") | Some("dylib") | Some("dll")
     )
+}
+
+fn wildcard_match(pattern: &str, text: &str) -> bool {
+    let p: Vec<char> = pattern.chars().collect();
+    let t: Vec<char> = text.chars().collect();
+    let (mut pi, mut ti) = (0usize, 0usize);
+    let (mut star, mut mark) = (None, 0usize);
+    while ti < t.len() {
+        if pi < p.len() && (p[pi] == '?' || p[pi] == t[ti]) {
+            pi += 1;
+            ti += 1;
+        } else if pi < p.len() && p[pi] == '*' {
+            star = Some(pi);
+            pi += 1;
+            mark = ti;
+        } else if let Some(s) = star {
+            pi = s + 1;
+            mark += 1;
+            ti = mark;
+        } else {
+            return false;
+        }
+    }
+    while pi < p.len() && p[pi] == '*' {
+        pi += 1;
+    }
+    pi == p.len()
+}
+
+fn asset_dest_rel(normalized: &str, filename: &str) -> String {
+    if normalized.starts_with("lib/") {
+        let parent = normalized.rsplit_once('/').map(|(p, _)| p).unwrap_or("lib");
+        format!("{parent}/{filename}")
+    } else if let Some((parent, _)) = normalized.rsplit_once('/') {
+        format!("lib/{parent}/{filename}")
+    } else {
+        format!("lib/{filename}")
+    }
+}
+
+fn expand_asset_matches(
+    root: &Path,
+    normalized: &str,
+    wildcard: bool,
+) -> Result<Vec<(PathBuf, String)>, PluginError> {
+    if !wildcard {
+        let src = root.join(normalized);
+        if !src.is_file() {
+            return Ok(Vec::new());
+        }
+        let dest_rel = if normalized.starts_with("lib/") {
+            normalized.to_string()
+        } else {
+            format!("lib/{}", normalized.trim_start_matches('/'))
+        };
+        return Ok(vec![(src, dest_rel)]);
+    }
+    let (parent, pattern) = match normalized.rsplit_once('/') {
+        Some((p, f)) => (p, f),
+        None => ("", normalized),
+    };
+    if parent.contains(['*', '?']) {
+        return Err(PluginError::new(
+            error_code::INVALID_REQUEST,
+            format!("asset wildcard is only supported in the file name: `{normalized}`"),
+        ));
+    }
+    let dir = if parent.is_empty() {
+        root.to_path_buf()
+    } else {
+        root.join(parent)
+    };
+    let Ok(read) = fs::read_dir(&dir) else {
+        return Ok(Vec::new());
+    };
+    let mut names: Vec<(String, PathBuf)> = Vec::new();
+    for ent in read.flatten() {
+        let path = ent.path();
+        if !path.is_file() {
+            continue;
+        }
+        let Some(name) = ent.file_name().to_str().map(str::to_string) else {
+            continue;
+        };
+        if matches!(name.as_str(), "manifest.json" | "build.json" | "Cargo.lock" | "plugin.so") {
+            continue;
+        }
+        if wildcard_match(pattern, &name) {
+            names.push((name, path));
+        }
+    }
+    names.sort_by(|a, b| a.0.cmp(&b.0));
+    Ok(names
+        .into_iter()
+        .map(|(name, path)| {
+            let dest = asset_dest_rel(normalized, &name);
+            (path, dest)
+        })
+        .collect())
 }
 
 fn copy_file(src: &Path, dst: &Path) -> Result<(), PluginError> {
@@ -922,6 +1027,31 @@ pub extern "C" fn tarpi_plugin_v1() -> *const PluginDescriptor {{ &DESC }}
             },
             &mut |_| {},
         )
+    }
+
+    #[test]
+    fn asset_wildcards_match_platform_libraries_and_normalize_dest_paths() {
+        assert!(wildcard_match("*webgpu_dawn*", "libwebgpu_dawn.so"));
+        assert!(wildcard_match("*webgpu_dawn*", "libwebgpu_dawn.dylib"));
+        assert!(wildcard_match("*webgpu_dawn*", "webgpu_dawn.dll"));
+        assert!(wildcard_match("libwebgpu_dawn.?o", "libwebgpu_dawn.so"));
+        assert!(!wildcard_match("*webgpu_dawn*", "other.so"));
+        assert_eq!(
+            asset_dest_rel("*webgpu_dawn*", "libwebgpu_dawn.so"),
+            "lib/libwebgpu_dawn.so"
+        );
+        assert_eq!(asset_dest_rel("lib/*.so", "foo.so"), "lib/foo.so");
+        assert_eq!(asset_dest_rel("vendor/*.so", "foo.so"), "lib/vendor/foo.so");
+
+        let root = unique_dir("asset-glob");
+        fs::write(root.join("libwebgpu_dawn.so"), b"x").unwrap();
+        fs::write(root.join("manifest.json"), b"{}").unwrap();
+        fs::write(root.join("other.txt"), b"x").unwrap();
+        let found = expand_asset_matches(&root, "*webgpu_dawn*", true).unwrap();
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].1, "lib/libwebgpu_dawn.so");
+        assert!(expand_asset_matches(&root, "*missing*", true).unwrap().is_empty());
+        let _ = fs::remove_dir_all(&root);
     }
 
     #[test]

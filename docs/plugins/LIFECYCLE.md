@@ -13,8 +13,9 @@
    unless `--disabled` is passed.
 5. **Load** — on a non-disabled process, gates are evaluated, the registry is read,
    load order is deterministic (soft `requires`, then plugin id), checksums are verified,
-   the library is opened, `tarpi_plugin_v1` resolved, ABI negotiated, `init` called, and
-   registrations validated. Duplicate/invalid registrations are rejected.
+   shared libraries under the plugin's `lib/` assets are preloaded, the library is opened,
+   `tarpi_plugin_v1` resolved, ABI negotiated, `init` called, and registrations validated.
+   Duplicate/invalid registrations are rejected.
 6. **Run** — callbacks run on the UI thread or worker lanes as documented. Toggling a
    plugin disable/reactivates live where possible; screens/modals/providers may only
    disappear on the next frame/request, never leave dangling callbacks. New plugins become

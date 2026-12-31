@@ -413,6 +413,7 @@ pub struct PluginInstance {
     pub id: String,
     pub version: String,
     library: libloading::Library,
+    assets: Vec<libloading::Library>,
     dispatch_fn: PluginDispatchFn,
     release_fn: PluginReleaseFn,
     destroy_fn: PluginDestroyFn,
@@ -486,8 +487,58 @@ impl Drop for PluginInstance {
             self.instance = std::ptr::null_mut();
         }
         let _ = &self.library;
+        let _ = &self.assets;
         let _ = &self.ctx;
     }
+}
+
+/// Preload shared libraries declared under the plugin's `lib/` directory so
+/// the plugin artifact's transitive dependencies resolve from its own assets.
+fn preload_plugin_assets(install_dir: &Path) -> Result<Vec<libloading::Library>, PluginError> {
+    let lib_dir = install_dir.join("lib");
+    let Ok(read) = std::fs::read_dir(&lib_dir) else {
+        return Ok(Vec::new());
+    };
+    let mut files: Vec<PathBuf> = read
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| {
+            p.is_file()
+                && matches!(
+                    p.extension().and_then(|e| e.to_str()),
+                    Some("so") | Some("dylib") | Some("dll")
+                )
+        })
+        .collect();
+    files.sort();
+    let mut loaded = Vec::new();
+    for path in files {
+        let lib = unsafe {
+            #[cfg(unix)]
+            {
+                use libloading::os::unix::{Library as UnixLibrary, RTLD_GLOBAL, RTLD_LAZY};
+                UnixLibrary::open(Some(&path), RTLD_LAZY | RTLD_GLOBAL)
+                    .map(libloading::Library::from)
+            }
+            #[cfg(windows)]
+            {
+                use libloading::os::windows::Library as WindowsLibrary;
+                WindowsLibrary::new(&path).map(libloading::Library::from)
+            }
+            #[cfg(not(any(unix, windows)))]
+            {
+                libloading::Library::new(&path)
+            }
+        }
+        .map_err(|e| {
+            PluginError::new(
+                error_code::LOAD_FAILED,
+                format!("cannot preload plugin asset {}: {e}", path.display()),
+            )
+        })?;
+        loaded.push(lib);
+    }
+    Ok(loaded)
 }
 
 pub fn load_instance(
@@ -500,6 +551,7 @@ pub fn load_instance(
     verify_entry(plugins_dir, entry)?;
     let artifact = resolve_relative(plugins_dir, &entry.artifact, "store/")?;
     let install_dir = resolve_relative(plugins_dir, &entry.install_dir, "store/")?;
+    let assets = preload_plugin_assets(&install_dir)?;
     let library = unsafe { libloading::Library::new(&artifact) }.map_err(|e| {
         PluginError::new(
             error_code::LOAD_FAILED,
@@ -592,6 +644,7 @@ pub fn load_instance(
             id: entry.id.clone(),
             version: entry.version.clone(),
             library,
+            assets,
             dispatch_fn,
             release_fn,
             destroy_fn,
@@ -2603,6 +2656,7 @@ mod tests {
             id: id.to_string(),
             version: "0.1.0".into(),
             library,
+            assets: Vec::new(),
             dispatch_fn: dispatch,
             release_fn: fake_release,
             destroy_fn: fake_destroy,
@@ -2710,6 +2764,7 @@ mod tests {
             id: id.to_string(),
             version: "0.1.0".into(),
             library,
+            assets: Vec::new(),
             dispatch_fn: fake_dispatch,
             release_fn: fake_release,
             destroy_fn: fake_destroy,
