@@ -1,6 +1,6 @@
 # AGENTS.md — tarpi repository guide
 
-Read `PLUGIN_PLAN.md` and `docs/plugins/AGENTS.md` before changing plugin surfaces.
+Read `docs/plugins/AGENTS.md` and the relevant `docs/plugins/*.md` before changing plugin surfaces.
 
 ## Architecture
 
@@ -35,5 +35,5 @@ Read `PLUGIN_PLAN.md` and `docs/plugins/AGENTS.md` before changing plugin surfac
 1. Read relevant `docs/plugins/*.md` and use fixture plugin for new surfaces.
 2. Implement + add tests in the same phase; run `cargo test --workspace` and E2E script.
 3. Regenerate references after protocol catalog changes; run drift test.
-4. Update docs and `PLUGIN_PLAN.md` checkboxes only with evidence.
+4. Update docs only with evidence.
 5. Keep template/example plugins compiling; pin SDK tag in plugin repos.
