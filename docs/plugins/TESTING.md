@@ -99,9 +99,16 @@ event reached the plugin surface, and confirms exit code 0 with terminal restora
 
 ## Platform / hardware verification limits
 
-- Executed in this environment: Linux x86_64 (host + plugin crates, E2E, examples,
-  release build, plugin runtime tests including CPU tract/ONNX and m2v).
-- Not executed here: macOS/Windows runtime matrices (the CI workflow builds/tests them
-  on hosted runners) and GPU tract/ONNX smoke tests (no compatible GPU device available).
-  GPU metadata validation and CPU inference/concurrency/cache-invalidation are covered;
-  GPU inference remains a documented environment limitation, not a silently claimed pass.
+- Executed locally: Linux x86_64 (host + plugin crates, E2E, examples, release build,
+  plugin runtime tests including CPU and **GPU** tract/ONNX + m2v). GPU smoke tests ran
+  on AMD Radeon RX 6600 XT (RADV Vulkan): `tarpi-tract-embed` wgpu GPU and
+  `tarpi-onnx-embed` ONNX Runtime WebGPU (`LD_LIBRARY_PATH` containing
+  `libwebgpu_dawn.so`) both embedded the tiny fixture model successfully.
+- Supported platform scope (matching `.github/workflows/release.yml` + CI): Linux
+  x86_64/aarch64/armv7, Termux/Android aarch64/armv7/x86_64 (release builds), Windows
+  x86_64 and macOS (CI test/build; source/install coverage). CI runs the workspace test
+  suite on Ubuntu, Windows (excluding the Unix-PTY-only live-harness), and macOS; the
+  Unix live-harness runs on Linux/macOS.
+- The unavoidable environment boundary is that local execution in this session is Linux
+  x86_64 only; Windows/macOS results are reported from GitHub Actions CI runs for the
+  pushed commit, not claimed from local Linux runs.

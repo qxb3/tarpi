@@ -35,6 +35,24 @@ jobs:
           cargo test --workspace --locked
           cargo build --release --locked
 
+  macos:
+    name: macos test and build
+    runs-on: macos-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: macos-default
+      - name: Tests and release build
+        shell: bash
+        run: |
+          cargo test --workspace --locked
+          cargo build --release --locked
+
   windows:
     name: windows build
     runs-on: windows-latest
@@ -48,7 +66,10 @@ jobs:
         with:
           key: windows-default
       - name: Tests
-        run: cargo test --workspace --locked
+        shell: bash
+        # live-harness drives a Unix PTY; Windows tests cover tarpi and all
+        # plugin crates.
+        run: cargo test --workspace --exclude live-harness --locked
       - name: Release build
         shell: bash
         run: cargo build --release --locked
