@@ -644,12 +644,12 @@ pub fn install_cloned_plugin(
     // Copy declared assets into lib/ beside the artifact.
     let build_out_dir = artifact.parent().unwrap_or(Path::new("."));
     let release_dir = target_dir.join("release");
-    let roots = [
-        &plugin_dir,
-        clone_dir,
-        build_out_dir,
-        &release_dir,
-        &target_dir,
+    let roots: [(&Path, bool); 5] = [
+        (&plugin_dir, false),
+        (clone_dir, false),
+        (build_out_dir, true),
+        (&release_dir, true),
+        (&target_dir, true),
     ];
     let mut assets: Vec<AssetRecord> = Vec::new();
     for decl in &manifest.assets {
@@ -657,8 +657,8 @@ pub fn install_cloned_plugin(
         let normalized = decl.replace('\\', "/");
         let wildcard = normalized.contains(['*', '?']);
         let mut matched: Vec<(PathBuf, String)> = Vec::new();
-        for root in roots {
-            let found = expand_asset_matches(root, &normalized, wildcard)?;
+        for (root, follow_symlinks) in roots {
+            let found = expand_asset_matches(root, &normalized, wildcard, follow_symlinks)?;
             if !found.is_empty() {
                 matched = found;
                 break;
@@ -806,6 +806,10 @@ pub fn install_cloned_plugin(
             e.artifact == artifact_rel
                 && e.artifact_sha256 == artifact_sha
                 && e.install_dir == install_rel
+                && e.assets.len() == assets.len()
+                && e.assets.iter().zip(&assets).all(|(a, b)| {
+                    a.path == b.path && a.sha256 == b.sha256 && a.size == b.size
+                })
                 && crate::registry::verify_entry(plugins_dir, e).is_ok()
         })
     {
@@ -950,16 +954,34 @@ fn asset_dest_rel(normalized: &str, filename: &str) -> String {
     }
 }
 
+/// Resolve a candidate asset file. Source repositories must contain only
+/// regular files; build output directories are allowed to expose symlinks
+/// produced by build tooling (for example `ort-sys`'s `copy-dylibs`), which
+/// are resolved to the real regular file before copying.
+fn resolve_asset_file(path: &Path, follow_symlinks: bool) -> Option<PathBuf> {
+    if follow_symlinks {
+        if !fs::metadata(path).map(|m| m.is_file()).unwrap_or(false) {
+            return None;
+        }
+        fs::canonicalize(path).ok().filter(|p| p.is_file())
+    } else if fs::symlink_metadata(path).map(|m| m.is_file()).unwrap_or(false) {
+        Some(path.to_path_buf())
+    } else {
+        None
+    }
+}
+
 fn expand_asset_matches(
     root: &Path,
     normalized: &str,
     wildcard: bool,
+    follow_symlinks: bool,
 ) -> Result<Vec<(PathBuf, String)>, PluginError> {
     if !wildcard {
         let src = root.join(normalized);
-        if !fs::symlink_metadata(&src).map(|m| m.is_file()).unwrap_or(false) {
+        let Some(src) = resolve_asset_file(&src, follow_symlinks) else {
             return Ok(Vec::new());
-        }
+        };
         let dest_rel = if normalized.starts_with("lib/") {
             normalized.to_string()
         } else {
@@ -988,9 +1010,9 @@ fn expand_asset_matches(
     let mut names: Vec<(String, PathBuf)> = Vec::new();
     for ent in read.flatten() {
         let path = ent.path();
-        if !fs::symlink_metadata(&path).map(|m| m.is_file()).unwrap_or(false) {
+        let Some(path) = resolve_asset_file(&path, follow_symlinks) else {
             continue;
-        }
+        };
         let Some(name) = ent.file_name().to_str().map(str::to_string) else {
             continue;
         };
@@ -1509,10 +1531,10 @@ pub extern "C" fn tarpi_plugin_v1() -> *const PluginDescriptor {{ &DESC }}
         fs::write(root.join("libwebgpu_dawn.so"), b"x").unwrap();
         fs::write(root.join("manifest.json"), b"{}").unwrap();
         fs::write(root.join("other.txt"), b"x").unwrap();
-        let found = expand_asset_matches(&root, "*webgpu_dawn*", true).unwrap();
+        let found = expand_asset_matches(&root, "*webgpu_dawn*", true, false).unwrap();
         assert_eq!(found.len(), 1);
         assert_eq!(found[0].1, "lib/libwebgpu_dawn.so");
-        assert!(expand_asset_matches(&root, "*missing*", true).unwrap().is_empty());
+        assert!(expand_asset_matches(&root, "*missing*", true, false).unwrap().is_empty());
         let _ = fs::remove_dir_all(&root);
     }
 
@@ -1727,10 +1749,33 @@ pub extern "C" fn tarpi_plugin_v1() -> *const PluginDescriptor {{ &DESC }}
         let root = unique_dir("symlink");
         fs::write(root.join("ok.so"), b"x").unwrap();
         symlink("/etc/hostname", root.join("leak.so")).unwrap();
-        assert!(expand_asset_matches(&root, "leak.so", false).unwrap().is_empty());
-        let wild = expand_asset_matches(&root, "*.so", true).unwrap();
+        assert!(expand_asset_matches(&root, "leak.so", false, false).unwrap().is_empty());
+        let wild = expand_asset_matches(&root, "*.so", true, false).unwrap();
         assert_eq!(wild.len(), 1);
         assert!(wild[0].1.ends_with("ok.so"));
+
+        // Build output symlinks (e.g. ort-sys copy-dylibs) are followed and
+        // copied as the resolved regular file's contents; repo symlinks stay
+        // rejected above.
+        let target = root.join("real-dawn.so");
+        fs::write(&target, b"dawn-bytes").unwrap();
+        symlink(&target, root.join("libwebgpu_dawn.so")).unwrap();
+        symlink(root.join("missing.so"), root.join("broken.so")).unwrap();
+        symlink(&target, root.join("link.so")).unwrap();
+        let direct = expand_asset_matches(&root, "libwebgpu_dawn.so", false, true).unwrap();
+        assert_eq!(direct.len(), 1);
+        assert_eq!(direct[0].1, "lib/libwebgpu_dawn.so");
+        assert_eq!(fs::canonicalize(&direct[0].0).unwrap(), fs::canonicalize(&target).unwrap());
+        assert!(fs::symlink_metadata(&direct[0].0).unwrap().is_file());
+        let copied = root.join("out").join("libwebgpu_dawn.so");
+        copy_file(&direct[0].0, &copied).unwrap();
+        assert_eq!(fs::read(&copied).unwrap(), b"dawn-bytes");
+        assert!(fs::symlink_metadata(&copied).unwrap().is_file());
+        let wild_follow = expand_asset_matches(&root, "*.so", true, true).unwrap();
+        let names: Vec<&str> = wild_follow.iter().map(|(_, d)| d.as_str()).collect();
+        assert!(names.contains(&"lib/libwebgpu_dawn.so"));
+        assert!(!names.contains(&"lib/broken.so"));
+
         let plugins = root.join("plugins");
         ensure_layout(&plugins).unwrap();
         let err = clone_plugin_repo(
