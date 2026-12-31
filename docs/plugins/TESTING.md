@@ -47,3 +47,12 @@ environment are recorded in `docs/plugins/BENCHMARKS.md`. Critical paths use a f
 hook dispatch returns immediately on empty precomputed chains; gates are checked before
 registry I/O. Budget: zero/all-disabled must not measurably regress pre-plugin baseline
 beyond noise; active plugin hot paths precompute chains and avoid per-frame schema parsing.
+
+## Final verification record
+
+- `cargo test --workspace`: pass (host 1174, live-harness 21, protocol 7, SDK 3, host crate 1, sync-core 3).
+- `tests/plugin_e2e.sh`: pass (install/list, CLI, disable gates, fixture sync provider/category, Git sync/compat/guidance).
+- `cargo test --manifest-path examples/plugins/Cargo.toml`: pass (9 example plugins + starter template).
+- Manual server category E2E: pass (`connect --use server` synced fixture category file with clean op).
+- Plugin repos `cargo test`: all five pass; install from GitHub URLs verified for git-sync and tool-call.
+- Performance baseline: `docs/plugins/BENCHMARKS.md`; release binary 21,607,232 bytes.

@@ -7,7 +7,7 @@ their sources into tarpi.
 ## 12.1 Tools -> `tarpi-tool-call`
 
 Repo: https://github.com/qxb3/tarpi-tool-call (local: `~/Dev/projects/tarpi-tool-call`)
-Plugin id: `dev.qxb3.tarpi-tool-call`
+Plugin id: `dev.qxb3.tarpi-tool-call` (release tag `v0.1.0`)
 
 ```sh
 tarpi plugin add https://github.com/qxb3/tarpi-tool-call
@@ -50,7 +50,7 @@ plugin mid-session removes its option/unavailable connections fail cleanly with 
 ## 12.3 Sync -> `tarpi-git-sync`
 
 Repo: https://github.com/qxb3/tarpi-git-sync (local: `~/Dev/projects/tarpi-git-sync`)
-Plugin id: `dev.qxb3.tarpi-git-sync` (provider id `git`)
+Plugin id: `dev.qxb3.tarpi-git-sync` (provider id `git`, release tag `v0.1.0`)
 
 ```sh
 tarpi plugin add https://github.com/qxb3/tarpi-git-sync

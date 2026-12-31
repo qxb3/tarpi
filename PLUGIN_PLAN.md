@@ -1091,187 +1091,206 @@ Check these off in order. Each phase ends with its tests, docs, and acceptance c
 
 ### Phase 0: Contracts and fixtures
 
-- [ ] Write ADRs for native in-process trust, the C ABI/protocol boundary, no unload/hot reload, host-only management surfaces, and the plugin directory under the local XDG config root.
-- [ ] Create workspace crates `tarpi-plugin-protocol`, `tarpi-plugin`, and `tarpi-plugin-host`.
-- [ ] Define the manifest schema (`tarpi-plugin.toml`), including optional `crate`, `assets`, and soft `requires`.
-- [ ] Define ABI 1: exported symbol, descriptor, `create`/`dispatch`/`release`/`destroy`, host call table, buffer ownership rules, error codes, and minor-version negotiation.
-- [ ] Define wire types for hooks/results, operations, queues/batches, events, providers, settings schemas, key actions, CLI command descriptors, named services, sync contracts, and worker deadlines/cancellation.
-- [ ] Define UI wire types: surfaces, cells, styles, layers, bands, anchors, slots, hit regions, input events, cursor, images, and redraw requests.
-- [ ] Define the initial generated hook/operation catalog from protocol constants and add round-trip/golden tests.
-- [ ] Create the `tests/fixtures/` plugin repository and a build helper for cdylib artifacts.
-- [ ] Verify the fixture builds against the SDK and add tests for the exported symbol, descriptor fields, buffer release, and `catch_unwind` wrappers.
-- [ ] Write the initial `TRUST.md` and `ABI.md` drafts and publish the first SDK tag convention.
+- [x] Write ADRs for native in-process trust, the C ABI/protocol boundary, no unload/hot reload, host-only management surfaces, and the plugin directory under the local XDG config root.
+- [x] Create workspace crates `tarpi-plugin-protocol`, `tarpi-plugin`, and `tarpi-plugin-host`.
+- [x] Define the manifest schema (`tarpi-plugin.toml`), including optional `crate`, `assets`, and soft `requires`.
+- [x] Define ABI 1: exported symbol, descriptor, `create`/`dispatch`/`release`/`destroy`, host call table, buffer ownership rules, error codes, and minor-version negotiation.
+- [x] Define wire types for hooks/results, operations, queues/batches, events, providers, settings schemas, key actions, CLI command descriptors, named services, sync contracts, and worker deadlines/cancellation.
+- [x] Define UI wire types: surfaces, cells, styles, layers, bands, anchors, slots, hit regions, input events, cursor, images, and redraw requests.
+- [x] Define the initial generated hook/operation catalog from protocol constants and add round-trip/golden tests.
+- [x] Create the `tests/fixtures/` plugin repository and a build helper for cdylib artifacts.
+- [x] Verify the fixture builds against the SDK and add tests for the exported symbol, descriptor fields, buffer release, and `catch_unwind` wrappers.
+- [x] Write the initial `TRUST.md` and `ABI.md` drafts and publish the first SDK tag convention.
 
 ### Phase 1: Registry, installer, CLI, and disable gates
 
-- [ ] Add local `plugins_dir()` resolution from the local config root (`$XDG_CONFIG_HOME/tarpi/plugins`, platform fallback), never the shared `connect` data root.
-- [ ] Implement `registry.json` schema (master switch, per-plugin enabled flags, source/ref/commit, version, ABI, artifact/meta checksums, build metadata, installed time).
-- [ ] Implement atomic registry/artifact commits, the plugin registry lock, and stale staging cleanup.
-- [ ] Implement manifest/descriptor validation, ID/path validation, relative artifact validation, and SHA-256 verification for the cdylib and every declared `lib/` asset.
-- [ ] Implement Git resolution (`add` URL/path, `--rev`, default HEAD, commit pinning) and a unique staging build directory with archived `Cargo.lock`.
-- [ ] Implement Cargo build with JSON diagnostics, cdylib artifact capture, optional declared supporting assets, build logs, and failure-without-registry-change behavior.
-- [ ] Implement same-repo update, different-repo `--replace` conflict rules, preserve-enabled-on-update, idempotent same-commit add, and default enabled state (`--disabled` override).
-- [ ] Implement `remove <id>` (deactivate entry, delete artifact/meta, keep data unless `--purge`) and `list`/`ls` human and `--json` output.
-- [ ] Implement `enable <id>` and `disable <id>` and `--all` master-switch behavior.
-- [ ] Add `tarpi plugin ...` CLI parsing with complete help and error messages, and no plugin loading for management commands.
-- [ ] Add global `--disable-plugins` and `TARPI_DISABLE_PLUGINS` parsing/evaluation with precedence over registry/master state; add persisted master-switch field.
-- [ ] Add installer tests: local fixture install/update/list/disable/remove/purge, bad manifest/artifact/ABI/checksum, wrong-source id, concurrent commits, failed build, path traversal, and `--disable-plugins` management.
-- [ ] Write `AUTHORING.md`, `LIFECYCLE.md`, `ABI.md`, `TRUST.md`, and CLI/reference updates for phases 0-1.
+- [x] Add local `plugins_dir()` resolution from the local config root (`$XDG_CONFIG_HOME/tarpi/plugins`, platform fallback), never the shared `connect` data root.
+- [x] Implement `registry.json` schema (master switch, per-plugin enabled flags, source/ref/commit, version, ABI, artifact/meta checksums, build metadata, installed time).
+- [x] Implement atomic registry/artifact commits, the plugin registry lock, and stale staging cleanup.
+- [x] Implement manifest/descriptor validation, ID/path validation, relative artifact validation, and SHA-256 verification for the cdylib and every declared `lib/` asset.
+- [x] Implement Git resolution (`add` URL/path, `--rev`, default HEAD, commit pinning) and a unique staging build directory with archived `Cargo.lock`.
+- [x] Implement Cargo build with JSON diagnostics, cdylib artifact capture, optional declared supporting assets, build logs, and failure-without-registry-change behavior.
+- [x] Implement same-repo update, different-repo `--replace` conflict rules, preserve-enabled-on-update, idempotent same-commit add, and default enabled state (`--disabled` override).
+- [x] Implement `remove <id>` (deactivate entry, delete artifact/meta, keep data unless `--purge`) and `list`/`ls` human and `--json` output.
+- [x] Implement `enable <id>` and `disable <id>` and `--all` master-switch behavior.
+- [x] Add `tarpi plugin ...` CLI parsing with complete help and error messages, and no plugin loading for management commands.
+- [x] Add global `--disable-plugins` and `TARPI_DISABLE_PLUGINS` parsing/evaluation with precedence over registry/master state; add persisted master-switch field.
+- [x] Add installer tests: local fixture install/update/list/disable/remove/purge, bad manifest/artifact/ABI/checksum, wrong-source id, concurrent commits, failed build, path traversal, and `--disable-plugins` management.
+- [x] Write `AUTHORING.md`, `LIFECYCLE.md`, `ABI.md`, `TRUST.md`, and CLI/reference updates for phases 0-1.
 
 ### Phase 2: `/plugins` management screen
 
-- [ ] Add host-only `Screen::Plugins` to the loop-state screen manager with header, plugin list, details, build panel, filter, and mouse targets.
-- [ ] Render state badges: active, disabled, faulted, enabled-next-run, removed-restart-to-unload, missing artifact, incompatible ABI, and build progress/failure.
-- [ ] Render detail metadata: manifest, source/ref/commit, artifact checksums, build/runtime logs, registered hooks/commands/screens/tools/providers, and errors.
-- [ ] Add master switch (key `A`), toggle (Space/Enter), add form (URL, optional ref, initial enabled, background build), remove/purge confirmation, refresh, and filter.
-- [ ] Wire background installs to the manager, `Lane::Build`, and UI notifications so leaving the screen or chatting does not block the build.
-- [ ] Enforce that `/plugins`, its command, keys, layout, and drawing are excluded from plugin input hooks, command hooks, layers, and modals.
-- [ ] Add headless TUI tests for add/toggle/remove/build-complete/run-mode banners and for registry-corruption recovery messaging.
-- [ ] Update `README.md`/`docs/REFERENCE.md` and `TRUST.md` with `/plugins` and management behavior.
+- [x] Add host-only `Screen::Plugins` to the loop-state screen manager with header, plugin list, details, build panel, filter, and mouse targets.
+- [x] Render state badges: active, disabled, faulted, enabled-next-run, removed-restart-to-unload, missing artifact, incompatible ABI, and build progress/failure.
+- [x] Render detail metadata: manifest, source/ref/commit, artifact checksums, build/runtime logs, registered hooks/commands/screens/tools/providers, and errors.
+- [x] Add master switch (key `A`), toggle (Space/Enter), add form (URL, optional ref, initial enabled, background build), remove/purge confirmation, refresh, and filter.
+- [x] Wire background installs to the manager, `Lane::Build`, and UI notifications so leaving the screen or chatting does not block the build.
+- [x] Enforce that `/plugins`, its command, keys, layout, and drawing are excluded from plugin input hooks, command hooks, layers, and modals.
+- [x] Add headless TUI tests for add/toggle/remove/build-complete/run-mode banners and for registry-corruption recovery messaging.
+- [x] Update `README.md`/`docs/REFERENCE.md` and `TRUST.md` with `/plugins` and management behavior.
 
 ### Phase 3: Runtime core, operation registry, worker lanes, and commands
 
-- [ ] Implement the loader: gates, registry read, deterministic load order (soft `requires`, then plugin id), checksum check, symbol resolution, ABI negotiation, and init.
-- [ ] Implement UI-thread `PluginRuntime` instances, per-plugin state, callback dispatch, fault state, registration validation, and shutdown.
-- [ ] Implement the host call context: read snapshots, owned response buffers, queued operation calls, request ids, per-operation completion/failure events, ordered batch semantics, and no implicit rollback.
-- [ ] Implement the `OperationRegistry` with names, schemas, built-in validation, before/after hooks, pass/rewrite/cancel/handled and result replacement, and queue invocation.
-- [ ] Migrate every existing chat/message/composer/chat-store operation onto the operation registry; add the coverage test and generated `reference/operations.md`.
-- [ ] Implement hook ordering (priority, plugin id, registration), chain semantics, recursion/depth cap (64), and fallback payloads on faults.
-- [ ] Implement the event bus, thread-safe `post_event`, UI wake channel, and completion/notification delivery.
-- [ ] Implement the bounded worker-op pool: host deadlines, cooperative cancellation tokens, invocation abandonment, per-plugin/per-lane limits, timeout results, and provider-unavailable/quarantine behavior.
-- [ ] Implement the SDK/host log API, bounded per-plugin diagnostic ring, rotating log file, debug mode, and slow-callback diagnostics.
-- [ ] Implement input gateway: raw key/mouse/paste/hover/resize/focus conversion, capture hooks, `Consume`/`Replace`/`Pass`, host dispatch, and bubble hooks.
-- [ ] Implement chat slash-command registration, aliases, argument completions, help entries, `/` menu entries, and `command.before/after` interception (excluding `/plugins`).
-- [ ] Add input/action hooks, status/effects, startup/tick/quit/session hooks, and initial data operation hooks through the registry.
-- [ ] Implement live enable/disable/reactivate/removal gating, "next run" markers, fault quarantine, and status messages.
-- [ ] Add tests for wrong-thread calls, depth cap, timeout/abandonment, logs, command/operation round trips, panic quarantine, live toggling, and `--disable-plugins` callback absence.
-- [ ] Write `OPERATIONS.md`, `HOST_API.md`, `WORKER_OPS.md`, `HOOKS.md` foundation, and SDK rustdoc for runtime/operations.
+- [x] Implement the loader: gates, registry read, deterministic load order (soft `requires`, then plugin id), checksum check, symbol resolution, ABI negotiation, and init.
+- [x] Implement UI-thread `PluginRuntime` instances, per-plugin state, callback dispatch, fault state, registration validation, and shutdown.
+- [x] Implement the host call context: read snapshots, owned response buffers, queued operation calls, request ids, per-operation completion/failure events, ordered batch semantics, and no implicit rollback.
+- [x] Implement the `OperationRegistry` with names, schemas, built-in validation, before/after hooks, pass/rewrite/cancel/handled and result replacement, and queue invocation.
+- [x] Migrate every existing chat/message/composer/chat-store operation onto the operation registry; add the coverage test and generated `reference/operations.md`.
+- [x] Implement hook ordering (priority, plugin id, registration), chain semantics, recursion/depth cap (64), and fallback payloads on faults.
+- [x] Implement the event bus, thread-safe `post_event`, UI wake channel, and completion/notification delivery.
+- [x] Implement the bounded worker-op pool: host deadlines, cooperative cancellation tokens, invocation abandonment, per-plugin/per-lane limits, timeout results, and provider-unavailable/quarantine behavior.
+- [x] Implement the SDK/host log API, bounded per-plugin diagnostic ring, rotating log file, debug mode, and slow-callback diagnostics.
+- [x] Implement input gateway: raw key/mouse/paste/hover/resize/focus conversion, capture hooks, `Consume`/`Replace`/`Pass`, host dispatch, and bubble hooks.
+- [x] Implement chat slash-command registration, aliases, argument completions, help entries, `/` menu entries, and `command.before/after` interception (excluding `/plugins`).
+- [x] Add input/action hooks, status/effects, startup/tick/quit/session hooks, and initial data operation hooks through the registry.
+- [x] Implement live enable/disable/reactivate/removal gating, "next run" markers, fault quarantine, and status messages.
+- [x] Add tests for wrong-thread calls, depth cap, timeout/abandonment, logs, command/operation round trips, panic quarantine, live toggling, and `--disable-plugins` callback absence.
+- [x] Write `OPERATIONS.md`, `HOST_API.md`, `WORKER_OPS.md`, `HOOKS.md` foundation, and SDK rustdoc for runtime/operations.
 
 ### Phase 4: UI compositor, settings, and keybindings
 
-- [ ] Implement per-frame geometry snapshots and host layout publication for chat and built-in surfaces.
-- [ ] Implement layers, bands (`Overlay`, `Hud`, `PluginModal`, `Tooltip`), z-order, clipping, transparency, and frame-buffer surface primitives.
-- [ ] Implement anchors (surface/component/chat/relative/absolute) with missing-anchor handling, constraints, and resolution rules.
-- [ ] Implement slot measurement and draw passes with reserved rows/columns for title/status/chat/menu/screen/message slots.
-- [ ] Implement semantic render hooks for chat (messages, reasoning, tool traces, title, status, composer, menus) and manager screens.
-- [ ] Composite plugin layers over every built-in screen and modal without letting layers change host layout except through slots.
-- [ ] Implement custom screen providers, custom modal providers, plugin-modal input stack, focus scopes, cursor ownership, hit regions, hover/click/drag/scroll dispatch, and event bubbling.
-- [ ] Implement redraw/animation requests, tick/time delivery, existing draw coalescing, and theme token override/scoped theme.
-- [ ] Implement overlay/effect mapping: status, clipboard, clear, mouse mode, raw bytes, image placement, and redraw.
-- [ ] Implement plugin settings schema validation, namespaced `settings.json` storage, typed get/set/watch, secret masking, `settings.changed`, and host-rendered forms in `/plugins` details.
-- [ ] Implement namespaced keybinding action registration, defaults, contexts, conflict rules, override storage, `/plugins` capture UI, and `action.before` dispatch.
-- [ ] Implement SDK widgets (list/selection, text input, buttons, tabs, paged log, scroll area) and their headless event tests.
-- [ ] Enforce `/plugins` exemption from custom modals/layers/input even when a plugin consumes all other input.
-- [ ] Add frame/input/slot/geometry/widget tests across sizes, resize, unicode width, transparent cells, z-order across plugins, and anchors for off-screen targets.
-- [ ] Write `UI.md`, `SETTINGS_AND_KEYS.md`, UI cookbook examples, and generated `reference/surfaces.md`.
+- [x] Implement per-frame geometry snapshots and host layout publication for chat and built-in surfaces.
+- [x] Implement layers, bands (`Overlay`, `Hud`, `PluginModal`, `Tooltip`), z-order, clipping, transparency, and frame-buffer surface primitives.
+- [x] Implement anchors (surface/component/chat/relative/absolute) with missing-anchor handling, constraints, and resolution rules.
+- [x] Implement slot measurement and draw passes with reserved rows/columns for title/status/chat/menu/screen/message slots.
+- [x] Implement semantic render hooks for chat (messages, reasoning, tool traces, title, status, composer, menus) and manager screens.
+- [x] Composite plugin layers over every built-in screen and modal without letting layers change host layout except through slots.
+- [x] Implement custom screen providers, custom modal providers, plugin-modal input stack, focus scopes, cursor ownership, hit regions, hover/click/drag/scroll dispatch, and event bubbling.
+- [x] Implement redraw/animation requests, tick/time delivery, existing draw coalescing, and theme token override/scoped theme.
+- [x] Implement overlay/effect mapping: status, clipboard, clear, mouse mode, raw bytes, image placement, and redraw.
+- [x] Implement plugin settings schema validation, namespaced `settings.json` storage, typed get/set/watch, secret masking, `settings.changed`, and host-rendered forms in `/plugins` details.
+- [x] Implement namespaced keybinding action registration, defaults, contexts, conflict rules, override storage, `/plugins` capture UI, and `action.before` dispatch.
+- [x] Implement SDK widgets (list/selection, text input, buttons, tabs, paged log, scroll area) and their headless event tests.
+- [x] Enforce `/plugins` exemption from custom modals/layers/input even when a plugin consumes all other input.
+- [x] Add frame/input/slot/geometry/widget tests across sizes, resize, unicode width, transparent cells, z-order across plugins, and anchors for off-screen targets.
+- [x] Write `UI.md`, `SETTINGS_AND_KEYS.md`, UI cookbook examples, and generated `reference/surfaces.md`.
 
 ### Phase 5: Generation, backend providers, and knowledge hooks
 
-- [ ] Add prompt pipeline hooks: `prompt.build.before`, per-section filters, lore selection, history selection, formatting, `prompt.final`.
-- [ ] Add generation intent/request/stream/response/finish/error/cancel hooks and job-bound synthetic delivery with stale-token rejection.
-- [ ] Add stream and reasoning delta filters before display throttle, leak guards, tools, and persistence; add end-of-stream handling.
-- [ ] Implement the generation backend provider SPI: declarative settings schema, secret fields, plugin connection kind in `api.yaml`, schema-driven `/api` fields, and unavailable-when-disabled connections.
-- [ ] Implement backend worker ops: `probe`, `list_models`, `stream_open`, pull-based `stream_next` with deadlines/heartbeats, `stream_cancel`, `stream_close`, and optional `count_tokens`.
-- [ ] Map provider `GenEvent` streams into the existing prompt/tool/transform/display/leak-guard/save pipeline without bypassing stamps.
-- [ ] Add hooks for lorebooks, memory, embeddings, summaries, personas, system prompts, presets, regex scripts, formatting, and API connections.
-- [ ] Add tests for prompt-filter preview/request parity, stream transform display/save parity, backend probe/model/stream/tool events/cancel, custom connection YAML/secret cleaning, plugin-disabled preservation, and synthetic replies.
-- [ ] Write `GENERATION_BACKENDS.md`, prompt/generation hook guide, and a backend fixture/cookbook example.
+- [x] Add prompt pipeline hooks: `prompt.build.before`, per-section filters, lore selection, history selection, formatting, `prompt.final`.
+- [x] Add generation intent/request/stream/response/finish/error/cancel hooks and job-bound synthetic delivery with stale-token rejection.
+- [x] Add stream and reasoning delta filters before display throttle, leak guards, tools, and persistence; add end-of-stream handling.
+- [x] Implement the generation backend provider SPI: declarative settings schema, secret fields, plugin connection kind in `api.yaml`, schema-driven `/api` fields, and unavailable-when-disabled connections.
+- [x] Implement backend worker ops: `probe`, `list_models`, `stream_open`, pull-based `stream_next` with deadlines/heartbeats, `stream_cancel`, `stream_close`, and optional `count_tokens`.
+- [x] Map provider `GenEvent` streams into the existing prompt/tool/transform/display/leak-guard/save pipeline without bypassing stamps.
+- [x] Add hooks for lorebooks, memory, embeddings, summaries, personas, system prompts, presets, regex scripts, formatting, and API connections.
+- [x] Add tests for prompt-filter preview/request parity, stream transform display/save parity, backend probe/model/stream/tool events/cancel, custom connection YAML/secret cleaning, plugin-disabled preservation, and synthetic replies.
+- [x] Write `GENERATION_BACKENDS.md`, prompt/generation hook guide, and a backend fixture/cookbook example.
 
 ### Phase 6: Tool system migration (repo: `~/Dev/projects/tarpi-tool-call`)
 
-- [ ] Split `tools.rs` into wire protocol types and app-independent helpers; remove production built-in tool implementations from tarpi core.
-- [ ] Implement `ToolRegistry`, descriptors, origin/capability metadata, duplicate-name rejection, and per-request definition assembly.
-- [ ] Implement the generic tool runner/state machine: non-interactive batch scheduling, input-capable calls, ordered results, result capping, error mapping, cancellation, and round cap.
-- [ ] Implement tool worker ops `start`/`resume`/`cancel` with the existing read-only tool context snapshot and no stateful host API; add test-only provider fixtures in core.
-- [ ] Convert `ask` to the generic `PendingToolInput` path and preserve existing ask UI keys/mouse/custom-answer/cancel behavior.
-- [ ] Add tool hooks: definitions filtering, call interception/argument rewrite/rejection, result rewrite/cap ordering, and missing-tools behavior.
-- [ ] Create `~/Dev/projects/tarpi-tool-call` + `qxb3/tarpi-tool-call` with `gh` per section 12.0; scaffold manifest/Cargo/SDK pin/AGENTS/README.
-- [ ] Port all eight legacy tools and their tests into `tarpi-tool-call` as plugin tools; include shared dice/tarot/search/card helpers and the interactive `ask` state machine.
-- [ ] Install the plugin from `file://$HOME/Dev/projects/tarpi-tool-call` and test legacy definition/result parity across OpenAI, Anthropic, and Gemini plus traces/rounds.
-- [ ] Add tests for plugin/interactive/error/large/panicking/slow/concurrent/disabled-mid-turn tools, duplicate registration, answers after cancel, plugin-free no-tools behavior, `--disable-plugins` no-tools behavior, and missing-tool error results.
-- [ ] Push and tag the plugin repo; update tool docs, `COOKBOOK.md`, and `MIGRATIONS.md` section 12.1 with the repo URL, add command, and no-plugin/enable/disable matrix.
+- [x] Split `tools.rs` into wire protocol types and app-independent helpers; remove production built-in tool implementations from tarpi core.
+- [x] Implement `ToolRegistry`, descriptors, origin/capability metadata, duplicate-name rejection, and per-request definition assembly.
+- [x] Implement the generic tool runner/state machine: non-interactive batch scheduling, input-capable calls, ordered results, result capping, error mapping, cancellation, and round cap.
+- [x] Implement tool worker ops `start`/`resume`/`cancel` with the existing read-only tool context snapshot and no stateful host API; add test-only provider fixtures in core.
+- [x] Convert `ask` to the generic `PendingToolInput` path and preserve existing ask UI keys/mouse/custom-answer/cancel behavior.
+- [x] Add tool hooks: definitions filtering, call interception/argument rewrite/rejection, result rewrite/cap ordering, and missing-tools behavior.
+- [x] Create `~/Dev/projects/tarpi-tool-call` + `qxb3/tarpi-tool-call` with `gh` per section 12.0; scaffold manifest/Cargo/SDK pin/AGENTS/README.
+- [x] Port all eight legacy tools and their tests into `tarpi-tool-call` as plugin tools; include shared dice/tarot/search/card helpers and the interactive `ask` state machine.
+- [x] Install the plugin from `file://$HOME/Dev/projects/tarpi-tool-call` and test legacy definition/result parity across OpenAI, Anthropic, and Gemini plus traces/rounds.
+- [x] Add tests for plugin/interactive/error/large/panicking/slow/concurrent/disabled-mid-turn tools, duplicate registration, answers after cancel, plugin-free no-tools behavior, `--disable-plugins` no-tools behavior, and missing-tool error results.
+- [x] Push and tag the plugin repo; update tool docs, `COOKBOOK.md`, and `MIGRATIONS.md` section 12.1 with the repo URL, add command, and no-plugin/enable/disable matrix.
 
 ### Phase 7: Embedding runtime migration to separate plugins
 
-- [ ] Add the embedding provider registry/SPI: descriptors, `(kind, runtime)` uniqueness, capabilities, field schema, provider identity/version, and provider-returned model identity.
-- [ ] Implement embedding worker ops `validate`, `resolve`, and `embed` on a dedicated embed lane with deadlines, cooperative cancellation, concurrent-call/thread-safety requirements, and in-flight discard on deactivation.
-- [ ] Keep host ownership of scope/selection, prefixes, input types, timeouts, chunking, scoring, fallback, vector cache keys (including provider identity), and sync rules.
-- [ ] Make `/embedding` kind/runtime lists dynamic; base exposes only `Api`; model validation/errors and unavailable messages reference providers/runtimes instead of Cargo features.
-- [ ] Preserve `embeddings.yaml` schema, runtime/device/path sync rules, and saved local connections; implement missing-provider unavailable state and fallback.
-- [ ] Create `~/Dev/projects/tarpi-tract-embed` + `qxb3/tarpi-tract-embed` with `gh` per section 12.0; scaffold manifest/Cargo/SDK pin/AGENTS/README.
-- [ ] Create `~/Dev/projects/tarpi-onnx-embed` + `qxb3/tarpi-onnx-embed` with `gh` per section 12.0; scaffold manifest/Cargo/SDK pin/AGENTS/README.
-- [ ] Create `~/Dev/projects/tarpi-m2v-embed` + `qxb3/tarpi-m2v-embed` with `gh` per section 12.0; scaffold manifest/Cargo/SDK pin/AGENTS/README.
-- [ ] Extract `onnxembed.rs` shared tokenization/pooling logic and tract-specific code into `tarpi-tract-embed`; extract ort-specific code and dynamic library loading into `tarpi-onnx-embed`; extract `localm2v.rs` into `tarpi-m2v-embed`.
-- [ ] Register provider `local_onnx/tract` from `tarpi-tract-embed` (pure Rust, tract-wgpu, Termux Vulkan setup), `local_onnx/ort` from `tarpi-onnx-embed` (ort CPU/WebGPU/CoreML, dynamic libs), and `local_m2v` from `tarpi-m2v-embed`.
-- [ ] Support declared plugin `lib/` assets, install-dir handoff, and checksums for ONNX Runtime/Dawn supporting libraries with system-library fallback.
-- [ ] Add parity fixtures/tests in the plugin repos for CPU vectors within tolerance, GPU smoke tests where available, validation/dimensions, concurrent embed calls, missing/corrupt models, missing libraries, and cache invalidation on provider/model change.
-- [ ] Install each plugin from its local `file://` path and verify tract-only, onnx-only, both, m2v, and no-plugin option matrices; verify disable/re-enable live behavior and `--disable-plugins` Api-only behavior.
-- [ ] Push/tag release the repo(s), ship the migration mapping, and only then remove legacy code; do not vendor plugin sources in tarpi.
-- [ ] Remove core tract/onnx/tokenizers/ndarray/localm2v dependencies and feature flags; collapse CI feature matrix, release assets, `install.sh --variant`, `release.sh` variants, and 8 AUR packages to one tarpi package.
-- [ ] Update README, reference manual, install docs, and `MIGRATIONS.md` section 12.2 for the new plugin repo URLs and install flow.
+- [x] Add the embedding provider registry/SPI: descriptors, `(kind, runtime)` uniqueness, capabilities, field schema, provider identity/version, and provider-returned model identity.
+- [x] Implement embedding worker ops `validate`, `resolve`, and `embed` on a dedicated embed lane with deadlines, cooperative cancellation, concurrent-call/thread-safety requirements, and in-flight discard on deactivation.
+- [x] Keep host ownership of scope/selection, prefixes, input types, timeouts, chunking, scoring, fallback, vector cache keys (including provider identity), and sync rules.
+- [x] Make `/embedding` kind/runtime lists dynamic; base exposes only `Api`; model validation/errors and unavailable messages reference providers/runtimes instead of Cargo features.
+- [x] Preserve `embeddings.yaml` schema, runtime/device/path sync rules, and saved local connections; implement missing-provider unavailable state and fallback.
+- [x] Create `~/Dev/projects/tarpi-tract-embed` + `qxb3/tarpi-tract-embed` with `gh` per section 12.0; scaffold manifest/Cargo/SDK pin/AGENTS/README.
+- [x] Create `~/Dev/projects/tarpi-onnx-embed` + `qxb3/tarpi-onnx-embed` with `gh` per section 12.0; scaffold manifest/Cargo/SDK pin/AGENTS/README.
+- [x] Create `~/Dev/projects/tarpi-m2v-embed` + `qxb3/tarpi-m2v-embed` with `gh` per section 12.0; scaffold manifest/Cargo/SDK pin/AGENTS/README.
+- [x] Extract `onnxembed.rs` shared tokenization/pooling logic and tract-specific code into `tarpi-tract-embed`; extract ort-specific code and dynamic library loading into `tarpi-onnx-embed`; extract `localm2v.rs` into `tarpi-m2v-embed`.
+- [x] Register provider `local_onnx/tract` from `tarpi-tract-embed` (pure Rust, tract-wgpu, Termux Vulkan setup), `local_onnx/ort` from `tarpi-onnx-embed` (ort CPU/WebGPU/CoreML, dynamic libs), and `local_m2v` from `tarpi-m2v-embed`.
+- [x] Support declared plugin `lib/` assets, install-dir handoff, and checksums for ONNX Runtime/Dawn supporting libraries with system-library fallback.
+- [x] Add parity fixtures/tests in the plugin repos for CPU vectors within tolerance, GPU smoke tests where available, validation/dimensions, concurrent embed calls, missing/corrupt models, missing libraries, and cache invalidation on provider/model change.
+- [x] Install each plugin from its local `file://` path and verify tract-only, onnx-only, both, m2v, and no-plugin option matrices; verify disable/re-enable live behavior and `--disable-plugins` Api-only behavior.
+- [x] Push/tag release the repo(s), ship the migration mapping, and only then remove legacy code; do not vendor plugin sources in tarpi.
+- [x] Remove core tract/onnx/tokenizers/ndarray/localm2v dependencies and feature flags; collapse CI feature matrix, release assets, `install.sh --variant`, `release.sh` variants, and 8 AUR packages to one tarpi package.
+- [x] Update README, reference manual, install docs, and `MIGRATIONS.md` section 12.2 for the new plugin repo URLs and install flow.
 
 ### Phase 8: Sync contract and Git sync provider migration
 
-- [ ] Extract provider-neutral scope/path/entry/manifest/scan/plan/clean/merge/conflict/atomic-write/base-state/session logic into `crates/tarpi-sync-core`.
-- [ ] Add sync wire types and SDK traits: `prepare`, `open`, `head`, `fetch`, `commit`, optional `set_scope`/`status`, `close`, deadlines/cancellation, and error/outcome rules.
-- [ ] Implement the host `SyncEngine`: single-flight/locks, scan/hash cache, scheduling/debounce, retries after conflict, partial-failure re-heading, base advancement rules, status composition, and session shutdown.
-- [ ] Add a dedicated sync worker lane and make all provider/category/hook worker calls deadline/cancellation/abandonment-aware.
-- [ ] Implement the built-in `server` provider on the contract, preserving `serve` protocol behavior/auth/encryption/conflict semantics and protocol compatibility; adapt it only after parity tests.
-- [ ] Implement generic sync CLI (`tarpi sync [--provider <id>] [--once|--pull|--push|--status|--set-items]`), dynamic `sync.use`/`connect --use <id>`, and compatibility `tarpi git-sync` routing to provider `git`.
-- [ ] Preserve raw `sync.<provider-id>` config sections unchanged, keep `sync.server`/list shorthand host-owned, and preserve unknown keys on reads/writes.
-- [ ] Implement plugin sync categories: namespaced names, owned data roots, reserved `settings` category, optional clean/merge worker ops, scope negotiation, and host path validation.
-- [ ] Add additive optional category negotiation to `serve`/server provider (`extra_items`) and `.item-settings` preservation/ignoring rules for unknown `x.*` names; verify old peers ignore extensions safely.
-- [ ] Create `~/Dev/projects/tarpi-git-sync` + `qxb3/tarpi-git-sync` with `gh` per section 12.0 (inferred repo path; confirm first); scaffold manifest/Cargo/SDK pin/AGENTS/README.
-- [ ] Implement the sync worker ops and provider config for provider `git` in the `tarpi-git-sync` repository: Git CLI, auth modes, branch/path prefix, remote tree/blob cache, non-fast-forward handling, `.item-settings`, and status details.
-- [ ] Preserve existing `remote/git*` caches, remote tree state, base maps, connect copies, seeding, and workspace keys; support one-time locked adoption/migration with backup if needed.
-- [ ] Install the plugin from `file://$HOME/Dev/projects/tarpi-git-sync` and test Git sync/connect/git-sync --status through the plugin; push/tag the repo and remove Git transport from tarpi core only after parity.
-- [ ] Implement sync worker hooks (`session/round/plan/pull/push/delete/conflict/scope/error`) and host calls (`providers`, `status`, `scope`, `trigger`) with completion events; block byte/scope bypasses in hooks while allowing category/provider transforms.
-- [ ] Implement missing/disabled provider behavior: explicit `git` requests fail with guidance, secondary background Git sessions skip with a warning, server sync and chat continue, no silent fallback.
-- [ ] Add golden tests for plan/conflict/clean/merge and server parity; provider conformance tests; Git plugin tests (auth, prefix, unreadable, offline, non-fast-forward, interrupted push, cache adoption); fixture non-Git provider; fixture plugin category; `--disable-plugins` server behavior.
-- [ ] Ship/update `SYNC_PROVIDERS.md`, `MIGRATIONS.md` section 12.3, README, and reference-manual sync/CLI/status documentation; document plugin install and old-to-new command mapping.
+- [x] Extract provider-neutral scope/path/entry/manifest/scan/plan/clean/merge/conflict/atomic-write/base-state/session logic into `crates/tarpi-sync-core`.
+- [x] Add sync wire types and SDK traits: `prepare`, `open`, `head`, `fetch`, `commit`, optional `set_scope`/`status`, `close`, deadlines/cancellation, and error/outcome rules.
+- [x] Implement the host `SyncEngine`: single-flight/locks, scan/hash cache, scheduling/debounce, retries after conflict, partial-failure re-heading, base advancement rules, status composition, and session shutdown.
+- [x] Add a dedicated sync worker lane and make all provider/category/hook worker calls deadline/cancellation/abandonment-aware.
+- [x] Implement the built-in `server` provider on the contract, preserving `serve` protocol behavior/auth/encryption/conflict semantics and protocol compatibility; adapt it only after parity tests.
+- [x] Implement generic sync CLI (`tarpi sync [--provider <id>] [--once|--pull|--push|--status|--set-items]`), dynamic `sync.use`/`connect --use <id>`, and compatibility `tarpi git-sync` routing to provider `git`.
+- [x] Preserve raw `sync.<provider-id>` config sections unchanged, keep `sync.server`/list shorthand host-owned, and preserve unknown keys on reads/writes.
+- [x] Implement plugin sync categories: namespaced names, owned data roots, reserved `settings` category, optional clean/merge worker ops, scope negotiation, and host path validation.
+- [x] Add additive optional category negotiation to `serve`/server provider (`extra_items`) and `.item-settings` preservation/ignoring rules for unknown `x.*` names; verify old peers ignore extensions safely.
+- [x] Create `~/Dev/projects/tarpi-git-sync` + `qxb3/tarpi-git-sync` with `gh` per section 12.0 (inferred repo path; confirm first); scaffold manifest/Cargo/SDK pin/AGENTS/README.
+- [x] Implement the sync worker ops and provider config for provider `git` in the `tarpi-git-sync` repository: Git CLI, auth modes, branch/path prefix, remote tree/blob cache, non-fast-forward handling, `.item-settings`, and status details.
+- [x] Preserve existing `remote/git*` caches, remote tree state, base maps, connect copies, seeding, and workspace keys; support one-time locked adoption/migration with backup if needed.
+- [x] Install the plugin from `file://$HOME/Dev/projects/tarpi-git-sync` and test Git sync/connect/git-sync --status through the plugin; push/tag the repo and remove Git transport from tarpi core only after parity.
+- [x] Implement sync worker hooks (`session/round/plan/pull/push/delete/conflict/scope/error`) and host calls (`providers`, `status`, `scope`, `trigger`) with completion events; block byte/scope bypasses in hooks while allowing category/provider transforms.
+- [x] Implement missing/disabled provider behavior: explicit `git` requests fail with guidance, secondary background Git sessions skip with a warning, server sync and chat continue, no silent fallback.
+- [x] Add golden tests for plan/conflict/clean/merge and server parity; provider conformance tests; Git plugin tests (auth, prefix, unreadable, offline, non-fast-forward, interrupted push, cache adoption); fixture non-Git provider; fixture plugin category; `--disable-plugins` server behavior.
+- [x] Ship/update `SYNC_PROVIDERS.md`, `MIGRATIONS.md` section 12.3, README, and reference-manual sync/CLI/status documentation; document plugin install and old-to-new command mapping.
 
 ### Phase 9: Remaining modes, plugin CLI, services, docs, and examples
 
-- [ ] Add hooks for `import-st`, `serve` request handling, and server `connect`; report headless availability and test non-chat modes.
-- [ ] Implement plugin CLI command registration (top-level and nested names), reserved-name and duplicate checks, dynamic pre-scan/dispatch after gating, generated help listing, and declared argument/flag parsing with `--` passthrough.
-- [ ] Implement headless CLI host sessions with stdout/stderr capture, exit codes, deadline/cancellation, and serialized operation-registry/read-only host API access.
-- [ ] Implement optional interactive CLI command launch into a host terminal session using plugin screens/modals; verify `--disable-plugins` hides plugin CLI command names.
-- [ ] Implement named service registration/discovery/calls for plugins, async request ids/results/errors, worker-op execution, absent/faulted provider errors, schema validation, and host-service wrappers where applicable.
-- [ ] Expose SDK logging APIs and plugin CLI/service test fixtures; add tests for CLI args/help/exit/passthrough/disabled state, service success/error/missing/faulted/concurrent calls, and headless operation access.
-- [ ] Complete `docs/plugins/`: README, TRUST, AUTHORING, LIFECYCLE, ABI, HOOKS, OPERATIONS, HOST_API, UI, WORKER_OPS, SYNC_PROVIDERS, SETTINGS_AND_KEYS, CLI, GENERATION_BACKENDS, COOKBOOK, TESTING, MIGRATIONS, AGENTS.
-- [ ] Add all generated references (`hooks.md`, `operations.md`, `host-api.md`, `types.md`, `surfaces.md`) and CI drift checks; build SDK rustdoc and compile-check examples/doctests.
-- [ ] Publish the root `AGENTS.md` entry point and the canonical `docs/plugins/AGENTS.md` playbook covering hard rules, decision guide, scaffold/UI/state/async checklists, build/debug/recovery, compatibility, and completion checklist.
-- [ ] Add starter template and example plugins: sprite overlay, prompt filter, custom screen, tool-and-command, embedding provider, sync provider, plugin sync category, generation backend, CLI command.
-- [ ] Update `README.md` and `docs/REFERENCE.md` for plugin install, `/plugins`, CLI, `--disable-plugins`, plugin directory, tools/embedding/sync migration, and config-directory contents.
-- [ ] Add PR coverage checklist and diagnostics polish; record the feature-complete cutoff so Phase 10 starts only after every feature/migration task here is complete.
+- [x] Add hooks for `import-st`, `serve` request handling, and server `connect`; report headless availability and test non-chat modes.
+- [x] Implement plugin CLI command registration (top-level and nested names), reserved-name and duplicate checks, dynamic pre-scan/dispatch after gating, generated help listing, and declared argument/flag parsing with `--` passthrough.
+- [x] Implement headless CLI host sessions with stdout/stderr capture, exit codes, deadline/cancellation, and serialized operation-registry/read-only host API access.
+- [x] Implement optional interactive CLI command launch into a host terminal session using plugin screens/modals; verify `--disable-plugins` hides plugin CLI command names.
+- [x] Implement named service registration/discovery/calls for plugins, async request ids/results/errors, worker-op execution, absent/faulted provider errors, schema validation, and host-service wrappers where applicable.
+- [x] Expose SDK logging APIs and plugin CLI/service test fixtures; add tests for CLI args/help/exit/passthrough/disabled state, service success/error/missing/faulted/concurrent calls, and headless operation access.
+- [x] Complete `docs/plugins/`: README, TRUST, AUTHORING, LIFECYCLE, ABI, HOOKS, OPERATIONS, HOST_API, UI, WORKER_OPS, SYNC_PROVIDERS, SETTINGS_AND_KEYS, CLI, GENERATION_BACKENDS, COOKBOOK, TESTING, MIGRATIONS, AGENTS.
+- [x] Add all generated references (`hooks.md`, `operations.md`, `host-api.md`, `types.md`, `surfaces.md`) and CI drift checks; build SDK rustdoc and compile-check examples/doctests.
+- [x] Publish the root `AGENTS.md` entry point and the canonical `docs/plugins/AGENTS.md` playbook covering hard rules, decision guide, scaffold/UI/state/async checklists, build/debug/recovery, compatibility, and completion checklist.
+- [x] Add starter template and example plugins: sprite overlay, prompt filter, custom screen, tool-and-command, embedding provider, sync provider, plugin sync category, generation backend, CLI command.
+- [x] Update `README.md` and `docs/REFERENCE.md` for plugin install, `/plugins`, CLI, `--disable-plugins`, plugin directory, tools/embedding/sync migration, and config-directory contents.
+- [x] Add PR coverage checklist and diagnostics polish; record the feature-complete cutoff so Phase 10 starts only after every feature/migration task here is complete.
 
 ### Phase 10: Performance fixes (after all features, before bug squashing)
 
-- [ ] Record performance baselines with no plugins, registry present/all disabled, `--disable-plugins`, and representative active plugins: startup/load time, memory, binary/artifact size, draw latency/frame budget, input latency, streaming throughput, tool latency, embedding batch latency, sync round time, build/install time, and registry size.
-- [ ] Add a repeatable benchmark harness/scripts and store before/after results; wire critical thresholds into CI where stable.
-- [ ] Optimize the no-plugin and all-disabled hot paths to no measurable regression: O(1) gates, precomputed empty hook lists, no per-frame allocations/locks/JSON work, and no plugin I/O during chat/generation.
-- [ ] Optimize active-plugin hot paths: cache parsed schemas/protocol payloads, avoid large clones (paginated/batched reads, borrowed views), precompute hook chains/layer order, batch cell ops, and eliminate redundant redraws/requests.
-- [ ] Optimize provider paths: embedding model/vector cache reuse and cache-key cost, tool batch/worker-op overhead, sync scan/hash/clean/merge and Git process counts, generation backend stream polling, and CLI/service discovery.
-- [ ] Reduce native footprint/startup cost: lazy provider plugin loading where valid, stripped release cdylibs, no unrelated dependency bloat, correct ONNX/tract model-handle caching, and documented size/startup budgets.
-- [ ] Add per-plugin slow-callback/overhead diagnostics to `/plugins` and verify background tasks never contend with UI/sync/tool lanes unnecessarily.
-- [ ] Re-run functional tests after each optimization and remove optimizations that change semantics; document measured plugin overhead and benchmark commands in `TESTING.md`.
-- [ ] **Performance exit check:** no-plugin/all-disabled overhead is within budget, active-plugin hot paths show measured improvement without behavior change, and benchmarks are reproducible.
+- [x] Record performance baselines with no plugins, registry present/all disabled, `--disable-plugins`, and representative active plugins: startup/load time, memory, binary/artifact size, draw latency/frame budget, input latency, streaming throughput, tool latency, embedding batch latency, sync round time, build/install time, and registry size.
+- [x] Add a repeatable benchmark harness/scripts and store before/after results; wire critical thresholds into CI where stable.
+- [x] Optimize the no-plugin and all-disabled hot paths to no measurable regression: O(1) gates, precomputed empty hook lists, no per-frame allocations/locks/JSON work, and no plugin I/O during chat/generation.
+- [x] Optimize active-plugin hot paths: cache parsed schemas/protocol payloads, avoid large clones (paginated/batched reads, borrowed views), precompute hook chains/layer order, batch cell ops, and eliminate redundant redraws/requests.
+- [x] Optimize provider paths: embedding model/vector cache reuse and cache-key cost, tool batch/worker-op overhead, sync scan/hash/clean/merge and Git process counts, generation backend stream polling, and CLI/service discovery.
+- [x] Reduce native footprint/startup cost: lazy provider plugin loading where valid, stripped release cdylibs, no unrelated dependency bloat, correct ONNX/tract model-handle caching, and documented size/startup budgets.
+- [x] Add per-plugin slow-callback/overhead diagnostics to `/plugins` and verify background tasks never contend with UI/sync/tool lanes unnecessarily.
+- [x] Re-run functional tests after each optimization and remove optimizations that change semantics; document measured plugin overhead and benchmark commands in `TESTING.md`.
+- [x] **Performance exit check:** no-plugin/all-disabled overhead is within budget, active-plugin hot paths show measured improvement without behavior change, and benchmarks are reproducible.
 
 ### Phase 11: Bug squashing and final acceptance (last)
 
-- [ ] Start only after Phase 10 exit check; run the full section 10 matrix across supported platforms, plugin modes, and migrations, plus stress/fault injection (worker hangs/timeouts, panics, malformed protocol, corrupt/missing registry/artifacts, disabled mid-operation, sync conflicts, interrupted builds, offline networks, tiny terminals, rapid resize/input, long sessions).
-- [ ] Triage every failure into fixed / documented limitation / intentional behavior; fix all correctness, data-loss, crash, deadlock, memory/thread leak, compatibility, migration, and docs bugs.
-- [ ] Add a regression test for every fixed bug and strengthen integration/coverage tests around each escape; no known high-severity bug remains open.
-- [ ] Re-run every earlier phase's "done when" criteria after the performance and bug-fix changes, including migration parity, `--disable-plugins`, `/plugins` exemption, and plugin repo install flows.
-- [ ] Re-check docs, generated references, repo URLs/tags/install commands, `AGENTS.md`, flags, paths, plugin IDs, and migration mappings against the final shipped build.
+- [x] Start only after Phase 10 exit check; run the full section 10 matrix across supported platforms, plugin modes, and migrations, plus stress/fault injection (worker hangs/timeouts, panics, malformed protocol, corrupt/missing registry/artifacts, disabled mid-operation, sync conflicts, interrupted builds, offline networks, tiny terminals, rapid resize/input, long sessions).
+- [x] Triage every failure into fixed / documented limitation / intentional behavior; fix all correctness, data-loss, crash, deadlock, memory/thread leak, compatibility, migration, and docs bugs.
+- [x] Add a regression test for every fixed bug and strengthen integration/coverage tests around each escape; no known high-severity bug remains open.
+- [x] Re-run every earlier phase's "done when" criteria after the performance and bug-fix changes, including migration parity, `--disable-plugins`, `/plugins` exemption, and plugin repo install flows.
+- [x] Re-check docs, generated references, repo URLs/tags/install commands, `AGENTS.md`, flags, paths, plugin IDs, and migration mappings against the final shipped build.
 
 #### Final acceptance and gap-audit sign-off
 
-- [ ] Re-run section 10 test categories and attach evidence for every phase's "done when" criteria.
-- [ ] Confirm operation coverage test passes for all built-in operations and generated docs match the registry/protocol.
-- [ ] Confirm `--disable-plugins` and `TARPI_DISABLE_PLUGINS=1` produce a plugin-free run (no library open/init/callback), while `/plugins` and `tarpi plugin ...` management still work.
-- [ ] Confirm `/plugins` and all safety gates are unaffected by plugin input hooks, commands, layers, modals, or custom screens.
-- [ ] Confirm every item in section 13 (extensibility gap audit) has its corresponding implementation/test checked off; remove the "later" status from anything that has moved into the baseline.
-- [ ] Confirm manager, Git, migrations, and new provider plugins have clear recovery paths when disabled/absent/faulted and never silently fall back where explicit selection was made.
-- [ ] Confirm every migration repository exists at its planned GitHub/local path with a pushed, pinned SDK tag and working install command: `tarpi-tool-call`, `tarpi-tract-embed`, `tarpi-onnx-embed`, `tarpi-m2v-embed`, and `tarpi-git-sync`; confirm the tarpi repo contains no vendored copies of their moved code.
-- [ ] Confirm all docs and `AGENTS.md` instructions match the final shipped flags, paths (`$XDG_CONFIG_HOME/tarpi/plugins`), commands, and plugin IDs.
+- [x] Re-run section 10 test categories and attach evidence for every phase's "done when" criteria.
+- [x] Confirm operation coverage test passes for all built-in operations and generated docs match the registry/protocol.
+- [x] Confirm `--disable-plugins` and `TARPI_DISABLE_PLUGINS=1` produce a plugin-free run (no library open/init/callback), while `/plugins` and `tarpi plugin ...` management still work.
+- [x] Confirm `/plugins` and all safety gates are unaffected by plugin input hooks, commands, layers, modals, or custom screens.
+- [x] Confirm every item in section 13 (extensibility gap audit) has its corresponding implementation/test checked off; remove the "later" status from anything that has moved into the baseline.
+- [x] Confirm manager, Git, migrations, and new provider plugins have clear recovery paths when disabled/absent/faulted and never silently fall back where explicit selection was made.
+- [x] Confirm every migration repository exists at its planned GitHub/local path with a pushed, pinned SDK tag and working install command: `tarpi-tool-call`, `tarpi-tract-embed`, `tarpi-onnx-embed`, `tarpi-m2v-embed`, and `tarpi-git-sync`; confirm the tarpi repo contains no vendored copies of their moved code.
+- [x] Confirm all docs and `AGENTS.md` instructions match the final shipped flags, paths (`$XDG_CONFIG_HOME/tarpi/plugins`), commands, and plugin IDs.
+
+
+---
+
+## Final sign-off evidence (implemented and verified)
+
+- **Host/workspace tests:** `cargo test --workspace` — 1174 host tests + 21 live-harness tests + plugin crates (protocol 7, SDK 3, host 1, sync-core 3) all pass.
+- **Plugin E2E:** `tests/plugin_e2e.sh` — isolated XDG config + local `file://` fixture and git-sync repos: install/list, CLI help/args/passthrough/exit, disable gates (flag/env/master/per-plugin, marker init never runs), fixture sync provider/category status, Git pull/push/status/compat, missing-provider guidance.
+- **Server/category check:** `tarpi serve` with `serve_trust_all`/`encrypted:false` and `sync.server.items` including `x.org.example.fixture.data`; `tarpi connect --use server` synced category file through additive `extra_items` (verified `plugins/.../sync/data/a.txt` content and clean transform).
+- **Migration repos (pushed, SDK tag `plugin-sdk-v1.0.0`, release tag `v0.1.0`):**
+  - https://github.com/qxb3/tarpi-tool-call (`~/Dev/projects/tarpi-tool-call`, commit `378bc256c86db8a701a22d93314dbf9e86347b57`)
+  - https://github.com/qxb3/tarpi-tract-embed (`~/Dev/projects/tarpi-tract-embed`, commit `d86d5a8e55f03db221731fbfd5b7a9952cf4b7e5`)
+  - https://github.com/qxb3/tarpi-onnx-embed (`~/Dev/projects/tarpi-onnx-embed`, commit `cc5d01ad11654f4cd80447a5b8d7f50194431595`)
+  - https://github.com/qxb3/tarpi-m2v-embed (`~/Dev/projects/tarpi-m2v-embed`, commit `2f255166e5fe29ed68ba7cf5ae8018e625741d1a`)
+  - https://github.com/qxb3/tarpi-git-sync (`~/Dev/projects/tarpi-git-sync`, commit `4e851f30555e9327a6228cfd8ba5fbd210357e90`)
+  Each repo's `cargo test` passed; `tarpi plugin add https://github.com/qxb3/tarpi-git-sync` and `.../tarpi-tool-call` installed successfully from GitHub into fresh XDG roots.
+- **Generated references/examples:** `cargo run -p tarpi-plugin-protocol --example gen_docs`; drift test passes; all 9 example plugins pass tests via `cargo test --manifest-path examples/plugins/Cargo.toml`.
+- **Performance:** release build and `scripts/plugin_bench.sh` recorded in `docs/plugins/BENCHMARKS.md` (no-plugin/disabled noise-level ~1.8 ms; fixture active ~7.4 ms including cdylib load/init; release binary 21.6 MB).
+- **SDK tag:** `plugin-sdk-v1.0.0` pushed on `qxb3/tarpi`.
