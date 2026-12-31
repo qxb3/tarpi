@@ -6,9 +6,10 @@ use crossterm::event::{
     Event, KeyCode, KeyEvent, KeyEventKind, MouseButton, MouseEvent,
     MouseEventKind,
 };
-use ratatui::layout::{Constraint, Direction, Layout, Rect};
+use ratatui::layout::{Constraint, Layout, Position, Rect};
+use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, Borders, Paragraph, Wrap};
+use ratatui::widgets::{Paragraph, Wrap};
 use ratatui::Frame;
 use serde_json::{json, Value};
 use std::sync::Arc;
@@ -20,6 +21,12 @@ use tarpi_plugin_protocol::{Health, InstalledPlugin};
 use crate::app::App;
 use crate::input::Input;
 use crate::services::{Services, UiMsg};
+use crate::theme;
+use crate::tui::{keep_row_visible, nav_selection};
+use crate::ui::{
+    arrows, centered, fit_cols as clip, is_hovered, modal_backdrop, render_status_line,
+    screen_panel, Button, Component,
+};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Mode {
@@ -65,6 +72,7 @@ pub struct PluginsScreen {
     registry_error: Option<String>,
     master_enabled: bool,
     status: String,
+    status_error: bool,
     build_progress: Vec<String>,
     build_error: Option<String>,
     add_url: String,
@@ -73,14 +81,17 @@ pub struct PluginsScreen {
     add_field: AddField,
     confirm_id: Option<String>,
     confirm_purge: bool,
-    layout_list: Rect,
-    layout_detail: Rect,
+    /// Body rows of whichever list is on screen (plugins, settings, key actions).
+    rows_rect: Rect,
+    hover: Option<Position>,
     quit: bool,
     build_running: bool,
     settings_field: usize,
+    settings_scroll: usize,
     settings_editing: bool,
     settings_buffer: String,
     key_action_sel: usize,
+    key_action_scroll: usize,
     capture_action: Option<String>,
 }
 
@@ -98,6 +109,7 @@ impl PluginsScreen {
             registry_error: None,
             master_enabled: true,
             status: String::new(),
+            status_error: false,
             build_progress: Vec::new(),
             build_error: None,
             add_url: String::new(),
@@ -106,14 +118,16 @@ impl PluginsScreen {
             add_field: AddField::Url,
             confirm_id: None,
             confirm_purge: false,
-            layout_list: Rect::default(),
-            layout_detail: Rect::default(),
+            rows_rect: Rect::default(),
+            hover: None,
             quit: false,
             build_running: false,
             settings_field: 0,
+            settings_scroll: 0,
             settings_editing: false,
             settings_buffer: String::new(),
             key_action_sel: 0,
+            key_action_scroll: 0,
             capture_action: None,
         };
         s.cfg.copy_config(cfg);
@@ -254,6 +268,12 @@ impl PluginsScreen {
 
     fn say(&mut self, msg: impl Into<String>) {
         self.status = msg.into();
+        self.status_error = false;
+    }
+
+    fn fail(&mut self, msg: impl Into<String>) {
+        self.status = msg.into();
+        self.status_error = true;
     }
 
     fn set_plugin_enabled(&mut self, id: &str, label: &str, enabled: bool, app: &mut App) {
@@ -277,7 +297,7 @@ impl PluginsScreen {
                 self.refresh();
             }
             Err(e) => {
-                self.say(e.message.clone());
+                self.fail(e.message.clone());
                 app.show_status(e.message, true);
             }
         }
@@ -311,7 +331,7 @@ impl PluginsScreen {
                 self.refresh();
             }
             Err(e) => {
-                self.say(e.message.clone());
+                self.fail(e.message.clone());
                 app.show_status(e.message, true);
             }
         }
@@ -360,7 +380,7 @@ impl PluginsScreen {
                 self.refresh();
             }
             Err(e) => {
-                self.say(e.message.clone());
+                self.fail(e.message.clone());
                 app.show_status(e.message, true);
             }
         }
@@ -370,7 +390,7 @@ impl PluginsScreen {
     fn submit_add(&mut self, app: &mut App, inbox: &tokio::sync::mpsc::Sender<UiMsg>) {
         let url = self.add_url.trim().to_string();
         if url.is_empty() {
-            self.say("repository URL or path is required");
+            self.fail("repository URL or path is required");
             return;
         }
         let opts = InstallOptions {
@@ -423,7 +443,7 @@ impl PluginsScreen {
             Err(e) => {
                 self.build_error = Some(e.clone());
                 self.build_progress.push(format!("failed: {e}"));
-                self.say(format!("build failed: {e}"));
+                self.fail(format!("build failed: {e}"));
             }
         }
         self.refresh();
@@ -505,7 +525,7 @@ impl PluginsScreen {
             }
             Err(e) => {
                 drop(g);
-                self.say(e.message.clone());
+                self.fail(e.message.clone());
                 app.show_status(e.message, true);
             }
         }
@@ -540,6 +560,8 @@ impl PluginsScreen {
         app: &mut App,
         inbox: &tokio::sync::mpsc::Sender<UiMsg>,
     ) {
+        self.status.clear();
+        self.status_error = false;
         match self.mode {
             Mode::Filter => match k.code {
                 KeyCode::Esc | KeyCode::Enter => {
@@ -651,7 +673,7 @@ impl PluginsScreen {
                                 self.settings_editing = false;
                                 self.settings_buffer.clear();
                             } else {
-                                self.say("invalid value for setting");
+                                self.fail("invalid value for setting");
                             }
                         }
                         KeyCode::Backspace => {
@@ -661,16 +683,12 @@ impl PluginsScreen {
                         _ => {}
                     }
                 } else {
+                    let page = self.rows_rect.height.max(1) as usize;
+                    if nav_selection(&k, &mut self.settings_field, fields.len(), page, true) {
+                        return;
+                    }
                     match k.code {
                         KeyCode::Esc | KeyCode::Char('q') => self.mode = Mode::Normal,
-                        KeyCode::Up | KeyCode::Char('k') => {
-                            self.settings_field = self.settings_field.saturating_sub(1);
-                        }
-                        KeyCode::Down | KeyCode::Char('j') => {
-                            if self.settings_field + 1 < fields.len() {
-                                self.settings_field += 1;
-                            }
-                        }
                         KeyCode::Char(' ') | KeyCode::Enter => {
                             let Some((key, field)) = fields.get(self.settings_field).cloned() else { return };
                             let Some(entry) = self.current_entry().cloned() else { return };
@@ -714,21 +732,16 @@ impl PluginsScreen {
             }
             Mode::KeyActions => {
                 let actions = self.selected_key_actions();
+                let page = self.rows_rect.height.max(1) as usize;
+                if nav_selection(&k, &mut self.key_action_sel, actions.len(), page, true) {
+                    return;
+                }
                 match k.code {
                     KeyCode::Esc | KeyCode::Char('q') => self.mode = Mode::Normal,
-                    KeyCode::Up | KeyCode::Char('k') => {
-                        self.key_action_sel = self.key_action_sel.saturating_sub(1);
-                    }
-                    KeyCode::Down | KeyCode::Char('j') => {
-                        if self.key_action_sel + 1 < actions.len() {
-                            self.key_action_sel += 1;
-                        }
-                    }
                     KeyCode::Enter => {
                         if let Some((id, _)) = actions.get(self.key_action_sel) {
                             self.capture_action = Some(id.clone());
                             self.mode = Mode::CaptureKey;
-                            self.say(format!("press a key for {id} (Esc cancels)"));
                         }
                     }
                     KeyCode::Char('x') => {
@@ -737,7 +750,7 @@ impl PluginsScreen {
                                 self.services.plugins.dir(),
                                 id,
                             ) {
-                                self.say(e.message.clone());
+                                self.fail(e.message.clone());
                             } else {
                                 self.say(format!("reset override for {id}"));
                             }
@@ -759,10 +772,10 @@ impl PluginsScreen {
                             &[chord.clone()],
                         ) {
                             Ok(()) => self.say(format!("bound {action} -> {chord}")),
-                            Err(e) => self.say(e.message.clone()),
+                            Err(e) => self.fail(e.message.clone()),
                         }
                     } else {
-                        self.say("that key cannot be bound");
+                        self.fail("that key cannot be bound");
                     }
                     self.capture_action = None;
                     self.mode = Mode::KeyActions;
@@ -777,7 +790,6 @@ impl PluginsScreen {
                     self.mode = Mode::Add;
                     self.add_field = AddField::Url;
                     self.add_enabled = true;
-                    self.say("add plugin: URL, optional ref, initial enabled");
                 }
                 KeyCode::Char('/') => {
                     self.mode = Mode::Filter;
@@ -790,19 +802,19 @@ impl PluginsScreen {
                     if self.selected_schema().is_some() {
                         self.mode = Mode::Settings;
                         self.settings_field = 0;
+                        self.settings_scroll = 0;
                         self.settings_editing = false;
-                        self.say("settings: Up/Down select, Enter edit/toggle, Esc back");
                     } else {
-                        self.say("selected plugin declares no settings schema");
+                        self.fail("selected plugin declares no settings schema");
                     }
                 }
                 KeyCode::Char('k') => {
                     if !self.selected_key_actions().is_empty() {
                         self.mode = Mode::KeyActions;
                         self.key_action_sel = 0;
-                        self.say("key actions: Enter capture, x reset, Esc back");
+                        self.key_action_scroll = 0;
                     } else {
-                        self.say("selected plugin registers no key actions");
+                        self.fail("selected plugin registers no key actions");
                     }
                 }
                 KeyCode::Char('d') | KeyCode::Delete => self.start_remove(),
@@ -817,6 +829,14 @@ impl PluginsScreen {
                         self.selected += 1;
                     }
                 }
+                KeyCode::PageUp => {
+                    let page = self.rows_rect.height.max(1) as usize;
+                    self.selected = self.selected.saturating_sub(page);
+                }
+                KeyCode::PageDown => {
+                    let page = self.rows_rect.height.max(1) as usize;
+                    self.selected = (self.selected + page).min(self.rows.len().saturating_sub(1));
+                }
                 KeyCode::Home | KeyCode::Char('g') => self.selected = 0,
                 KeyCode::End | KeyCode::Char('G') => {
                     self.selected = self.rows.len().saturating_sub(1)
@@ -827,368 +847,1056 @@ impl PluginsScreen {
     }
 
     fn on_mouse(&mut self, m: MouseEvent, app: &mut App) {
-        if m.kind != MouseEventKind::Down(MouseButton::Left) {
-            if matches!(m.kind, MouseEventKind::ScrollDown | MouseEventKind::ScrollUp) {
-                if m.kind == MouseEventKind::ScrollDown && self.selected + 1 < self.rows.len() {
-                    self.selected += 1;
-                } else if m.kind == MouseEventKind::ScrollUp && self.selected > 0 {
-                    self.selected -= 1;
-                }
-            }
+        let pos = Position::new(m.column, m.row);
+        self.hover = Some(pos);
+        if matches!(m.kind, MouseEventKind::Moved) {
             return;
         }
-        if self.layout_list.contains((m.column, m.row).into()) {
-            let rel = m.row.saturating_sub(self.layout_list.y + 1) as usize;
-            let idx = self.scroll + rel;
-            if idx < self.rows.len() {
-                self.selected = idx;
-                self.toggle_selected(app);
+        match m.kind {
+            MouseEventKind::ScrollDown | MouseEventKind::ScrollUp => {
+                let down = matches!(m.kind, MouseEventKind::ScrollDown);
+                match self.mode {
+                    Mode::Settings if !self.settings_editing => {
+                        let len = self.settings_fields().len();
+                        if len > 0 {
+                            let last = len - 1;
+                            self.settings_field = if down {
+                                (self.settings_field + 1).min(last)
+                            } else {
+                                self.settings_field.saturating_sub(1)
+                            };
+                        }
+                    }
+                    Mode::KeyActions => {
+                        let len = self.selected_key_actions().len();
+                        if len > 0 {
+                            let last = len - 1;
+                            self.key_action_sel = if down {
+                                (self.key_action_sel + 1).min(last)
+                            } else {
+                                self.key_action_sel.saturating_sub(1)
+                            };
+                        }
+                    }
+                    Mode::Normal | Mode::Filter | Mode::ConfirmRemove => {
+                        if down && self.selected + 1 < self.rows.len() {
+                            self.selected += 1;
+                        } else if !down && self.selected > 0 {
+                            self.selected -= 1;
+                        }
+                    }
+                    _ => {}
+                }
             }
+            MouseEventKind::Down(MouseButton::Left) => {
+                if !self.rows_rect.contains(pos) {
+                    return;
+                }
+                let rel = (m.row - self.rows_rect.y) as usize;
+                match self.mode {
+                    Mode::Normal | Mode::Filter => {
+                        let idx = self.scroll + rel;
+                        if idx < self.rows.len() {
+                            self.selected = idx;
+                            self.toggle_selected(app);
+                        }
+                    }
+                    Mode::Settings if !self.settings_editing => {
+                        let fields = self.settings_fields();
+                        let idx = self.settings_scroll + rel;
+                        if idx < fields.len() {
+                            self.settings_field = idx;
+                        }
+                    }
+                    Mode::KeyActions => {
+                        let actions = self.selected_key_actions();
+                        let idx = self.key_action_scroll + rel;
+                        if idx < actions.len() {
+                            self.key_action_sel = idx;
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            _ => {}
         }
     }
 
     pub fn draw(&mut self, f: &mut Frame) {
         let area = f.area();
-        let chunks = Layout::default()
-            .direction(Direction::Vertical)
-            .constraints([
-                Constraint::Length(3),
-                Constraint::Min(5),
-                Constraint::Length(1),
-                Constraint::Length(2),
-            ])
-            .split(area);
-        self.draw_header(f, chunks[0]);
-        if area.width >= 96 {
-            let cols = Layout::default()
-                .direction(Direction::Horizontal)
-                .constraints([Constraint::Percentage(40), Constraint::Percentage(60)])
-                .split(chunks[1]);
-            self.layout_list = cols[0];
-            self.layout_detail = cols[1];
-            self.draw_list(f, cols[0]);
-            self.draw_detail(f, cols[1]);
-        } else {
-            let rows = Layout::default()
-                .direction(Direction::Vertical)
-                .constraints([Constraint::Percentage(42), Constraint::Percentage(58)])
-                .split(chunks[1]);
-            self.layout_list = rows[0];
-            self.layout_detail = rows[1];
-            self.draw_list(f, rows[0]);
-            self.draw_detail(f, rows[1]);
+        if area.width < 30 || area.height < 9 {
+            f.render_widget(Paragraph::new("too small"), area);
+            return;
         }
-        self.draw_footer(f, chunks[3]);
+        let filter_line = self.mode == Mode::Filter || !self.filter.trim().is_empty();
+        let help_h = if area.height >= 14 { 2 } else { 1 };
+        let chunks = Layout::vertical([
+            Constraint::Length(1),                             // header
+            Constraint::Length(if filter_line { 1 } else { 0 }), // filter line
+            Constraint::Length(1),                             // breathing room
+            Constraint::Min(3),                                // body
+            Constraint::Length(help_h),                        // help line
+            Constraint::Length(1),                             // breathing room
+            Constraint::Length(1),                             // footer
+        ])
+        .split(area);
+        self.rows_rect = Rect::default();
+        self.draw_header(f, chunks[0]);
+        if filter_line {
+            self.draw_filter_line(f, chunks[1]);
+        }
+        match self.mode {
+            Mode::Settings => self.draw_settings_body(f, chunks[3]),
+            Mode::KeyActions | Mode::CaptureKey => self.draw_key_actions_body(f, chunks[3]),
+            _ => self.draw_main_body(f, chunks[3]),
+        }
+        self.draw_help(f, chunks[4]);
+        if self.mode != Mode::Add {
+            self.draw_footer(f, chunks[6]);
+        }
+        if self.mode == Mode::Add {
+            self.draw_add_modal(f, area);
+        }
     }
 
     fn draw_header(&self, f: &mut Frame, area: Rect) {
-        let gate = self
-            .services
-            .plugins
-            .gate_reason()
-            .map(|r| format!("{r}"))
-            .unwrap_or_else(|| {
-                if !self.master_enabled {
-                    "paused by master switch".into()
-                } else {
-                    "active".into()
-                }
-            });
-        let (active, faulted, loaded) = self
-            .services
-            .plugin_runtime()
-            .map(|rt| {
-                let g = rt.lock().unwrap_or_else(|e| e.into_inner());
-                (
-                    g.runtime.active_plugin_count(),
-                    g.runtime.faulted_count(),
-                    g.runtime
-                        .slots
-                        .iter()
-                        .filter(|s| s.instance.is_some())
-                        .count(),
-                )
-            })
-            .unwrap_or((0, 0, 0));
-        let master = if self.master_enabled { "ON " } else { "OFF" };
-        let title = format!(
-            " Plugins  master:[{master}] (A toggle)  run: {gate}  loaded:{loaded} active:{active} faulted:{faulted} "
+        let bold = Style::default()
+            .fg(theme::fg())
+            .add_modifier(Modifier::BOLD);
+        let dim = dim_style();
+        let mut title: Vec<Span<'static>> = vec![Span::styled(" Plugins", bold)];
+        let subview = matches!(
+            self.mode,
+            Mode::Settings | Mode::KeyActions | Mode::CaptureKey
         );
-        let block = Block::default().borders(Borders::ALL).title(title);
-        let text = if let Some(err) = &self.registry_error {
-            format!(
-                "Registry error: {err}\nRepair: fix or remove {} (safe under --disable-plugins)",
-                tarpi_plugin_host::registry_path(self.services.plugins.dir()).display()
-            )
-        } else {
-            "Plugins are trusted native code with your full user access (files, network, keys). No permissions or sandbox.".to_string()
-        };
-        let p = Paragraph::new(text).block(block).wrap(Wrap { trim: true });
-        f.render_widget(p, area);
-    }
-
-    fn draw_list(&mut self, f: &mut Frame, area: Rect) {
-        let title = if self.mode == Mode::Filter {
-            format!(" Plugins (filter: {}_) ", self.filter)
-        } else {
-            format!(" Plugins ({}) ", self.rows.len())
-        };
-        let block = Block::default().borders(Borders::ALL).title(title);
-        let inner_h = area.height.saturating_sub(2) as usize;
-        if self.selected < self.scroll {
-            self.scroll = self.selected;
-        }
-        if inner_h > 0 && self.selected >= self.scroll + inner_h {
-            self.scroll = self.selected + 1 - inner_h;
-        }
-        let mut lines = Vec::new();
-        if self.registry_error.is_some() {
-            lines.push(Line::from("registry unreadable — fix the file and press r"));
-        } else if self.rows.is_empty() {
-            lines.push(Line::from("No plugins installed. Press a to add one."));
-        } else {
-            for (i, row) in self
-                .rows
-                .iter()
-                .enumerate()
-                .skip(self.scroll)
-                .take(inner_h.max(1))
-            {
-                let marker = if i == self.selected { "▸" } else { " " };
-                let en = if row.entry.enabled { "✓" } else { " " };
-                let label = display_source(&row.entry.source, row.entry.source_path.as_deref());
-                lines.push(Line::from(vec![
-                    Span::raw(format!("{marker}{en} ")),
-                    Span::raw(format!("{:<34}", label)),
-                    Span::raw(format!(" {:<8}", row.entry.version)),
-                    Span::raw(format!(" {}", row.badge)),
-                ]));
+        if subview {
+            if let Some(entry) = self.current_entry() {
+                let label = display_source(&entry.source, entry.source_path.as_deref());
+                title.push(Span::styled(" / ", dim));
+                title.push(Span::styled(
+                    clip(&label, area.width.saturating_sub(28) as usize),
+                    bold,
+                ));
+                title.push(Span::styled(" / ", dim));
+                let section = match self.mode {
+                    Mode::Settings => "Settings",
+                    _ => "Key actions",
+                };
+                title.push(Span::styled(section, bold));
             }
         }
-        f.render_widget(Paragraph::new(lines).block(block), area);
+        if self.build_running {
+            title.push(Span::styled(
+                "  \u{b7} building\u{2026}",
+                Style::default().fg(theme::warning()),
+            ));
+        }
+        if self.registry_error.is_some() {
+            title.push(Span::styled(
+                "  \u{b7} registry error",
+                Style::default().fg(theme::error()),
+            ));
+        }
+        let right = if subview {
+            let count = match self.mode {
+                Mode::Settings => (self.settings_fields().len(), self.settings_field),
+                _ => (self.selected_key_actions().len(), self.key_action_sel),
+            };
+            if count.0 > 0 {
+                Some(Span::styled(
+                    format!("{} / {} ", count.1 + 1, count.0),
+                    dim,
+                ))
+            } else {
+                None
+            }
+        } else {
+            let (active, faulted, loaded) = self
+                .services
+                .plugin_runtime()
+                .map(|rt| {
+                    let g = rt.lock().unwrap_or_else(|e| e.into_inner());
+                    (
+                        g.runtime.active_plugin_count(),
+                        g.runtime.faulted_count(),
+                        g.runtime
+                            .slots
+                            .iter()
+                            .filter(|s| s.instance.is_some())
+                            .count(),
+                    )
+                })
+                .unwrap_or((0, 0, 0));
+            let gate = self.services.plugins.gate_reason();
+            if let Some(reason) = gate {
+                Some(Span::styled(
+                    format!("{reason} "),
+                    Style::default().fg(theme::warning()),
+                ))
+            } else if !self.master_enabled {
+                Some(Span::styled(
+                    "master off \u{b7} paused ".to_string(),
+                    Style::default().fg(theme::warning()),
+                ))
+            } else if faulted > 0 {
+                Some(Span::styled(
+                    format!(
+                        "master on \u{b7} {loaded} loaded \u{b7} {active} active \u{b7} {faulted} faulted "
+                    ),
+                    Style::default().fg(theme::warning()),
+                ))
+            } else {
+                Some(Span::styled(
+                    format!("master on \u{b7} {loaded} loaded \u{b7} {active} active "),
+                    dim,
+                ))
+            }
+        };
+        render_status_line(f, area, title, right);
+    }
+
+    fn draw_filter_line(&self, f: &mut Frame, area: Rect) {
+        let accent = Style::default()
+            .fg(theme::accent())
+            .add_modifier(Modifier::BOLD);
+        let mut left = vec![
+            Span::styled(" Filter: ", accent),
+            Span::raw(self.filter.clone()),
+        ];
+        if self.mode == Mode::Filter {
+            left.push(Span::styled(
+                "_",
+                Style::default().fg(theme::accent()),
+            ));
+        }
+        let right = if self.filter.trim().is_empty() {
+            format!(
+                "{} {} ",
+                self.rows.len(),
+                if self.rows.len() == 1 {
+                    "plugin"
+                } else {
+                    "plugins"
+                }
+            )
+        } else {
+            format!("{} of {} plugins ", self.rows.len(), self.all_rows.len())
+        };
+        render_status_line(f, area, left, Some(Span::styled(right, dim_style())));
+        if self.mode == Mode::Filter {
+            let x = area.x + 9 + crate::ui::cols_of(&self.filter) as u16;
+            f.set_cursor_position((
+                x.min(area.x + area.width.saturating_sub(1)),
+                area.y,
+            ));
+        }
+    }
+
+    fn draw_main_body(&mut self, f: &mut Frame, body: Rect) {
+        let inner = Rect::new(
+            body.x + 1,
+            body.y,
+            body.width.saturating_sub(2),
+            body.height,
+        );
+        if inner.width == 0 || inner.height == 0 {
+            return;
+        }
+        if inner.width >= 86 {
+            let left_w = (inner.width as u32 * 55 / 100).clamp(38, 70) as u16;
+            let cols = Layout::horizontal([
+                Constraint::Length(left_w),
+                Constraint::Length(2),
+                Constraint::Min(30),
+            ])
+            .split(inner);
+            self.rows_rect = cols[0];
+            self.draw_plugin_list(f, cols[0]);
+            self.draw_detail(f, cols[2]);
+        } else if inner.height >= 12 {
+            let rows = Layout::vertical([
+                Constraint::Percentage(42),
+                Constraint::Length(1),
+                Constraint::Min(3),
+            ])
+            .split(inner);
+            self.rows_rect = rows[0];
+            self.draw_plugin_list(f, rows[0]);
+            self.draw_detail(f, rows[2]);
+        } else {
+            let rows =
+                Layout::vertical([Constraint::Percentage(45), Constraint::Min(1)]).split(inner);
+            self.rows_rect = rows[0];
+            self.draw_plugin_list(f, rows[0]);
+            self.draw_detail(f, rows[1]);
+        }
+    }
+
+    fn draw_plugin_list(&mut self, f: &mut Frame, area: Rect) {
+        let h = area.height as usize;
+        let w = area.width as usize;
+        if h == 0 || w == 0 {
+            return;
+        }
+        if self.registry_error.is_some() {
+            let lines = vec![
+                Line::from(""),
+                Line::from(Span::styled(
+                    "  Registry unreadable.",
+                    Style::default().fg(theme::error()),
+                )),
+                Line::from(Span::styled(
+                    "  Fix or remove the file, then press r.",
+                    dim_style(),
+                )),
+            ];
+            f.render_widget(Paragraph::new(lines), area);
+            return;
+        }
+        if self.rows.is_empty() {
+            let lines = if self.all_rows.is_empty() {
+                vec![
+                    Line::from(""),
+                    Line::from(Span::styled("  No plugins installed yet.", dim_style())),
+                    Line::from(Span::styled(
+                        "  a  add a plugin repository",
+                        dim_style(),
+                    )),
+                ]
+            } else {
+                vec![
+                    Line::from(""),
+                    Line::from(Span::styled("  No plugins match the filter.", dim_style())),
+                    Line::from(Span::styled("  /  edit the filter", dim_style())),
+                ]
+            };
+            f.render_widget(Paragraph::new(lines), area);
+            return;
+        }
+        let count = self.rows.len();
+        keep_row_visible(
+            true,
+            &mut self.scroll,
+            self.selected,
+            self.selected,
+            count,
+            h,
+        );
+        let end = (self.scroll + h).min(count);
+        let badge_w = 18.min(w.saturating_sub(7 + 10)).max(6);
+        let label_w = w.saturating_sub(7 + badge_w).max(8);
+        for i in self.scroll..end {
+            let row = &self.rows[i];
+            let selected = i == self.selected;
+            let mark = if row.entry.enabled { "[x]" } else { "[ ]" };
+            let mark_style = if row.entry.enabled {
+                Style::default().fg(theme::success())
+            } else {
+                dim_style()
+            };
+            let label = display_source(&row.entry.source, row.entry.source_path.as_deref());
+            let label_style = if selected {
+                Style::default().add_modifier(Modifier::BOLD)
+            } else if row.entry.enabled {
+                Style::default()
+            } else {
+                dim_style()
+            };
+            let line = Line::from(vec![
+                Span::raw("  "),
+                Span::styled(mark, mark_style),
+                Span::raw(" "),
+                Span::styled(
+                    format!("{:<lw$}", clip(&label, label_w), lw = label_w),
+                    label_style,
+                ),
+                Span::raw(" "),
+                Span::styled(clip(&row.badge, badge_w), self.badge_style(&row.badge)),
+            ]);
+            let y = area.y + (i - self.scroll) as u16;
+            let row_rect = Rect::new(area.x, y, area.width, 1);
+            let mut button = Button::row(line)
+                .selected(selected)
+                .hovered(is_hovered(row_rect, self.hover));
+            button.render(f, row_rect);
+        }
+    }
+
+    fn badge_style(&self, badge: &str) -> Style {
+        if badge == "active" {
+            Style::default().fg(theme::success())
+        } else if badge.contains("faulted") || badge.starts_with("removed") {
+            Style::default().fg(theme::warning())
+        } else if badge.contains("missing")
+            || badge.contains("mismatch")
+            || badge.contains("incompatible")
+            || badge.contains("invalid")
+            || badge.contains("error")
+        {
+            Style::default().fg(theme::error())
+        } else {
+            dim_style()
+        }
     }
 
     fn draw_detail(&self, f: &mut Frame, area: Rect) {
-        let block = Block::default().borders(Borders::ALL).title(" Details ");
-        let mut lines: Vec<Line> = Vec::new();
+        let mut lines: Vec<Line<'static>> = Vec::new();
         if let Some(row) = self.rows.get(self.selected) {
             let e = &row.entry;
             let label = display_source(&e.source, e.source_path.as_deref());
-            lines.push(Line::from(format!("{} — {} {}", label, e.name, e.version)));
-            lines.push(Line::from(e.description.clone()));
-            lines.push(Line::from(format!("state: {}", row.badge)));
-            lines.push(Line::from(format!("source: {}", e.source)));
+            lines.push(Line::from(Span::styled(
+                format!(" {} \u{2014} {} {}", label, e.name, e.version),
+                bold_style(),
+            )));
+            if !e.description.trim().is_empty() {
+                lines.push(Line::from(Span::styled(
+                    format!(" {}", e.description),
+                    Style::default().fg(theme::soft()),
+                )));
+            }
+            lines.push(Line::from(""));
+            lines.push(kv_line("state", &row.badge, self.badge_style(&row.badge)));
+            lines.push(kv_line("source", &e.source, Style::default()));
             if let Some(path) = &e.source_path {
-                lines.push(Line::from(format!("plugin path: {path}")));
+                lines.push(kv_line("plugin path", path, Style::default()));
             }
-            lines.push(Line::from(format!(
-                "ref: {}  commit: {}",
-                e.requested_ref.as_deref().unwrap_or("HEAD"),
-                e.commit
-            )));
-            lines.push(Line::from(format!(
-                "artifact: {} ({}…)",
-                e.artifact,
-                e.artifact_sha256.get(..12).unwrap_or(&e.artifact_sha256)
-            )));
-            if !e.assets.is_empty() {
-                for a in &e.assets {
-                    lines.push(Line::from(format!("asset: {} ({} bytes)", a.path, a.size)));
-                }
+            lines.push(kv_line(
+                "ref",
+                &format!(
+                    "{}  commit {}",
+                    e.requested_ref.as_deref().unwrap_or("HEAD"),
+                    e.commit
+                ),
+                Style::default(),
+            ));
+            lines.push(kv_line(
+                "artifact",
+                &format!(
+                    "{} ({}…)",
+                    e.artifact,
+                    e.artifact_sha256.get(..12).unwrap_or(&e.artifact_sha256)
+                ),
+                Style::default(),
+            ));
+            for a in &e.assets {
+                lines.push(kv_line(
+                    "asset",
+                    &format!("{} ({} bytes)", a.path, a.size),
+                    Style::default(),
+                ));
             }
-            lines.push(Line::from(format!(
-                "installed: {}  target: {}  profile: {}",
-                e.installed_at, e.build.target, e.build.profile
-            )));
+            lines.push(kv_line(
+                "installed",
+                &format!(
+                    "{}  target: {}  profile: {}",
+                    e.installed_at, e.build.target, e.build.profile
+                ),
+                Style::default(),
+            ));
             if let Some(log) = &e.build.log_path {
-                lines.push(Line::from(format!("build log: {}", self.services.plugins.dir().join(log).display())));
+                lines.push(kv_line(
+                    "build log",
+                    &self.services.plugins.dir().join(log).display().to_string(),
+                    dim_style(),
+                ));
             }
             if let Some(rt) = self.services.plugin_runtime() {
                 let g = rt.lock().unwrap_or_else(|e| e.into_inner());
                 if let Some(slot) = g.runtime.slot(&e.id) {
                     if let Some(err) = &slot.fault_message {
-                        lines.push(Line::from(format!("fault: {err}")));
+                        lines.push(kv_line(
+                            "fault",
+                            err,
+                            Style::default().fg(theme::error()),
+                        ));
                     }
                     if let Some(err) = &slot.load_error {
-                        lines.push(Line::from(format!("load error: {err}")));
+                        lines.push(kv_line(
+                            "load error",
+                            err,
+                            Style::default().fg(theme::error()),
+                        ));
                     }
                     if slot.callback_count > 0 {
-                        lines.push(Line::from(format!(
-                            "callbacks: {}  max: {} ms  slow: {}  commands: {}",
-                            slot.callback_count,
-                            slot.max_callback_us / 1000,
-                            slot.slow_callbacks,
-                            slot.command_count
-                        )));
+                        lines.push(kv_line(
+                            "callbacks",
+                            &format!(
+                                "{}  max: {} ms  slow: {}  commands: {}",
+                                slot.callback_count,
+                                slot.max_callback_us / 1000,
+                                slot.slow_callbacks,
+                                slot.command_count
+                            ),
+                            Style::default(),
+                        ));
                     }
                     let regs = g.runtime.registrations_summary(&e.id);
                     if !regs.is_empty() {
-                        lines.push(Line::from("registered:"));
+                        lines.push(section_line("registered"));
                         for r in regs.into_iter().take(24) {
-                            lines.push(Line::from(format!("  {r}")));
+                            lines.push(Line::from(format!("   {r}")));
                         }
                     }
                     let logs = g.runtime.logs.recent_lines(&e.id, 8);
                     if !logs.is_empty() {
-                        lines.push(Line::from("recent log:"));
+                        lines.push(section_line("recent log"));
                         for l in logs {
-                            lines.push(Line::from(format!(
-                                "  [{}] {} {}",
-                                l.level, l.message, l.fields
+                            lines.push(Line::from(Span::styled(
+                                format!("   [{}] {} {}", l.level, l.message, l.fields),
+                                dim_style(),
                             )));
                         }
                     }
                     if let Some(schema) = g.runtime.settings_schema(&e.id) {
-                        let values = g
-                            .settings
-                            .masked_values(&e.id, Some(schema));
-                        lines.push(Line::from("settings:"));
-                        for f in &schema.fields {
-                            let v = values.get(&f.key).cloned().unwrap_or(Value::Null);
-                            let shown = if f.secret || f.kind == tarpi_plugin_protocol::SettingKind::Secret {
-                                "********".to_string()
-                            } else {
-                                v.to_string()
-                            };
-                            lines.push(Line::from(format!("  {} = {}", f.key, shown)));
-                        }
+                        let mut flat = Vec::new();
+                        Self::flattened_fields(&schema.fields, "", &mut flat);
+                        let count = flat.len();
+                        lines.push(kv_line(
+                            "settings",
+                            &format!(
+                                "{count} {} \u{b7} press e",
+                                if count == 1 { "field" } else { "fields" }
+                            ),
+                            dim_style(),
+                        ));
+                    }
+                    let prefix = format!("{}:", e.id);
+                    let actions = g
+                        .runtime
+                        .key_actions()
+                        .into_iter()
+                        .filter(|(id, _)| id.starts_with(&prefix))
+                        .count();
+                    if actions > 0 {
+                        lines.push(kv_line(
+                            "key actions",
+                            &format!(
+                                "{actions} {} \u{b7} press k",
+                                if actions == 1 { "action" } else { "actions" }
+                            ),
+                            dim_style(),
+                        ));
                     }
                 }
             }
         } else {
-            lines.push(Line::from("No plugin selected."));
-        }
-        if let Some(entry) = self.current_entry().cloned() {
-            let fields = self.settings_fields();
-            if !fields.is_empty() {
-                lines.push(Line::from(if self.mode == Mode::Settings {
-                    "settings (Up/Down, Enter edit/toggle, Esc back):"
-                } else {
-                    "settings (press e to edit):"
-                }));
-                let values = self
-                    .services
-                    .plugin_runtime()
-                    .map(|rt| {
-                        let g = rt.lock().unwrap_or_else(|e| e.into_inner());
-                        g.settings.masked_values(&entry.id, g.runtime.settings_schema(&entry.id))
-                    })
-                    .unwrap_or(Value::Null);
-                for (i, (key, field)) in fields.iter().enumerate() {
-                    let mut val = {
-                        let mut cur: Option<&Value> = Some(&values);
-                        for part in key.split('.') {
-                            cur = cur.and_then(|c| c.get(part));
-                        }
-                        cur.cloned().unwrap_or(Value::Null)
-                    };
-                    if field.secret || field.kind == tarpi_plugin_protocol::SettingKind::Secret {
-                        if !val.as_str().unwrap_or("").is_empty() {
-                            val = json!("********");
-                        }
-                    }
-                    let shown = if self.mode == Mode::Settings
-                        && self.settings_editing
-                        && i == self.settings_field
-                    {
-                        format!("{}_", self.settings_buffer)
-                    } else {
-                        val.to_string()
-                    };
-                    let marker = if self.mode == Mode::Settings && i == self.settings_field {
-                        ">"
-                    } else {
-                        " "
-                    };
-                    lines.push(Line::from(format!(" {marker} {key} = {shown}")));
-                }
-            }
-            let actions = self.selected_key_actions();
-            if !actions.is_empty() {
-                let overrides = crate::plugins::keybindings::load(self.services.plugins.dir());
-                lines.push(Line::from(if self.mode == Mode::KeyActions {
-                    "key actions (Up/Down, Enter capture, x reset, Esc back):"
-                } else {
-                    "key actions (press k):"
-                }));
-                for (i, (id, reg)) in actions.iter().enumerate() {
-                    let keys = overrides
-                        .get(id)
-                        .cloned()
-                        .unwrap_or_else(|| reg.default_keys.clone());
-                    let marker = if self.mode == Mode::KeyActions && i == self.key_action_sel {
-                        ">"
-                    } else {
-                        " "
-                    };
-                    let ov = if overrides.contains_key(id) { " [override]" } else { "" };
-                    lines.push(Line::from(format!(
-                        " {marker} {id} ({}) -> {}{ov}",
-                        reg.context,
-                        if keys.is_empty() { "none".into() } else { keys.join(", ") }
-                    )));
-                }
-            }
+            lines.push(Line::from(Span::styled(
+                " No plugin selected.",
+                dim_style(),
+            )));
         }
         if !self.build_progress.is_empty() {
             lines.push(Line::from(""));
-            lines.push(Line::from(if self.build_running {
-                "Build progress:"
+            lines.push(section_line(if self.build_running {
+                "build progress"
             } else {
-                "Last build:"
+                "last build"
             }));
             for b in self.build_progress.iter().rev().take(8).rev() {
-                lines.push(Line::from(format!("  {b}")));
+                lines.push(Line::from(format!("   {b}")));
             }
             if let Some(e) = &self.build_error {
-                lines.push(Line::from(format!("  error: {e}")));
+                lines.push(Line::from(Span::styled(
+                    format!("   error: {e}"),
+                    Style::default().fg(theme::error()),
+                )));
             }
         }
-        if !self.status.is_empty() {
-            lines.push(Line::from(format!("status: {}", self.status)));
+        f.render_widget(
+            Paragraph::new(lines)
+                .wrap(Wrap { trim: false }),
+            area,
+        );
+    }
+
+    fn draw_settings_body(&mut self, f: &mut Frame, body: Rect) {
+        let inner = Rect::new(
+            body.x + 1,
+            body.y,
+            body.width.saturating_sub(2),
+            body.height,
+        );
+        self.rows_rect = inner;
+        let fields = self.settings_fields();
+        let h = inner.height as usize;
+        if h == 0 || inner.width == 0 {
+            return;
         }
-        let p = Paragraph::new(lines)
-            .block(block)
-            .wrap(Wrap { trim: false });
-        f.render_widget(p, area);
+        if fields.is_empty() {
+            f.render_widget(
+                Paragraph::new(Span::styled("  No settings declared.", dim_style())),
+                inner,
+            );
+            return;
+        }
+        if self.settings_field >= fields.len() {
+            self.settings_field = fields.len() - 1;
+        }
+        keep_row_visible(
+            true,
+            &mut self.settings_scroll,
+            self.settings_field,
+            self.settings_field,
+            fields.len(),
+            h,
+        );
+        let values = self
+            .current_entry()
+            .and_then(|entry| {
+                let rt = self.services.plugin_runtime()?;
+                let g = rt.lock().unwrap_or_else(|e| e.into_inner());
+                Some(g.settings.masked_values(
+                    &entry.id,
+                    g.runtime.settings_schema(&entry.id),
+                ))
+            })
+            .unwrap_or(Value::Null);
+        let w = inner.width as usize;
+        let label_w = (w / 3).clamp(10, 24);
+        let value_w = w.saturating_sub(2 + label_w + 1);
+        let end = (self.settings_scroll + h).min(fields.len());
+        for i in self.settings_scroll..end {
+            let (key, field) = &fields[i];
+            let selected = i == self.settings_field;
+            let mut val = nested_value(&values, key);
+            let secret =
+                field.secret || field.kind == tarpi_plugin_protocol::SettingKind::Secret;
+            if secret && !val.as_str().unwrap_or("").is_empty() {
+                val = json!("********");
+            }
+            let (shown, empty) =
+                if self.settings_editing && i == self.settings_field {
+                    (format!("{}_", self.settings_buffer), false)
+                } else {
+                    setting_value(&val, &field.kind)
+                };
+            let label = if field.label.trim().is_empty() {
+                key.clone()
+            } else {
+                field.label.clone()
+            };
+            let label_style = if selected {
+                Style::default().add_modifier(Modifier::BOLD)
+            } else {
+                Style::default()
+            };
+            let value_style = if empty {
+                dim_style()
+            } else {
+                Style::default()
+            };
+            let line = Line::from(vec![
+                Span::raw("  "),
+                Span::styled(
+                    format!("{:<lw$}", clip(&label, label_w), lw = label_w),
+                    label_style,
+                ),
+                Span::raw(" "),
+                Span::styled(clip(&shown, value_w), value_style),
+            ]);
+            let y = inner.y + (i - self.settings_scroll) as u16;
+            let row_rect = Rect::new(inner.x, y, inner.width, 1);
+            let mut button = Button::row(line)
+                .selected(selected)
+                .hovered(is_hovered(row_rect, self.hover));
+            button.render(f, row_rect);
+        }
+    }
+
+    fn draw_key_actions_body(&mut self, f: &mut Frame, body: Rect) {
+        let inner = Rect::new(
+            body.x + 1,
+            body.y,
+            body.width.saturating_sub(2),
+            body.height,
+        );
+        self.rows_rect = inner;
+        let h = inner.height as usize;
+        if h == 0 || inner.width == 0 {
+            return;
+        }
+        let actions = self.selected_key_actions();
+        if actions.is_empty() {
+            f.render_widget(
+                Paragraph::new(Span::styled(
+                    "  No key actions registered.",
+                    dim_style(),
+                )),
+                inner,
+            );
+            return;
+        }
+        if self.key_action_sel >= actions.len() {
+            self.key_action_sel = actions.len() - 1;
+        }
+        keep_row_visible(
+            true,
+            &mut self.key_action_scroll,
+            self.key_action_sel,
+            self.key_action_sel,
+            actions.len(),
+            h,
+        );
+        let overrides = crate::plugins::keybindings::load(self.services.plugins.dir());
+        let w = inner.width as usize;
+        let label_w = (w / 2).clamp(14, 30);
+        let end = (self.key_action_scroll + h).min(actions.len());
+        for i in self.key_action_scroll..end {
+            let (id, reg) = &actions[i];
+            let selected = i == self.key_action_sel;
+            let label = if reg.label.trim().is_empty() {
+                id.clone()
+            } else {
+                reg.label.clone()
+            };
+            let keys = overrides
+                .get(id)
+                .cloned()
+                .unwrap_or_else(|| reg.default_keys.clone());
+            let keys_text = if keys.is_empty() {
+                "none".to_string()
+            } else {
+                keys.join(", ")
+            };
+            let overridden = overrides.contains_key(id);
+            let mut spans = vec![
+                Span::raw("  "),
+                Span::styled(
+                    format!("{:<lw$}", clip(&label, label_w), lw = label_w),
+                    if selected {
+                        Style::default().add_modifier(Modifier::BOLD)
+                    } else {
+                        Style::default()
+                    },
+                ),
+                Span::raw(" "),
+                Span::styled(keys_text, Style::default()),
+            ];
+            if overridden {
+                spans.push(Span::styled(
+                    " [override]",
+                    Style::default().fg(theme::warning()),
+                ));
+            }
+            let used: usize = 2 + label_w + 1;
+            let rest = w.saturating_sub(used + 24);
+            if rest >= 8 {
+                spans.push(Span::styled(
+                    format!("  {}", clip(&reg.context, rest)),
+                    dim_style(),
+                ));
+            }
+            let line = Line::from(spans);
+            let y = inner.y + (i - self.key_action_scroll) as u16;
+            let row_rect = Rect::new(inner.x, y, inner.width, 1);
+            let mut button = Button::row(line)
+                .selected(selected)
+                .hovered(is_hovered(row_rect, self.hover));
+            button.render(f, row_rect);
+        }
+    }
+
+    fn draw_help(&self, f: &mut Frame, area: Rect) {
+        let (text, style) = match self.mode {
+            Mode::Add => (
+                "Add plugin: repository URL, owner/repo or local path; optional git ref and initial enabled state."
+                    .to_string(),
+                dim_style(),
+            ),
+            Mode::Filter => (
+                "Filter plugins by id, name, source or repository path. Enter accepts; Esc keeps the filter."
+                    .to_string(),
+                dim_style(),
+            ),
+            Mode::Settings => {
+                let fields = self.settings_fields();
+                let selected = fields.get(self.settings_field);
+                let msg = match selected {
+                    Some((key, field)) if !field.description.trim().is_empty() => {
+                        format!("{key}: {}", field.description)
+                    }
+                    Some((key, field)) => format!(
+                        "{key} \u{b7} {}",
+                        setting_kind_label(&field.kind)
+                    ),
+                    None => "No settings declared.".to_string(),
+                };
+                (msg, dim_style())
+            }
+            Mode::KeyActions | Mode::CaptureKey => {
+                if self.mode == Mode::CaptureKey {
+                    ("Press a key to bind; Esc cancels.".to_string(), dim_style())
+                } else {
+                    let actions = self.selected_key_actions();
+                    let msg = match actions.get(self.key_action_sel) {
+                        Some((id, reg)) => format!("{id} \u{b7} {}", reg.context),
+                        None => "No key actions registered.".to_string(),
+                    };
+                    (msg, dim_style())
+                }
+            }
+            Mode::ConfirmRemove => (
+                "Removing keeps plugin data unless purge is on. Enter/y confirms; Esc/n cancels."
+                    .to_string(),
+                Style::default().fg(theme::warning()),
+            ),
+            Mode::Normal => {
+                if let Some(err) = &self.registry_error {
+                    (
+                        format!(
+                            "Registry error: {err}. Repair: fix or remove {} (safe under --disable-plugins).",
+                            tarpi_plugin_host::registry_path(self.services.plugins.dir()).display()
+                        ),
+                        Style::default().fg(theme::error()),
+                    )
+                } else {
+                    (
+                        "Plugins are trusted native code with your full user access; --disable-plugins is the escape hatch."
+                            .to_string(),
+                        dim_style(),
+                    )
+                }
+            }
+        };
+        f.render_widget(
+            Paragraph::new(format!(" {text}"))
+                .wrap(Wrap { trim: true })
+                .style(style),
+            area,
+        );
+    }
+
+    fn draw_add_modal(&self, f: &mut Frame, area: Rect) {
+        let width = area.width.saturating_sub(8).clamp(40, 76);
+        let height = 7.min(area.height);
+        let rect = centered(area, width, height);
+        modal_backdrop(f, area);
+        let inner = screen_panel(f, rect, "Add plugin", true);
+        let w = inner.width as usize;
+        if w == 0 || inner.height < 3 {
+            return;
+        }
+        let label_w = 16.min(w.saturating_sub(6));
+        let rows = [
+            (
+                AddField::Url,
+                "Repository",
+                self.add_url.clone(),
+            ),
+            (
+                AddField::Rev,
+                "Ref (optional)",
+                self.add_rev.clone(),
+            ),
+            (
+                AddField::Enabled,
+                "Enabled",
+                if self.add_enabled {
+                    "[x] on".to_string()
+                } else {
+                    "[ ] off".to_string()
+                },
+            ),
+        ];
+        let mut cursor_pos: Option<(u16, u16)> = None;
+        for (i, (field, label, value)) in rows.iter().enumerate() {
+            if i as u16 >= inner.height {
+                break;
+            }
+            let selected = self.add_field == *field;
+            let display = clip(value, w.saturating_sub(2 + label_w + 1));
+            let line = Line::from(vec![
+                Span::raw("  "),
+                Span::styled(
+                    format!("{:<lw$}", clip(label, label_w), lw = label_w),
+                    if selected {
+                        Style::default().add_modifier(Modifier::BOLD)
+                    } else {
+                        Style::default()
+                    },
+                ),
+                Span::raw(" "),
+                Span::styled(
+                    display,
+                    if selected {
+                        Style::default()
+                    } else {
+                        Style::default().fg(theme::soft())
+                    },
+                ),
+            ]);
+            let y = inner.y + i as u16;
+            let row_rect = Rect::new(inner.x, y, inner.width, 1);
+            let mut button = Button::row(line).selected(selected);
+            button.render(f, row_rect);
+            if selected && *field != AddField::Enabled {
+                let cols = 2 + label_w + 1 + crate::ui::cols_of(value);
+                let cx = inner.x + cols.min(w.saturating_sub(1)) as u16;
+                cursor_pos = Some((cx, y));
+            }
+        }
+        let hint_y = inner.y + 4;
+        if hint_y < inner.y + inner.height {
+            let (hint, style) = if !self.status.is_empty() && self.status_error {
+                (self.status.clone(), Style::default().fg(theme::error()))
+            } else {
+                (
+                    "Tab next field \u{b7} Space toggles enabled \u{b7} Enter installs \u{b7} Esc cancels"
+                        .to_string(),
+                    dim_style(),
+                )
+            };
+            f.render_widget(
+                Paragraph::new(Span::styled(
+                    format!(" {}", clip(&hint, w.saturating_sub(1))),
+                    style,
+                )),
+                Rect::new(inner.x, hint_y, inner.width, 1),
+            );
+        }
+        if let Some((x, y)) = cursor_pos {
+            f.set_cursor_position((x, y));
+        }
     }
 
     fn draw_footer(&self, f: &mut Frame, area: Rect) {
-        let hint = match self.mode {
-            Mode::Normal => "Space/Enter toggle · A master · a add · d remove · e settings · k keys · r refresh · / filter · Esc/q back",
-            Mode::Settings => "Settings mode · Up/Down · Enter edit/toggle · Esc back",
-            Mode::KeyActions => "Key actions · Up/Down · Enter capture · x reset · Esc back",
-            Mode::CaptureKey => "Press key to bind · Esc cancels",
-            Mode::Filter => "Type to filter · Enter/Esc done",
-            Mode::Add => "Repo URL / owner/repo / ref / enabled (Tab) · Enter submit · Esc cancel",
-            Mode::ConfirmRemove => "Enter/y confirm · p toggle purge data · Esc/n cancel",
+        let line = if self.mode == Mode::ConfirmRemove {
+            let label = self
+                .current_entry()
+                .map(|e| display_source(&e.source, e.source_path.as_deref()))
+                .unwrap_or_default();
+            let text = format!(
+                " Remove {}?  Enter/y confirm  \u{b7}  p purge data: {}  \u{b7}  Esc/n cancel",
+                label,
+                if self.confirm_purge { "yes" } else { "no" }
+            );
+            Line::from(Span::styled(
+                clip(&text, area.width as usize),
+                Style::default().fg(theme::warning()),
+            ))
+        } else if !self.status.is_empty() && self.mode != Mode::Add {
+            let color = if self.status_error {
+                theme::error()
+            } else {
+                theme::success()
+            };
+            Line::from(Span::styled(
+                format!(
+                    " {}",
+                    clip(&self.status, area.width.saturating_sub(2) as usize)
+                ),
+                Style::default().fg(color),
+            ))
+        } else {
+            let hints = match self.mode {
+                Mode::Normal => {
+                    " \u{2191}\u{2193} select  Space toggle  a add  e settings  k keys  d remove  A master  / filter  r refresh  q quit"
+                }
+                Mode::Settings if self.settings_editing => {
+                    " Enter save  \u{b7}  Esc cancel"
+                }
+                Mode::Settings => " \u{2191}\u{2193} select  Enter edit/toggle  Esc back",
+                Mode::KeyActions => " \u{2191}\u{2193} select  Enter capture  x reset  Esc back",
+                Mode::CaptureKey => " Press key to bind  \u{b7}  Esc cancels",
+                Mode::Filter => " Type to filter  \u{b7}  Enter accepts  \u{b7}  Esc keeps filter",
+                Mode::Add => " Tab next field  \u{b7}  Enter installs  \u{b7}  Esc cancels",
+                Mode::ConfirmRemove => "",
+            };
+            Line::from(Span::styled(
+                clip(hints, area.width as usize),
+                dim_style(),
+            ))
         };
-        let line = match self.mode {
-            Mode::Add => {
-                let cur = match self.add_field {
-                    AddField::Url => format!("URL: {}_", self.add_url),
-                    AddField::Rev => format!("Ref (optional): {}_", self.add_rev),
-                    AddField::Enabled => format!("Enabled: {} (Space)", self.add_enabled),
-                };
-                Line::from(vec![Span::raw(cur), Span::raw("   "), Span::raw(hint)])
+        f.render_widget(Paragraph::new(line), area);
+    }
+}
+
+fn dim_style() -> Style {
+    Style::default().fg(theme::muted())
+}
+
+fn bold_style() -> Style {
+    Style::default()
+        .fg(theme::fg())
+        .add_modifier(Modifier::BOLD)
+}
+
+fn kv_line(label: &str, value: &str, value_style: Style) -> Line<'static> {
+    Line::from(vec![
+        Span::raw(" "),
+        Span::styled(format!("{:<12}", clip(label, 12)), dim_style()),
+        Span::styled(value.to_string(), value_style),
+    ])
+}
+
+fn section_line(title: &str) -> Line<'static> {
+    Line::from(Span::styled(
+        format!(" {title}"),
+        dim_style().add_modifier(Modifier::BOLD),
+    ))
+}
+
+fn nested_value(values: &Value, key: &str) -> Value {
+    let mut cur = Some(values);
+    for part in key.split('.') {
+        cur = cur.and_then(|c| c.get(part));
+    }
+    cur.cloned().unwrap_or(Value::Null)
+}
+
+fn setting_value(v: &Value, kind: &tarpi_plugin_protocol::SettingKind) -> (String, bool) {
+    use tarpi_plugin_protocol::SettingKind;
+    match kind {
+        SettingKind::Bool => {
+            if v.as_bool().unwrap_or(false) {
+                ("[x] on".to_string(), false)
+            } else {
+                ("[ ] off".to_string(), false)
             }
-            Mode::ConfirmRemove => {
-                let label = self
-                    .current_entry()
-                    .map(|e| display_source(&e.source, e.source_path.as_deref()))
-                    .unwrap_or_default();
-                Line::from(format!(
-                    "Remove {label}? purge data: {} · {hint}",
-                    if self.confirm_purge { "yes" } else { "no" }
-                ))
+        }
+        SettingKind::Enum => {
+            let raw = match v {
+                Value::String(s) => s.clone(),
+                Value::Null => String::new(),
+                other => other.to_string(),
+            };
+            if raw.is_empty() {
+                ("(unset)".to_string(), true)
+            } else {
+                (arrows(&raw), false)
             }
-            _ => Line::from(hint),
-        };
-        let reminder = "Trusted native plugins have full user access; --disable-plugins is the escape hatch.";
-        f.render_widget(
-            Paragraph::new(vec![line, Line::from(reminder)]),
-            Rect::new(area.x, area.y.saturating_sub(1), area.width, area.height),
-        );
+        }
+        _ => {
+            if v.is_null() {
+                return ("(unset)".to_string(), true);
+            }
+            let text = match v {
+                Value::String(s) => s.clone(),
+                other => other.to_string(),
+            };
+            if text.is_empty() {
+                ("(empty)".to_string(), true)
+            } else {
+                (text, false)
+            }
+        }
+    }
+}
+
+fn setting_kind_label(kind: &tarpi_plugin_protocol::SettingKind) -> &'static str {
+    use tarpi_plugin_protocol::SettingKind;
+    match kind {
+        SettingKind::String => "text",
+        SettingKind::Text => "multiline text",
+        SettingKind::Bool => "on / off",
+        SettingKind::Integer => "integer",
+        SettingKind::Number => "number",
+        SettingKind::Enum => "choice",
+        SettingKind::Path => "path",
+        SettingKind::Secret => "secret",
+        SettingKind::List => "list",
+        SettingKind::Map => "map",
+        SettingKind::Group => "group",
     }
 }
 
@@ -1344,6 +2052,152 @@ mod tests {
         // Quit key closes host-only surface.
         s.on_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE), &mut app, &tx);
         assert!(s.is_done());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn sample_entry(id: &str, name: &str) -> InstalledPlugin {
+        InstalledPlugin {
+            id: id.into(),
+            version: "0.1.0".into(),
+            abi: 1,
+            name: name.into(),
+            description: "Local ONNX embedding runtime plugin.".into(),
+            source: "https://github.com/qxb3/tarpi-plugins".into(),
+            source_path: Some("tarpi-onnx-embed".into()),
+            requested_ref: None,
+            commit: "e491e2d05882c9134c0288d9a169e1a27d9437b2".into(),
+            artifact: format!("store/{id}/0.1.0-e491e2d05882/plugin.so"),
+            artifact_sha256: "a".repeat(64),
+            assets: vec![],
+            install_dir: format!("store/{id}/0.1.0-e491e2d05882"),
+            installed_at: "1".into(),
+            manifest: tarpi_plugin_protocol::PluginManifest {
+                id: id.into(),
+                name: name.into(),
+                version: "0.1.0".into(),
+                abi: 1,
+                description: "Local ONNX embedding runtime plugin.".into(),
+                crate_name: None,
+                requires: vec![],
+                assets: vec![],
+            },
+            build: Default::default(),
+            enabled: true,
+        }
+    }
+
+    fn render_screen(s: &mut PluginsScreen, w: u16, h: u16) -> (Vec<String>, ratatui::buffer::Buffer) {
+        let backend = ratatui::backend::TestBackend::new(w, h);
+        let mut term = ratatui::Terminal::new(backend).unwrap();
+        term.draw(|f| s.draw(f)).unwrap();
+        let buf = term.backend().buffer().clone();
+        let rows = (0..h)
+            .map(|y| {
+                (0..w)
+                    .map(|x| buf[(x, y)].symbol())
+                    .collect::<String>()
+            })
+            .collect();
+        (rows, buf)
+    }
+
+    #[test]
+    fn screen_draws_full_screen_menu_with_quiet_header_and_no_frame() {
+        let dir = std::env::temp_dir().join(format!(
+            "tarpi-plugins-screen-draw-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let services = Arc::new(
+            Services::new_at(crate::config::StorageRoot::for_root(dir.clone())).unwrap(),
+        );
+        let plugins_dir = services.plugins.dir().to_path_buf();
+        let entry = sample_entry("dev.qxb3.sample", "Sample");
+        let mut reg = tarpi_plugin_protocol::PluginRegistry::default();
+        reg.plugins.insert(entry.id.clone(), entry);
+        tarpi_plugin_host::save_registry(&plugins_dir, &mut reg).unwrap();
+        let session = crate::plugins::session::PluginSession::new(services.clone(), None);
+        services.set_plugin_runtime(Arc::new(std::sync::Mutex::new(session)));
+
+        let mut s = PluginsScreen::new(services, &Input::default());
+        let (rows, buf) = render_screen(&mut s, 120, 30);
+        let text = rows.join("\n");
+        assert!(rows[0].contains("Plugins"), "{text}");
+        assert!(rows[0].contains("master on"), "{text}");
+        assert!(text.contains("[x]"), "{text}");
+        assert!(text.contains("tarpi-onnx-embed"), "{text}");
+        assert!(text.contains("Local ONNX embedding runtime plugin."), "{text}");
+        assert!(!text.contains('\u{250c}') && !text.contains('\u{2502}'), "no boxed frame:\n{text}");
+        // Selected row has the shared highlighted-row style.
+        let row_y = rows
+            .iter()
+            .position(|r| r.contains("[x]"))
+            .expect("plugin row") as u16;
+        let x = rows[row_y as usize]
+            .find('[')
+            .unwrap() as u16;
+        assert!(buf[(x, row_y)].modifier.contains(Modifier::REVERSED));
+
+        // Filter mode gets a dedicated input line with a cursor.
+        s.mode = Mode::Filter;
+        s.filter = "onnx".into();
+        s.apply_filter();
+        let (rows, _) = render_screen(&mut s, 120, 30);
+        let text = rows.join("\n");
+        assert!(rows[1].contains("Filter: onnx_"), "{text}");
+        assert!(text.contains("1 of 1"), "{text}");
+
+        // Narrow terminals still render in the stacked layout; tiny ones bail out.
+        let (rows, _) = render_screen(&mut s, 60, 16);
+        let text = rows.join("\n");
+        assert!(text.contains("Plugins") && text.contains("tarpi-onnx-embed"), "{text}");
+        let (rows, _) = render_screen(&mut s, 20, 5);
+        assert!(rows.join("\n").contains("too small"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn add_modal_and_confirm_footer_render() {
+        let dir = std::env::temp_dir().join(format!(
+            "tarpi-plugins-screen-modal-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let services = Arc::new(
+            Services::new_at(crate::config::StorageRoot::for_root(dir.clone())).unwrap(),
+        );
+        let plugins_dir = services.plugins.dir().to_path_buf();
+        let entry = sample_entry("dev.qxb3.sample", "Sample");
+        let mut reg = tarpi_plugin_protocol::PluginRegistry::default();
+        reg.plugins.insert(entry.id.clone(), entry);
+        tarpi_plugin_host::save_registry(&plugins_dir, &mut reg).unwrap();
+        let mut s = PluginsScreen::new(services, &Input::default());
+        s.mode = Mode::Add;
+        s.add_field = AddField::Url;
+        s.add_url = "qxb3/tarpi-plugins".into();
+        let (rows, _) = render_screen(&mut s, 100, 24);
+        let text = rows.join("\n");
+        assert!(text.contains("Add plugin"), "{text}");
+        assert!(text.contains("Repository"), "{text}");
+        assert!(text.contains("qxb3/tarpi-plugins"), "{text}");
+        assert!(text.contains("Tab next field"), "{text}");
+
+        s.mode = Mode::ConfirmRemove;
+        s.confirm_id = Some("dev.qxb3.sample".into());
+        let (rows, _) = render_screen(&mut s, 100, 24);
+        let text = rows.join("\n");
+        assert!(text.contains("Remove"), "{text}");
+        assert!(text.contains("purge data: no"), "{text}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
