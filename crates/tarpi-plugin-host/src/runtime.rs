@@ -110,21 +110,24 @@ impl LogStore {
             message: message.to_string(),
             fields,
         };
-        if let Some(dir) = &self.log_dir {
+        let file = self.log_dir.as_ref().map(|dir| {
             let safe: String = plugin_id
                 .chars()
                 .map(|c| if c.is_ascii_alphanumeric() || c == '.' || c == '-' || c == '_' { c } else { '_' })
                 .collect();
             let path = dir.join(format!("plugin-{safe}.log"));
+            let backup = dir.join(format!("plugin-{safe}.log.1"));
             let text = format!(
                 "{} [{}] {} {}\n",
                 line.ts_ms, line.level, line.message,
                 if line.fields.is_null() { String::new() } else { line.fields.to_string() }
             );
-            let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            (path, backup, text)
+        });
+        let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((path, backup, text)) = file {
             let size = st.file_sizes.get(plugin_id).copied().unwrap_or(0) + text.len() as u64;
             if size > self.max_file_bytes {
-                let backup = dir.join(format!("plugin-{safe}.log.1"));
                 let _ = std::fs::rename(&path, &backup);
                 st.file_sizes.insert(plugin_id.to_string(), 0);
             }
@@ -138,7 +141,6 @@ impl LogStore {
                 *st.file_sizes.entry(plugin_id.to_string()).or_insert(0) += text.len() as u64;
             }
         }
-        let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
         let ring = st.rings.entry(plugin_id.to_string()).or_default();
         if ring.len() >= self.ring_cap {
             ring.pop_front();
@@ -158,9 +160,12 @@ impl LogStore {
     }
 
     pub fn recent_lines(&self, plugin_id: &str, n: usize) -> Vec<LogLine> {
-        let lines = self.lines_for(plugin_id);
-        let start = lines.len().saturating_sub(n);
-        lines[start..].to_vec()
+        let st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(ring) = st.rings.get(plugin_id) else {
+            return Vec::new();
+        };
+        let skip = ring.len().saturating_sub(n);
+        ring.iter().skip(skip).cloned().collect()
     }
 
     pub fn total(&self) -> u64 {
@@ -217,7 +222,7 @@ fn encode_host_response(out: *mut PluginBuffer, resp: HostCallResponse) -> i32 {
     }))
     .unwrap_or_else(|_| b"{\"ok\":false,\"error\":{\"code\":\"plugin_fault\",\"message\":\"serialize\"}}".to_vec());
     unsafe {
-        *out = PluginBuffer::from_bytes(&bytes);
+        *out = PluginBuffer::from_vec(bytes);
     }
     tarpi_plugin_protocol::status::OK
 }
@@ -448,33 +453,40 @@ impl PluginInstance {
                 &mut out,
             )
         };
-        let body = out.as_slice().to_vec();
-        unsafe {
-            (self.release_fn)(self.instance, out.ptr, out.len);
-        }
-        if status == tarpi_plugin_protocol::status::OK {
-            if body.is_empty() {
-                return Ok(serde_json::Value::Null);
+        let parsed = if status == tarpi_plugin_protocol::status::OK {
+            if out.is_empty() {
+                Ok(serde_json::Value::Null)
+            } else {
+                serde_json::from_slice(out.as_slice()).map_err(|e| {
+                    PluginError::new(
+                        error_code::PLUGIN_FAULT,
+                        format!("plugin returned malformed JSON: {e}"),
+                    )
+                })
             }
-            return serde_json::from_slice(&body).map_err(|e| {
-                PluginError::new(
-                    error_code::PLUGIN_FAULT,
-                    format!("plugin returned malformed JSON: {e}"),
-                )
-            });
-        }
-        let err = serde_json::from_slice::<PluginError>(&body).unwrap_or_else(|_| {
-            let code = match status {
-                tarpi_plugin_protocol::status::PANIC => error_code::PANIC,
-                tarpi_plugin_protocol::status::BUSY => error_code::BUSY,
-                _ => error_code::PLUGIN_ERROR,
+        } else {
+            let err = if out.is_empty() {
+                None
+            } else {
+                serde_json::from_slice::<PluginError>(out.as_slice()).ok()
             };
-            PluginError::new(
-                code,
-                format!("plugin returned status {status} with no error body"),
-            )
-        });
-        Err(err)
+            Err(err.unwrap_or_else(|| {
+                let code = match status {
+                    tarpi_plugin_protocol::status::PANIC => error_code::PANIC,
+                    tarpi_plugin_protocol::status::BUSY => error_code::BUSY,
+                    _ => error_code::PLUGIN_ERROR,
+                };
+                PluginError::new(
+                    code,
+                    format!("plugin returned status {status} with no error body"),
+                )
+            }))
+        };
+        let (ptr, len) = out.raw_parts();
+        unsafe {
+            (self.release_fn)(self.instance, ptr, len);
+        }
+        parsed
     }
 }
 
@@ -781,6 +793,7 @@ pub struct PluginRuntime {
     slow_threshold_ms: u64,
     depth: Cell<usize>,
     tick_count: u64,
+    schema_revision: u64,
     reserved_slash: Vec<String>,
     master_paused: bool,
     pub mode: String,
@@ -815,6 +828,7 @@ impl PluginRuntime {
             },
             depth: Cell::new(0),
             tick_count: 0,
+            schema_revision: 0,
             reserved_slash: opts.reserved_slash_commands.clone(),
             master_paused: false,
             mode: "chat".into(),
@@ -905,8 +919,13 @@ impl PluginRuntime {
             rt.slots.push(slot);
         }
         rt.rebuild_hook_patterns();
+        rt.schema_revision = rt.schema_revision.wrapping_add(1);
         let _ = loaded_ids;
         rt
+    }
+
+    pub fn schema_revision(&self) -> u64 {
+        self.schema_revision
     }
 
     fn validate_and_add_registrations(
@@ -1293,7 +1312,11 @@ impl PluginRuntime {
             return false;
         }
         if let Some(c) = self.hook_cache.get(hook) {
-            return !c.is_empty();
+            return c.iter().any(|idx| {
+                self.slots
+                    .get(*idx)
+                    .is_some_and(|s| s.active && !s.faulted && !s.removed)
+            });
         }
         self.hook_patterns.iter().any(|p| {
             tarpi_plugin_protocol::hook_pattern_matches(&p.pattern, hook)
@@ -1363,6 +1386,8 @@ impl PluginRuntime {
             slot.active = false;
             slot.fault_message = Some(msg.clone());
             let id = slot.entry.id.clone();
+            self.schema_revision = self.schema_revision.wrapping_add(1);
+            self.pool.cancellation().cancel_plugin(&id);
             self.logs.push(
                 &id,
                 "error",
@@ -1395,7 +1420,11 @@ impl PluginRuntime {
             slot.callback_count += 1;
             slot.max_callback_us = slot.max_callback_us.max(elapsed_us);
             if let Some(h) = hook_name {
-                *slot.hook_counts.entry(h.to_string()).or_insert(0) += 1;
+                if let Some(count) = slot.hook_counts.get_mut(h) {
+                    *count += 1;
+                } else {
+                    slot.hook_counts.insert(h.to_string(), 1);
+                }
             }
         }
         let elapsed_ms = elapsed_us / 1000;
@@ -1607,12 +1636,7 @@ impl PluginRuntime {
         name: &str,
         args: serde_json::Value,
     ) -> Result<serde_json::Value, PluginError> {
-        let idx = self.by_id.get(plugin_id).copied().ok_or_else(|| {
-            PluginError::new(
-                error_code::NOT_FOUND,
-                format!("plugin `{plugin_id}` is not loaded"),
-            )
-        })?;
+        let idx = self.active_slot_idx(plugin_id)?;
         let req = CommandRequest {
             name: name.to_string(),
             args,
@@ -1633,12 +1657,7 @@ impl PluginRuntime {
         plugin_id: &str,
         action: &str,
     ) -> Result<HookOutcome, PluginError> {
-        let idx = self.by_id.get(plugin_id).copied().ok_or_else(|| {
-            PluginError::new(
-                error_code::NOT_FOUND,
-                format!("plugin `{plugin_id}` is not loaded"),
-            )
-        })?;
+        let idx = self.active_slot_idx(plugin_id)?;
         let input = serde_json::json!({"action": action});
         let (val, _) = self.call_slot(idx, op::KEY_ACTION, &input, Some("action"))?;
         serde_json::from_value(val).map_err(|e| {
@@ -1651,12 +1670,7 @@ impl PluginRuntime {
         plugin_id: &str,
         request: SurfaceRequest,
     ) -> Result<SurfaceResponse, PluginError> {
-        let idx = self.by_id.get(plugin_id).copied().ok_or_else(|| {
-            PluginError::new(
-                error_code::NOT_FOUND,
-                format!("plugin `{plugin_id}` is not loaded"),
-            )
-        })?;
+        let idx = self.active_slot_idx(plugin_id)?;
         let input = serde_json::to_value(&request).map_err(|e| {
             PluginError::new(
                 error_code::INVALID_REQUEST,
@@ -1677,12 +1691,7 @@ impl PluginRuntime {
         plugin_id: &str,
         request: &tarpi_plugin_protocol::CliInvokeRequest,
     ) -> Result<tarpi_plugin_protocol::CliInvokeResponse, PluginError> {
-        let idx = self.by_id.get(plugin_id).copied().ok_or_else(|| {
-            PluginError::new(
-                error_code::NOT_FOUND,
-                format!("plugin `{plugin_id}` is not loaded"),
-            )
-        })?;
+        let idx = self.active_slot_idx(plugin_id)?;
         let input = serde_json::to_value(request).map_err(|e| {
             PluginError::new(error_code::INVALID_REQUEST, format!("encode cli request: {e}"))
         })?;
@@ -1756,8 +1765,11 @@ impl PluginRuntime {
             .filter(|(_, s)| s.active && !s.faulted && !s.removed && s.instance.is_some())
             .map(|(i, _)| i)
             .collect();
+        if indices.is_empty() {
+            return;
+        }
+        let input = serde_json::json!({"now_ms": now_ms, "elapsed_ms": elapsed_ms});
         for idx in indices {
-            let input = serde_json::json!({"now_ms": now_ms, "elapsed_ms": elapsed_ms});
             let _ = self.call_slot(idx, op::TICK, &input, Some("app.tick"));
         }
     }
@@ -1798,8 +1810,8 @@ impl PluginRuntime {
     }
 
     pub fn settings_changed(&mut self, plugin_id: &str, key: &str, value: serde_json::Value) {
-        if let Some(idx) = self.by_id.get(plugin_id).copied() {
-            let input = serde_json::json!({"key": key, "value": value});
+        if let Ok(idx) = self.active_slot_idx(plugin_id) {
+            let input = serde_json::json!({"key": key, "value": value.clone()});
             let _ = self.call_slot(idx, op::SETTINGS_CHANGED, &input, Some("settings.changed"));
         }
         let _ = self.run_hook(
@@ -1841,12 +1853,15 @@ impl PluginRuntime {
                 return ToggleOutcome::Faulted;
             }
             self.slots[idx].active = true;
+            self.schema_revision = self.schema_revision.wrapping_add(1);
             ToggleOutcome::Active
         } else {
             if active {
                 let _ = self.call_slot(idx, op::DEACTIVATE, &serde_json::Value::Null, None);
             }
             self.slots[idx].active = false;
+            self.pool.cancellation().cancel_plugin(id);
+            self.schema_revision = self.schema_revision.wrapping_add(1);
             ToggleOutcome::Disabled
         }
     }
@@ -1866,7 +1881,10 @@ impl PluginRuntime {
             for idx in ids {
                 let _ = self.call_slot(idx, op::DEACTIVATE, &serde_json::Value::Null, None);
                 self.slots[idx].active = false;
+                let id = self.slots[idx].entry.id.clone();
+                self.pool.cancellation().cancel_plugin(&id);
             }
+            self.schema_revision = self.schema_revision.wrapping_add(1);
         } else {
             let ids: Vec<usize> = self
                 .slots
@@ -1888,6 +1906,7 @@ impl PluginRuntime {
                 }
             }
             self.rebuild_hook_patterns();
+            self.schema_revision = self.schema_revision.wrapping_add(1);
         }
     }
 
@@ -1907,6 +1926,8 @@ impl PluginRuntime {
         }
         self.slots[idx].active = false;
         self.slots[idx].removed = true;
+        self.pool.cancellation().cancel_plugin(id);
+        self.schema_revision = self.schema_revision.wrapping_add(1);
         // Remove from provider indexes so callbacks/providers stop immediately.
         self.rebuild_index_without_faulted_and_removed();
         was
@@ -1929,6 +1950,8 @@ impl PluginRuntime {
             .map(|(i, _)| i)
             .collect();
         for idx in ids {
+            let id = self.slots[idx].entry.id.clone();
+            self.pool.cancellation().cancel_plugin(&id);
             if self.slots[idx].active {
                 let _ = self.call_slot(idx, op::SHUTDOWN, &serde_json::Value::Null, None);
                 self.slots[idx].active = false;
@@ -1970,6 +1993,31 @@ impl PluginRuntime {
         let mut v: Vec<_> = map.into_iter().collect();
         v.sort_by(|a, b| a.0.cmp(&b.0));
         v
+    }
+
+    fn active_slot_idx(&self, plugin_id: &str) -> Result<usize, PluginError> {
+        let idx = self.by_id.get(plugin_id).copied().ok_or_else(|| {
+            PluginError::new(
+                error_code::NOT_FOUND,
+                format!("plugin `{plugin_id}` is not loaded"),
+            )
+        })?;
+        let slot = self.slots.get(idx).ok_or_else(|| {
+            PluginError::new(error_code::UNAVAILABLE, "plugin slot missing")
+        })?;
+        if slot.faulted {
+            return Err(PluginError::new(
+                error_code::QUARANTINED,
+                format!("plugin `{plugin_id}` is faulted"),
+            ));
+        }
+        if slot.removed || !slot.active {
+            return Err(PluginError::new(
+                error_code::UNAVAILABLE,
+                format!("plugin `{plugin_id}` is not active"),
+            ));
+        }
+        Ok(idx)
     }
 
     pub fn find_command(&self, name: &str) -> Option<(usize, String)> {
@@ -2044,14 +2092,14 @@ impl PluginRuntime {
 
     pub fn find_screen(&self, id: &str) -> Option<usize> {
         let (idx, _) = self.index.screens.get(id)?;
-        self.slots.get(*idx)?;
-        Some(*idx)
+        let slot = self.slots.get(*idx)?;
+        (slot.active && !slot.faulted && !slot.removed).then_some(*idx)
     }
 
     pub fn find_modal(&self, id: &str) -> Option<usize> {
         let (idx, _) = self.index.modals.get(id)?;
-        self.slots.get(*idx)?;
-        Some(*idx)
+        let slot = self.slots.get(*idx)?;
+        (slot.active && !slot.faulted && !slot.removed).then_some(*idx)
     }
 
     pub fn layers(&self) -> Vec<(usize, LayerRegistration)> {
@@ -2298,6 +2346,15 @@ impl PluginRuntime {
             .collect()
     }
 
+    pub fn find_plugin_operation(&self, name: &str) -> Option<(usize, OperationRegistration)> {
+        let (idx, reg) = self.index.operations.get(name)?;
+        let slot = self.slots.get(*idx)?;
+        if !slot.active || slot.faulted || slot.removed {
+            return None;
+        }
+        Some((*idx, reg.clone()))
+    }
+
     pub fn plugin_operations(&self) -> Vec<(String, OperationRegistration)> {
         let mut v: Vec<_> = self
             .index
@@ -2478,6 +2535,16 @@ fn validate_hook_reg(h: &HookRegistration) -> Result<(), PluginError> {
 }
 
 fn validate_settings_fields(fields: &[tarpi_plugin_protocol::SettingField]) -> Result<(), PluginError> {
+    validate_settings_fields_at(fields, 0)
+}
+
+fn validate_settings_fields_at(
+    fields: &[tarpi_plugin_protocol::SettingField],
+    depth: usize,
+) -> Result<(), PluginError> {
+    if depth > 16 {
+        return Err(reg_err("settings schema nesting is too deep".into()));
+    }
     let mut keys = HashSet::new();
     for f in fields {
         validate_name("setting key", &f.key)?;
@@ -2497,7 +2564,7 @@ fn validate_settings_fields(fields: &[tarpi_plugin_protocol::SettingField]) -> R
             )));
         }
         if f.kind == tarpi_plugin_protocol::SettingKind::Group {
-            validate_settings_fields(&f.fields)?;
+            validate_settings_fields_at(&f.fields, depth + 1)?;
         }
     }
     Ok(())
@@ -2815,6 +2882,60 @@ mod tests {
         let ctx = rt.context();
         let hr = rt.run_hook("app.tick", serde_json::json!({}), &ctx);
         assert!(matches!(hr.outcome, HookOutcome::Pass));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn inactive_slots_do_not_dispatch_or_report_hooks_or_surfaces() {
+        let dir = std::env::temp_dir().join(format!("tarpi-host-inactive-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let opts = LoadOptions {
+            disabled_by_gate: false,
+            master_enabled: true,
+            debug_logs: false,
+            slow_threshold_ms: 1000,
+            worker_limits: WorkerLimits::default(),
+            reserved_slash_commands: Vec::new(),
+        };
+        let mut rt = PluginRuntime::empty(dir.clone(), Arc::new(TestBridge), &opts);
+        let id = "org.example.gate";
+        let idx = install_fake(&mut rt, id, fake_dispatch);
+        rt.slots[idx].registrations.entries.push(Registration::Hook(HookRegistration {
+            hook: "app.tick".into(),
+            priority: 0,
+        }));
+        rt.index.screens.insert(
+            "scr".into(),
+            (idx, ScreenRegistration { id: "scr".into(), title: "Scr".into(), key_hints: Vec::new() }),
+        );
+        rt.index.modals.insert(
+            "mdl".into(),
+            (idx, ModalRegistration { id: "mdl".into(), title: "Mdl".into(), fullscreen: false }),
+        );
+        rt.rebuild_hook_patterns();
+        assert!(rt.has_hook("app.tick"));
+        assert_eq!(rt.find_screen("scr"), Some(idx));
+        assert_eq!(rt.find_modal("mdl"), Some(idx));
+        let req = SurfaceRequest {
+            action: "render".into(),
+            surface: "scr".into(),
+            event: None,
+            rect: Default::default(),
+            geometry: Default::default(),
+            tick: 0,
+            payload: serde_json::Value::Null,
+        };
+        assert!(rt.dispatch_surface(id, req.clone()).is_ok());
+        assert!(rt.dispatch_command(id, "ping", serde_json::json!({})).is_ok());
+        assert_eq!(rt.set_enabled(id, false), ToggleOutcome::Disabled);
+        assert!(!rt.has_hook("app.tick"));
+        assert_eq!(rt.find_screen("scr"), None);
+        assert_eq!(rt.find_modal("mdl"), None);
+        assert!(rt.dispatch_surface(id, req.clone()).is_err());
+        assert!(rt.dispatch_command(id, "ping", serde_json::json!({})).is_err());
+        assert_eq!(rt.set_enabled(id, true), ToggleOutcome::Active);
+        assert!(rt.dispatch_surface(id, req).is_ok());
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

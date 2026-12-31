@@ -4,12 +4,23 @@
 
 use crate::*;
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug)]
 pub struct ListWidget {
     pub items: Vec<String>,
     pub selected: usize,
     pub offset: usize,
     pub visible: usize,
+}
+
+impl Default for ListWidget {
+    fn default() -> Self {
+        Self {
+            items: Vec::new(),
+            selected: 0,
+            offset: 0,
+            visible: 1,
+        }
+    }
 }
 
 impl ListWidget {
@@ -26,15 +37,16 @@ impl ListWidget {
         let InputEvent::Key { code, .. } = event else {
             return false;
         };
+        let vis = self.visible.max(1);
         match code.as_str() {
             "Up" => {
-                if self.selected > 0 {
-                    self.selected -= 1;
-                }
+                self.selected = self.selected.min(self.items.len().saturating_sub(1));
+                self.selected = self.selected.saturating_sub(1);
                 self.ensure_visible();
                 true
             }
             "Down" => {
+                self.selected = self.selected.min(self.items.len().saturating_sub(1));
                 if self.selected + 1 < self.items.len() {
                     self.selected += 1;
                 }
@@ -52,12 +64,13 @@ impl ListWidget {
                 true
             }
             "PageUp" => {
-                self.selected = self.selected.saturating_sub(self.visible);
+                self.selected = self.selected.saturating_sub(vis);
                 self.ensure_visible();
                 true
             }
             "PageDown" => {
-                self.selected = (self.selected + self.visible).min(self.items.len().saturating_sub(1));
+                self.selected = (self.selected.saturating_add(vis))
+                    .min(self.items.len().saturating_sub(1));
                 self.ensure_visible();
                 true
             }
@@ -67,28 +80,28 @@ impl ListWidget {
     }
 
     pub fn ensure_visible(&mut self) {
+        let vis = self.visible.max(1);
         if self.items.is_empty() {
             self.selected = 0;
             self.offset = 0;
             return;
         }
         self.selected = self.selected.min(self.items.len() - 1);
-        if self.selected < self.offset {
-            self.offset = self.selected;
-        }
-        if self.selected >= self.offset + self.visible {
-            self.offset = self.selected + 1 - self.visible;
+        self.offset = self.offset.min(self.selected);
+        if self.selected >= self.offset.saturating_add(vis) {
+            self.offset = self.selected + 1 - vis;
         }
     }
 
     pub fn render(&self, rect: Rect) -> Vec<SurfaceOp> {
         let mut ops = Vec::new();
         let style = Style::default();
+        let vis = self.visible.max(1);
         for (row, item) in self
             .items
             .iter()
             .skip(self.offset)
-            .take(self.visible as usize)
+            .take(vis)
             .enumerate()
         {
             let idx = self.offset + row;
@@ -118,66 +131,84 @@ impl TextInput {
     }
 
     pub fn handle(&mut self, event: &InputEvent) -> bool {
+        let char_len = self.text.chars().count();
+        self.cursor = self.cursor.min(char_len);
         match event {
             InputEvent::Paste { text } => {
-                let mut chars: Vec<char> = self.text.chars().collect();
-                let at = self.cursor.min(chars.len());
-                for (i, c) in text.chars().filter(|c| !c.is_control()).enumerate() {
-                    chars.insert(at + i, c);
+                let filtered: String = text.chars().filter(|c| !c.is_control()).collect();
+                if filtered.is_empty() {
+                    return true;
                 }
-                self.cursor = (at + text.chars().filter(|c| !c.is_control()).count()).min(chars.len());
-                self.text = chars.into_iter().collect();
+                let at = self.cursor.min(char_len);
+                let byte_idx = self
+                    .text
+                    .char_indices()
+                    .nth(at)
+                    .map(|(i, _)| i)
+                    .unwrap_or(self.text.len());
+                let added = filtered.chars().count();
+                self.text.insert_str(byte_idx, &filtered);
+                self.cursor = at + added;
                 true
             }
-            InputEvent::Key { code, char, .. } => match code.as_str() {
-                "Char" => {
-                    if let Some(c) = char {
-                        let mut chars: Vec<char> = self.text.chars().collect();
-                        let at = self.cursor.min(chars.len());
-                        chars.insert(at, *c);
-                        self.cursor = at + 1;
-                        self.text = chars.into_iter().collect();
-                    }
-                    true
+            InputEvent::Key { code, char, kind, .. } => {
+                if !kind.is_empty() && kind != "Press" && kind != "Repeat" {
+                    return false;
                 }
-                "Backspace" => {
-                    if self.cursor > 0 {
-                        let mut chars: Vec<char> = self.text.chars().collect();
-                        let at = (self.cursor - 1).min(chars.len().saturating_sub(1));
-                        if at < chars.len() {
-                            chars.remove(at);
+                match code.as_str() {
+                    "Char" => {
+                        if let Some(c) = char {
+                            if !c.is_control() {
+                                let at = self.cursor.min(char_len);
+                                let byte_idx = self
+                                    .text
+                                    .char_indices()
+                                    .nth(at)
+                                    .map(|(i, _)| i)
+                                    .unwrap_or(self.text.len());
+                                self.text.insert(byte_idx, *c);
+                                self.cursor = at + 1;
+                            }
                         }
-                        self.cursor -= 1;
-                        self.text = chars.into_iter().collect();
+                        true
                     }
-                    true
-                }
-                "Delete" => {
-                    let mut chars: Vec<char> = self.text.chars().collect();
-                    if self.cursor < chars.len() {
-                        chars.remove(self.cursor);
-                        self.text = chars.into_iter().collect();
+                    "Backspace" => {
+                        if self.cursor > 0 {
+                            let at = self.cursor - 1;
+                            if let Some((start, ch)) = self.text.char_indices().nth(at) {
+                                let end = start + ch.len_utf8();
+                                self.text.replace_range(start..end, "");
+                                self.cursor = at;
+                            }
+                        }
+                        true
                     }
-                    true
+                    "Delete" => {
+                        if let Some((start, ch)) = self.text.char_indices().nth(self.cursor) {
+                            let end = start + ch.len_utf8();
+                            self.text.replace_range(start..end, "");
+                        }
+                        true
+                    }
+                    "Left" => {
+                        self.cursor = self.cursor.saturating_sub(1);
+                        true
+                    }
+                    "Right" => {
+                        self.cursor = (self.cursor + 1).min(self.text.chars().count());
+                        true
+                    }
+                    "Home" | "HomeKey" => {
+                        self.cursor = 0;
+                        true
+                    }
+                    "End" => {
+                        self.cursor = self.text.chars().count();
+                        true
+                    }
+                    _ => false,
                 }
-                "Left" => {
-                    self.cursor = self.cursor.saturating_sub(1);
-                    true
-                }
-                "Right" => {
-                    self.cursor = (self.cursor + 1).min(self.text.chars().count());
-                    true
-                }
-                "Home" | "HomeKey" => {
-                    self.cursor = 0;
-                    true
-                }
-                "End" => {
-                    self.cursor = self.text.chars().count();
-                    true
-                }
-                _ => false,
-            },
+            }
             _ => false,
         }
     }
@@ -210,7 +241,11 @@ impl Button {
         !self.disabled
             && matches!(
                 event,
-                InputEvent::Key { code, .. } if code == "Enter" || code == "Char" && matches!(event, InputEvent::Key { char: Some(' '), .. })
+                InputEvent::Key { code, char, kind, .. }
+                    if (kind.is_empty() || kind == "Press")
+                        && (code == "Enter"
+                            || code == "Space"
+                            || (code == "Char" && matches!(char, Some(' ') | Some('\t'))))
             )
     }
 
@@ -270,13 +305,14 @@ impl Tabs {
     pub fn render(&self, rect: Rect) -> Vec<SurfaceOp> {
         let mut x = rect.x;
         let mut ops = Vec::new();
+        let selected = self.selected.min(self.titles.len().saturating_sub(1));
         for (i, t) in self.titles.iter().enumerate() {
-            let label = if i == self.selected {
+            let label = if i == selected {
                 format!("[{t}]")
             } else {
                 format!(" {t} ")
             };
-            let w = label.chars().count() as u16;
+            let w = unicode_width::UnicodeWidthStr::width(label.as_str()) as u16;
             ops.push(SurfaceOp::Text {
                 x,
                 y: rect.y,
@@ -289,11 +325,21 @@ impl Tabs {
     }
 }
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug)]
 pub struct PagedLog {
     pub lines: Vec<String>,
     pub offset: usize,
     pub visible: usize,
+}
+
+impl Default for PagedLog {
+    fn default() -> Self {
+        Self {
+            lines: Vec::new(),
+            offset: 0,
+            visible: 1,
+        }
+    }
 }
 
 impl PagedLog {
@@ -301,6 +347,8 @@ impl PagedLog {
         self.lines.push(line.into());
         if follow {
             self.offset = self.lines.len().saturating_sub(self.visible.max(1));
+        } else {
+            self.offset = self.offset.min(self.lines.len().saturating_sub(self.visible.max(1)));
         }
     }
 
@@ -310,6 +358,7 @@ impl PagedLog {
         };
         let vis = self.visible.max(1);
         let max = self.lines.len().saturating_sub(vis);
+        self.offset = self.offset.min(max);
         match code.as_str() {
             "Up" => {
                 self.offset = self.offset.saturating_sub(1);
@@ -332,10 +381,12 @@ impl PagedLog {
     }
 
     pub fn render(&self, rect: Rect) -> Vec<SurfaceOp> {
+        let visible = self.visible.max(1);
+        let offset = self.offset.min(self.lines.len().saturating_sub(visible));
         self.lines
             .iter()
-            .skip(self.offset)
-            .take(self.visible.max(1))
+            .skip(offset)
+            .take(visible)
             .enumerate()
             .map(|(row, line)| SurfaceOp::Text {
                 x: rect.x,
@@ -347,11 +398,21 @@ impl PagedLog {
     }
 }
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug)]
 pub struct ScrollArea {
     pub offset: usize,
     pub content_height: usize,
     pub visible: usize,
+}
+
+impl Default for ScrollArea {
+    fn default() -> Self {
+        Self {
+            offset: 0,
+            content_height: 0,
+            visible: 1,
+        }
+    }
 }
 
 impl ScrollArea {
@@ -364,9 +425,11 @@ impl ScrollArea {
     }
 
     pub fn handle(&mut self, event: &InputEvent) -> bool {
+        let visible = self.visible.max(1);
+        let max = self.content_height.saturating_sub(visible);
+        self.offset = self.offset.min(max);
         match event {
             InputEvent::Mouse { kind, .. } => {
-                let max = self.content_height.saturating_sub(self.visible);
                 match kind.as_str() {
                     "scroll_up" => self.offset = self.offset.saturating_sub(1),
                     "scroll_down" => self.offset = (self.offset + 1).min(max),
@@ -375,10 +438,9 @@ impl ScrollArea {
                 true
             }
             InputEvent::Key { code, .. } => {
-                let max = self.content_height.saturating_sub(self.visible);
                 match code.as_str() {
-                    "PageUp" => self.offset = self.offset.saturating_sub(self.visible),
-                    "PageDown" => self.offset = (self.offset + self.visible).min(max),
+                    "PageUp" => self.offset = self.offset.saturating_sub(visible),
+                    "PageDown" => self.offset = (self.offset.saturating_add(visible)).min(max),
                     _ => return false,
                 }
                 true
@@ -388,10 +450,12 @@ impl ScrollArea {
     }
 
     pub fn render(&self, rect: Rect, lines: &[String]) -> Vec<SurfaceOp> {
+        let visible = self.visible.max(1);
+        let offset = self.offset.min(lines.len().saturating_sub(visible));
         lines
             .iter()
-            .skip(self.offset)
-            .take(self.visible.max(1))
+            .skip(offset)
+            .take(visible)
             .enumerate()
             .map(|(row, line)| SurfaceOp::Text {
                 x: rect.x,

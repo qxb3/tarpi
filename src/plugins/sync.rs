@@ -82,6 +82,142 @@ fn data_root(services: &Services) -> PathBuf {
         .unwrap_or_else(|| PathBuf::from("."))
 }
 
+enum RuntimeSource<'a> {
+    Locked(Option<Arc<std::sync::Mutex<crate::plugins::session::PluginSession>>>),
+    Borrowed(&'a mut tarpi_plugin_host::PluginRuntime),
+}
+
+/// Runtime access used by sync helpers. Operations execute while the session
+/// mutex is already held, so they borrow the runtime directly; CLI/background
+/// callers lock briefly around worker start/hook calls and never hold the
+/// mutex across a blocking worker wait.
+pub struct SyncRuntime<'a> {
+    services: &'a Services,
+    source: RuntimeSource<'a>,
+}
+
+impl<'a> SyncRuntime<'a> {
+    pub fn locked(services: &'a Services) -> Self {
+        Self {
+            services,
+            source: RuntimeSource::Locked(services.plugin_runtime()),
+        }
+    }
+
+    pub fn borrowed(services: &'a Services, runtime: &'a mut tarpi_plugin_host::PluginRuntime) -> Self {
+        Self {
+            services,
+            source: RuntimeSource::Borrowed(runtime),
+        }
+    }
+
+    pub fn services(&self) -> &Services {
+        self.services
+    }
+
+    fn with_runtime<R>(&mut self, f: impl FnOnce(&mut tarpi_plugin_host::PluginRuntime) -> R) -> Option<R> {
+        match &mut self.source {
+            RuntimeSource::Locked(Some(rt)) => {
+                let mut g = rt.lock().unwrap_or_else(|e| e.into_inner());
+                Some(f(&mut g.runtime))
+            }
+            RuntimeSource::Locked(None) => None,
+            RuntimeSource::Borrowed(runtime) => Some(f(&mut **runtime)),
+        }
+    }
+
+    fn worker_call(
+        &mut self,
+        plugin_id: &str,
+        op: &str,
+        payload: Value,
+        deadline_ms: u64,
+    ) -> Result<Value, PluginError> {
+        match &mut self.source {
+            RuntimeSource::Locked(Some(rt)) => {
+                let handle = {
+                    let mut g = rt.lock().unwrap_or_else(|e| e.into_inner());
+                    g.runtime
+                        .start_worker(plugin_id, op, payload, Some(deadline_ms))?
+                };
+                handle.wait()
+            }
+            RuntimeSource::Locked(None) => Err(PluginError::new(
+                error_code::UNAVAILABLE,
+                "plugin runtime is not available",
+            )),
+            RuntimeSource::Borrowed(runtime) => {
+                runtime.worker_call(plugin_id, op, payload, Some(deadline_ms))
+            }
+        }
+    }
+
+    fn run_hook(&mut self, hook: &str, payload: Value) -> tarpi_plugin_protocol::HookOutcome {
+        fn run(runtime: &mut tarpi_plugin_host::PluginRuntime, hook: &str, payload: Value) -> tarpi_plugin_protocol::HookOutcome {
+            if !runtime.has_hook(hook) {
+                return tarpi_plugin_protocol::HookOutcome::Pass;
+            }
+            let prev_mode = runtime.mode.clone();
+            let prev_headless = runtime.headless;
+            runtime.mode = "sync".into();
+            runtime.headless = true;
+            let ctx = runtime.context();
+            let outcome = runtime.run_hook(hook, payload, &ctx).outcome;
+            runtime.mode = prev_mode;
+            runtime.headless = prev_headless;
+            outcome
+        }
+        match &mut self.source {
+            RuntimeSource::Locked(Some(rt)) => {
+                let mut g = rt.lock().unwrap_or_else(|e| e.into_inner());
+                run(&mut g.runtime, hook, payload)
+            }
+            RuntimeSource::Locked(None) => tarpi_plugin_protocol::HookOutcome::Pass,
+            RuntimeSource::Borrowed(runtime) => run(&mut **runtime, hook, payload),
+        }
+    }
+
+    fn find_sync_provider_plugin(&mut self, provider_id: &str) -> Option<String> {
+        self.with_runtime(|runtime| {
+            let (idx, _) = runtime.find_sync_provider(provider_id)?;
+            runtime.slot_at(idx).map(|s| s.entry.id.clone())
+        })
+        .flatten()
+    }
+
+    fn sync_providers(&mut self) -> Vec<tarpi_plugin_protocol::SyncProviderRegistration> {
+        self.with_runtime(|runtime| {
+            runtime
+                .sync_providers()
+                .into_iter()
+                .map(|(_, p)| p)
+                .collect()
+        })
+        .unwrap_or_default()
+    }
+
+    fn sync_categories(&mut self) -> Vec<(String, String, bool, bool)> {
+        self.with_runtime(|runtime| {
+            let mut out = Vec::new();
+            for (_, idx, reg) in runtime.sync_categories() {
+                if let Some(slot) = runtime.slot_at(idx) {
+                    out.push((slot.entry.id.clone(), reg.category, reg.clean, reg.merge));
+                }
+            }
+            out
+        })
+        .unwrap_or_default()
+    }
+}
+
+fn find_provider_plugin(rt: &mut SyncRuntime, provider_id: &str) -> Option<String> {
+    rt.find_sync_provider_plugin(provider_id)
+}
+
+fn sync_hook(rt: &mut SyncRuntime, hook: &str, payload: Value) -> tarpi_plugin_protocol::HookOutcome {
+    rt.run_hook(hook, payload)
+}
+
 pub fn provider_available(services: &Services, provider_id: &str) -> bool {
     if provider_id == "server" {
         return true;
@@ -109,30 +245,10 @@ fn config_value(cfg: &FileConfig, provider_id: &str) -> Value {
         .unwrap_or_else(|| json!({}))
 }
 
-fn worker_call(
-    services: &Services,
-    plugin_id: &str,
-    op: &str,
-    payload: Value,
-    deadline_ms: u64,
-) -> Result<Value, PluginError> {
-    let rt = services.plugin_runtime().ok_or_else(|| {
-        PluginError::new(error_code::UNAVAILABLE, "plugin runtime is not available")
-    })?;
-    let mut g = rt.lock().unwrap_or_else(|e| e.into_inner());
-    g.runtime
-        .worker_call(plugin_id, op, payload, Some(deadline_ms))
-}
-
-fn find_provider_plugin(services: &Services, provider_id: &str) -> Option<String> {
-    let rt = services.plugin_runtime()?;
-    let g = rt.lock().unwrap_or_else(|e| e.into_inner());
-    let (idx, _) = g.runtime.find_sync_provider(provider_id)?;
-    g.runtime.slot_at(idx).map(|s| s.entry.id.clone())
-}
 
 fn open_provider(
     services: &Services,
+    rt: &mut SyncRuntime,
     cfg: &FileConfig,
     provider_id: &str,
     purpose: &str,
@@ -145,7 +261,7 @@ fn open_provider(
                 .into(),
         );
     }
-    let plugin_id = find_provider_plugin(services, provider_id)
+    let plugin_id = find_provider_plugin(rt, provider_id)
         .ok_or_else(|| missing_provider_guidance(provider_id))?;
     let config = config_value(cfg, provider_id);
     let local = local_dir(services)?;
@@ -160,8 +276,7 @@ fn open_provider(
         paths: paths.clone(),
         purpose: purpose.to_string(),
     };
-    let prep_val = worker_call(
-        services,
+    let prep_val = rt.worker_call(
         &plugin_id,
         "sync.prepare",
         serde_json::to_value(&prep_req).map_err(|e| e.to_string())?,
@@ -194,8 +309,7 @@ fn open_provider(
         purpose: purpose.to_string(),
         paths: open_paths,
     };
-    let open_val = worker_call(
-        services,
+    let open_val = rt.worker_call(
         &plugin_id,
         "sync.open",
         serde_json::to_value(&open_req).map_err(|e| e.to_string())?,
@@ -248,9 +362,8 @@ fn paths_for_open(local: &Path, root: &Path, workspace_key: &str) -> BTreeMap<St
     paths
 }
 
-fn close_provider(services: &Services, opened: &Opened) {
-    let _ = worker_call(
-        services,
+fn close_provider(rt: &mut SyncRuntime, opened: &Opened) {
+    let _ = rt.worker_call(
         &opened.plugin_id,
         "sync.close",
         json!({"session_token": opened.session.session_token}),
@@ -258,20 +371,6 @@ fn close_provider(services: &Services, opened: &Opened) {
     );
 }
 
-fn sync_hook(services: &Services, hook: &str, payload: Value) -> tarpi_plugin_protocol::HookOutcome {
-    let Some(rt) = services.plugin_runtime() else {
-        return tarpi_plugin_protocol::HookOutcome::Pass;
-    };
-    let mut g = rt.lock().unwrap_or_else(|e| e.into_inner());
-    if !g.runtime.has_hook(hook) {
-        return tarpi_plugin_protocol::HookOutcome::Pass;
-    }
-    g.runtime.mode = "sync".into();
-    g.runtime.headless = true;
-    let ctx = g.runtime.context();
-    let hr = g.runtime.run_hook(hook, payload, &ctx);
-    hr.outcome
-}
 
 #[derive(Clone, Debug)]
 struct CategoryRoot {
@@ -284,41 +383,36 @@ struct CategoryRoot {
     can_merge: bool,
 }
 
-fn category_roots(services: &Services, scope: &Scope) -> Vec<CategoryRoot> {
-    let Some(rt) = services.plugin_runtime() else {
-        return Vec::new();
-    };
-    let plugins_dir = services.plugins.dir().to_path_buf();
-    let g = rt.lock().unwrap_or_else(|e| e.into_inner());
+fn category_roots(rt: &mut SyncRuntime, scope: &Scope) -> Vec<CategoryRoot> {
+    let plugins_dir = rt.services().plugins.dir().to_path_buf();
     let mut out = Vec::new();
-    for (_item, idx, reg) in g.runtime.sync_categories() {
-        let Some(slot) = g.runtime.slot_at(idx) else { continue };
-        if !scope.x.get(&slot.entry.id).and_then(|m| m.get(&reg.category)).copied().unwrap_or(false) {
+    for (plugin_id, category, clean, merge) in rt.sync_categories() {
+        if !scope.x.get(&plugin_id).and_then(|m| m.get(&category)).copied().unwrap_or(false) {
             continue;
         }
-        let is_settings = reg.category == "settings";
+        let is_settings = category == "settings";
         let root = if is_settings {
-            plugins_dir.join("data").join(&slot.entry.id)
+            plugins_dir.join("data").join(&plugin_id)
         } else {
             plugins_dir
                 .join("data")
-                .join(&slot.entry.id)
+                .join(&plugin_id)
                 .join("sync")
-                .join(&reg.category)
+                .join(&category)
         };
         let remote_prefix = if is_settings {
-            format!("plugins/{}/sync/settings.json", slot.entry.id)
+            format!("plugins/{plugin_id}/sync/settings.json")
         } else {
-            format!("plugins/{}/sync/{}", slot.entry.id, reg.category)
+            format!("plugins/{plugin_id}/sync/{category}")
         };
         out.push(CategoryRoot {
-            plugin_id: slot.entry.id.clone(),
-            category: reg.category.clone(),
+            plugin_id,
+            category,
             root,
             remote_prefix,
             is_settings,
-            can_clean: reg.clean,
-            can_merge: reg.merge,
+            can_clean: clean,
+            can_merge: merge,
         });
     }
     out
@@ -347,15 +441,14 @@ fn local_fs_path(root: &Path, rel: &str, cats: &[CategoryRoot]) -> PathBuf {
     tarpi_sync_core::to_fs(root, rel)
 }
 
-fn category_clean(services: &Services, cats: &[CategoryRoot], rel: &str, bytes: &[u8]) -> Vec<u8> {
+fn category_clean(rt: &mut SyncRuntime, cats: &[CategoryRoot], rel: &str, bytes: &[u8]) -> Vec<u8> {
     let Some(cat) = category_for(cats, rel) else {
         return bytes.to_vec();
     };
     if !cat.can_clean {
         return bytes.to_vec();
     }
-    let Ok(val) = worker_call(
-        services,
+    let Ok(val) = rt.worker_call(
         &cat.plugin_id,
         "sync.category.clean",
         json!({"category": cat.category, "bytes": bytes}),
@@ -374,7 +467,7 @@ fn category_clean(services: &Services, cats: &[CategoryRoot], rel: &str, bytes: 
 }
 
 fn category_merge(
-    services: &Services,
+    rt: &mut SyncRuntime,
     cats: &[CategoryRoot],
     rel: &str,
     local: Option<&[u8]>,
@@ -385,8 +478,7 @@ fn category_merge(
     if !cat.can_merge {
         return None;
     }
-    let val = worker_call(
-        services,
+    let val = rt.worker_call(
         &cat.plugin_id,
         "sync.category.merge",
         json!({
@@ -409,20 +501,20 @@ fn category_merge(
 }
 
 fn cleaned_bytes(
-    services: &Services,
+    rt: &mut SyncRuntime,
     cats: &[CategoryRoot],
     rel: &str,
     bytes: &[u8],
     clean_api: bool,
 ) -> Vec<u8> {
     if category_for(cats, rel).is_some() {
-        return category_clean(services, cats, rel, bytes);
+        return category_clean(rt, cats, rel, bytes);
     }
     crate::mirror::clean_sync_bytes(rel, bytes, clean_api)
 }
 
 fn scan_local(
-    services: &Services,
+    rt: &mut SyncRuntime,
     root: &Path,
     scope: &Scope,
     cats: &[CategoryRoot],
@@ -454,7 +546,7 @@ fn scan_local(
             let p = cat.root.join("settings.json");
             if p.is_file() {
                 if let Ok(bytes) = std::fs::read(&p) {
-                    let clean = cleaned_bytes(services, cats, &cat.remote_prefix, &bytes, clean_api);
+                    let clean = cleaned_bytes(rt, cats, &cat.remote_prefix, &bytes, clean_api);
                     let meta = std::fs::metadata(&p).ok();
                     entries.push(Entry {
                         path: cat.remote_prefix.clone(),
@@ -501,7 +593,7 @@ fn scan_local(
                 bad.push(virtual_path);
                 continue;
             };
-            let clean = cleaned_bytes(services, cats, &virtual_path, &bytes, clean_api);
+            let clean = cleaned_bytes(rt, cats, &virtual_path, &bytes, clean_api);
             let meta = std::fs::metadata(&fs_path).ok();
             entries.push(Entry {
                 path: virtual_path,
@@ -529,7 +621,7 @@ fn action_kind(a: &Action) -> &'static str {
     }
 }
 
-fn apply_plan_filter(services: &Services, actions: Vec<Action>) -> Result<Vec<Action>, String> {
+fn apply_plan_filter(rt: &mut SyncRuntime, actions: Vec<Action>) -> Result<Vec<Action>, String> {
     let original: Vec<Value> = actions
         .iter()
         .map(|a| json!({"kind": action_kind(a), "path": a.path()}))
@@ -538,7 +630,7 @@ fn apply_plan_filter(services: &Services, actions: Vec<Action>) -> Result<Vec<Ac
         .iter()
         .map(|a| (action_kind(a).to_string(), a.path().to_string()))
         .collect();
-    let out = sync_hook(services, "sync.plan", json!({"actions": original.clone()}));
+    let out = sync_hook(rt, "sync.plan", json!({"actions": original.clone()}));
     let selected: Option<Vec<Value>> = match out {
         tarpi_plugin_protocol::HookOutcome::Cancel { reason } => return Err(reason),
         tarpi_plugin_protocol::HookOutcome::Drop { action } => {
@@ -584,7 +676,7 @@ fn apply_plan_filter(services: &Services, actions: Vec<Action>) -> Result<Vec<Ac
 }
 
 fn fetch_remote(
-    services: &Services,
+    rt: &mut SyncRuntime,
     opened: &Opened,
     revision: &str,
     paths: &[String],
@@ -594,8 +686,7 @@ fn fetch_remote(
     }
     let mut out = HashMap::new();
     for chunk in paths.chunks(64) {
-        let val = worker_call(
-            services,
+        let val = rt.worker_call(
             &opened.plugin_id,
             "sync.fetch",
             json!({
@@ -647,6 +738,7 @@ fn scope_from_provider(
 /// Run one sync round (inside a retry loop for provider conflicts).
 pub fn sync_round(
     services: &Arc<Services>,
+    rt: &mut SyncRuntime,
     cfg: &FileConfig,
     provider_id: &str,
     mode: SyncMode,
@@ -664,6 +756,7 @@ pub fn sync_round(
     }
     let opened = open_provider(
         services,
+        rt,
         cfg,
         provider_id,
         purpose,
@@ -671,9 +764,9 @@ pub fn sync_round(
         requested_scope.as_ref(),
     )?;
     // Hooks: session.before.
-    match sync_hook(services, "sync.session.before", json!({"provider": provider_id})) {
+    match sync_hook(rt, "sync.session.before", json!({"provider": provider_id})) {
         tarpi_plugin_protocol::HookOutcome::Cancel { reason } => {
-            close_provider(services, &opened);
+            close_provider(rt, &opened);
             return Err(reason);
         }
         _ => {}
@@ -682,7 +775,13 @@ pub fn sync_round(
     let root = data_root_override
         .map(Path::to_path_buf)
         .unwrap_or_else(|| data_root(services));
-    let _local = local_dir(services)?;
+    let _local = match local_dir(services) {
+        Ok(p) => p,
+        Err(e) => {
+            close_provider(rt, &opened);
+            return Err(e);
+        }
+    };
     let mut state = EngineState::load(&opened.state_dir);
     if state.base.is_empty() {
         // Legacy `.sync-state.json` base fallback.
@@ -696,19 +795,11 @@ pub fn sync_round(
             }
         }
     }
-    let known_categories: HashSet<(String, String)> = match services.plugin_runtime() {
-        Some(rt) => {
-            let g = rt.lock().unwrap_or_else(|e| e.into_inner());
-            let mut set = HashSet::new();
-            for (_, idx, reg) in g.runtime.sync_categories() {
-                if let Some(slot) = g.runtime.slot_at(idx) {
-                    set.insert((slot.entry.id.clone(), reg.category.clone()));
-                }
-            }
-            set
-        }
-        None => HashSet::new(),
-    };
+    let known_categories: HashSet<(String, String)> = rt
+        .sync_categories()
+        .into_iter()
+        .map(|(id, cat, _, _)| (id, cat))
+        .collect();
     let mut stats = SyncStats {
         provider: provider_id.to_string(),
         warnings: opened.warnings.clone(),
@@ -720,18 +811,17 @@ pub fn sync_round(
     loop {
         attempt += 1;
         match sync_hook(
-            services,
+            rt,
             "sync.round.before",
             json!({"provider": provider_id, "mode": format!("{mode:?}"), "attempt": attempt}),
         ) {
             tarpi_plugin_protocol::HookOutcome::Cancel { reason } => {
-                close_provider(services, &opened);
+                close_provider(rt, &opened);
                 return Err(reason);
             }
             _ => {}
         }
-        let head_val = worker_call(
-            services,
+        let head_val = rt.worker_call(
             &opened.plugin_id,
             "sync.head",
             json!({"session_token": opened.session.session_token}),
@@ -740,15 +830,15 @@ pub fn sync_round(
         let head_val = match head_val {
             Ok(v) => v,
             Err(e) => {
-                let _ = sync_hook(services, "sync.error", json!({"provider": provider_id, "error": e.message}));
-                close_provider(services, &opened);
+                let _ = sync_hook(rt, "sync.error", json!({"provider": provider_id, "error": e.message}));
+                close_provider(rt, &opened);
                 return Err(format!("sync provider `{provider_id}` head failed: {}", e.message));
             }
         };
         let head: RemoteHead = match serde_json::from_value(head_val) {
             Ok(h) => h,
             Err(e) => {
-                close_provider(services, &opened);
+                close_provider(rt, &opened);
                 return Err(format!("sync provider `{provider_id}` returned malformed head: {e}"));
             }
         };
@@ -767,22 +857,22 @@ pub fn sync_round(
         }
         if state.scope != current_scope.all_names() {
             let _ = sync_hook(
-                services,
+                rt,
                 "sync.scope.changed",
                 json!({"provider": provider_id, "from": state.scope, "to": current_scope.all_names()}),
             );
             final_state.scope = current_scope.all_names();
         }
         state.scope = current_scope.all_names();
-        let cats = category_roots(services, &current_scope);
+        let cats = category_roots(rt, &current_scope);
         let (local_map, local_unreadable) =
-            scan_local(services, &root, &current_scope, &cats, clean_api);
+            scan_local(rt, &root, &current_scope, &cats, clean_api);
         // Validate remote entries.
         let mut remote_map: HashMap<String, Entry> = HashMap::new();
         let mut remote_unreadable = head.unreadable.clone();
         for e in &head.entries {
             if !tarpi_sync_core::valid_path(&e.path) {
-                close_provider(services, &opened);
+                close_provider(rt, &opened);
                 return Err(format!(
                     "sync provider `{provider_id}` returned an invalid remote path `{}`",
                     e.path
@@ -804,11 +894,11 @@ pub fn sync_round(
             && !head.revision.is_empty()
         {
             let _ = sync_hook(
-                services,
+                rt,
                 "sync.error",
                 json!({"provider": provider_id, "error": "remote lists no scoped files but base is non-empty"}),
             );
-            close_provider(services, &opened);
+            close_provider(rt, &opened);
             return Err("the remote repository lists no scoped files, but this device has synced files before; nothing is deleted (check the repository/branch and .item-settings)".into());
         }
         let mut skip: HashSet<String> = local_unreadable.into_iter().collect();
@@ -830,11 +920,11 @@ pub fn sync_round(
                     && !skip.contains(a.path())
             })
             .collect();
-        let actions = match apply_plan_filter(services, actions) {
+        let actions = match apply_plan_filter(rt, actions) {
             Ok(a) => a,
             Err(e) => {
-                let _ = sync_hook(services, "sync.error", json!({"provider": provider_id, "error": e}));
-                close_provider(services, &opened);
+                let _ = sync_hook(rt, "sync.error", json!({"provider": provider_id, "error": e}));
+                close_provider(rt, &opened);
                 return Err(e);
             }
         };
@@ -857,11 +947,11 @@ pub fn sync_round(
         }
         fetch_paths.sort();
         fetch_paths.dedup();
-        let remote_bytes = match fetch_remote(services, &opened, &head.revision, &fetch_paths) {
+        let remote_bytes = match fetch_remote(rt, &opened, &head.revision, &fetch_paths) {
             Ok(m) => m,
             Err(e) => {
-                let _ = sync_hook(services, "sync.error", json!({"provider": provider_id, "error": e}));
-                close_provider(services, &opened);
+                let _ = sync_hook(rt, "sync.error", json!({"provider": provider_id, "error": e}));
+                close_provider(rt, &opened);
                 return Err(e);
             }
         };
@@ -895,8 +985,8 @@ pub fn sync_round(
                         crate::mirror::merge_sync_bytes(&p, local_bytes.as_deref(), remote, clean_api)
                     };
                     if let Err(e) = tarpi_sync_core::write_atomic(&local_old, &new_bytes) {
-                        let _ = sync_hook(services, "sync.error", json!({"provider": provider_id, "error": e.to_string()}));
-                        close_provider(services, &opened);
+                        let _ = sync_hook(rt, "sync.error", json!({"provider": provider_id, "error": e.to_string()}));
+                        close_provider(rt, &opened);
                         return Err(format!("writing {p}: {e}"));
                     }
                     touched.insert(p.clone());
@@ -910,8 +1000,14 @@ pub fn sync_round(
                 }
                 (Action::Push(_), SyncMode::Once | SyncMode::Push) => {
                     let fs = local_fs_path(&root, &p, &cats);
-                    let bytes = std::fs::read(&fs).map_err(|e| format!("reading {p}: {e}"))?;
-                    let clean = cleaned_bytes(services, &cats, &p, &bytes, clean_api);
+                    let bytes = match std::fs::read(&fs) {
+                        Ok(b) => b,
+                        Err(e) => {
+                            close_provider(rt, &opened);
+                            return Err(format!("reading {p}: {e}"));
+                        }
+                    };
+                    let clean = cleaned_bytes(rt, &cats, &p, &bytes, clean_api);
                     puts.push((p.clone(), clean));
                     touched.insert(p.clone());
                     pushed_count += 1;
@@ -934,7 +1030,7 @@ pub fn sync_round(
                     }
                     let new_bytes = if category_for(&cats, &p).is_some() {
                         if let Some(merged) = category_merge(
-                            services,
+                            rt,
                             &cats,
                             &p,
                             local_bytes.as_deref(),
@@ -948,11 +1044,13 @@ pub fn sync_round(
                     } else {
                         crate::mirror::merge_sync_bytes(&p, local_bytes.as_deref(), remote, clean_api)
                     };
-                    tarpi_sync_core::write_atomic(&fs, &new_bytes)
-                        .map_err(|e| format!("writing {p}: {e}"))?;
+                    if let Err(e) = tarpi_sync_core::write_atomic(&fs, &new_bytes) {
+                        close_provider(rt, &opened);
+                        return Err(format!("writing {p}: {e}"));
+                    }
                     touched.insert(p.clone());
                     conflict_count += 1;
-                    let _ = sync_hook(services, "sync.conflict", json!({"path": p, "resolution": "pull"}));
+                    let _ = sync_hook(rt, "sync.conflict", json!({"path": p, "resolution": "pull"}));
                 }
                 (Action::ConflictPush(_), SyncMode::Once | SyncMode::Push) => {
                     let Some(remote) = remote_bytes.get(&p) else {
@@ -965,12 +1063,12 @@ pub fn sync_round(
                     }
                     let clean = local_bytes
                         .as_deref()
-                        .map(|b| cleaned_bytes(services, &cats, &p, b, clean_api))
+                        .map(|b| cleaned_bytes(rt, &cats, &p, b, clean_api))
                         .unwrap_or_default();
                     puts.push((p.clone(), clean));
                     touched.insert(p.clone());
                     conflict_count += 1;
-                    let _ = sync_hook(services, "sync.conflict", json!({"path": p, "resolution": "push"}));
+                    let _ = sync_hook(rt, "sync.conflict", json!({"path": p, "resolution": "push"}));
                 }
                 _ => {}
             }
@@ -979,11 +1077,11 @@ pub fn sync_round(
         let mut need_retry = false;
         if !puts.is_empty() || !deletes.is_empty() {
             if let tarpi_plugin_protocol::HookOutcome::Cancel { reason } = sync_hook(
-                services,
+                rt,
                 "sync.push.before",
                 json!({"provider": provider_id, "paths": puts.iter().map(|(p, _)| p.clone()).collect::<Vec<_>>(), "deletes": deletes}),
             ) {
-                close_provider(services, &opened);
+                close_provider(rt, &opened);
                 return Err(reason);
             }
             let payload = json!({
@@ -992,8 +1090,7 @@ pub fn sync_round(
                 "puts": puts.iter().map(|(p, b)| json!({"path": p, "bytes": b, "mtime": 0})).collect::<Vec<_>>(),
                 "deletes": deletes,
             });
-            let val = match worker_call(
-                services,
+            let val = match rt.worker_call(
                 &opened.plugin_id,
                 "sync.commit",
                 payload,
@@ -1001,15 +1098,15 @@ pub fn sync_round(
             ) {
                 Ok(v) => v,
                 Err(e) => {
-                    let _ = sync_hook(services, "sync.error", json!({"provider": provider_id, "error": e.message}));
-                    close_provider(services, &opened);
+                    let _ = sync_hook(rt, "sync.error", json!({"provider": provider_id, "error": e.message}));
+                    close_provider(rt, &opened);
                     return Err(format!("sync commit failed: {}", e.message));
                 }
             };
             let outcome: CommitOutcome = match serde_json::from_value(val) {
                 Ok(o) => o,
                 Err(e) => {
-                    close_provider(services, &opened);
+                    close_provider(rt, &opened);
                     return Err(format!("sync.commit reply: {e}"));
                 }
             };
@@ -1018,20 +1115,20 @@ pub fn sync_round(
                     if let Some(r) = revision {
                         new_revision = r;
                     }
-                    let _ = sync_hook(services, "sync.push.after", json!({"provider": provider_id, "revision": new_revision}));
+                    let _ = sync_hook(rt, "sync.push.after", json!({"provider": provider_id, "revision": new_revision}));
                 }
                 CommitOutcome::Conflict { revision } => {
                     let _ = revision;
                     if attempt < 3 {
                         need_retry = true;
                     } else {
-                        close_provider(services, &opened);
+                        close_provider(rt, &opened);
                         return Err("sync push kept conflicting with another device after 3 attempts; local changes are kept".into());
                     }
                 }
                 CommitOutcome::Failed { message, .. } => {
-                    let _ = sync_hook(services, "sync.error", json!({"provider": provider_id, "error": message}));
-                    close_provider(services, &opened);
+                    let _ = sync_hook(rt, "sync.error", json!({"provider": provider_id, "error": message}));
+                    close_provider(rt, &opened);
                     return Err(format!("sync provider failed: {message}"));
                 }
             }
@@ -1041,7 +1138,7 @@ pub fn sync_round(
         }
         // Update base for touched paths from the resulting local state.
         if !touched.is_empty() {
-            let (post_local, _) = scan_local(services, &root, &current_scope, &cats, clean_api);
+            let (post_local, _) = scan_local(rt, &root, &current_scope, &cats, clean_api);
             for p in &touched {
                 match post_local.get(p) {
                     Some(e) => {
@@ -1056,7 +1153,7 @@ pub fn sync_round(
         final_state.provider = Some(provider_id.to_string());
         final_state.revision = Some(new_revision.clone());
         if let Err(e) = final_state.save(&opened.state_dir) {
-            close_provider(services, &opened);
+            close_provider(rt, &opened);
             return Err(format!("saving sync state: {e}"));
         }
         stats.pulled += pulled_count;
@@ -1067,12 +1164,12 @@ pub fn sync_round(
         stats.revision = new_revision;
         stats.scope_names = current_scope.all_names();
         let _ = sync_hook(
-            services,
+            rt,
             "sync.round.after",
             json!({"provider": provider_id, "stats": {"pulled": stats.pulled, "pushed": stats.pushed, "deleted": stats.deleted, "conflicts": stats.conflicts}}),
         );
-        let _ = sync_hook(services, "sync.session.after", json!({"provider": provider_id}));
-        close_provider(services, &opened);
+        let _ = sync_hook(rt, "sync.session.after", json!({"provider": provider_id}));
+        close_provider(rt, &opened);
         return Ok(stats);
     }
 }
@@ -1080,6 +1177,7 @@ pub fn sync_round(
 /// Set the provider-wide scope (`.item-settings` for Git).
 pub fn set_items(
     services: &Arc<Services>,
+    rt: &mut SyncRuntime,
     cfg: &FileConfig,
     provider_id: &str,
     names: &[String],
@@ -1088,23 +1186,23 @@ pub fn set_items(
         return Err("sync provider `server` uses `sync.server.items` in config.yaml".into());
     }
     let scope = Scope::parse(names)?;
-    let opened = open_provider(services, cfg, provider_id, "sync", None, None)?;
+    let opened = open_provider(services, rt, cfg, provider_id, "sync", None, None)?;
     if !opened.session.capabilities.set_scope {
-        close_provider(services, &opened);
+        close_provider(rt, &opened);
         return Err(format!(
             "sync provider `{provider_id}` does not support set_scope/.item-settings"
         ));
     }
     let all = scope.all_names();
-    let res = worker_call(
-        services,
-        &opened.plugin_id,
-        "sync.set_scope",
-        json!({"session_token": opened.session.session_token, "scope": all}),
-        60_000,
-    )
-    .map_err(|e| e.message);
-    close_provider(services, &opened);
+    let res = rt
+        .worker_call(
+            &opened.plugin_id,
+            "sync.set_scope",
+            json!({"session_token": opened.session.session_token, "scope": all}),
+            60_000,
+        )
+        .map_err(|e| e.message);
+    close_provider(rt, &opened);
     res?;
     Ok(all)
 }
@@ -1169,6 +1267,7 @@ pub async fn run_cli(services: Arc<Services>, compat_provider: Option<&str>, res
     if !provider_available(&services, &provider) {
         anyhow::bail!("{}", missing_provider_guidance(&provider));
     }
+    let mut rt = SyncRuntime::locked(&services);
     if let Some(items) = set_items {
         let names: Vec<String> = items
             .split(|c: char| c == ',' || c.is_whitespace())
@@ -1177,31 +1276,29 @@ pub async fn run_cli(services: Arc<Services>, compat_provider: Option<&str>, res
             .map(str::to_string)
             .collect();
         let scope = Scope::parse(&names).map_err(|e| anyhow::anyhow!("--set-items: {e}"))?;
-        let opened = open_provider(&services, &cfg, &provider, "sync", None, None)
+        let opened = open_provider(&services, &mut rt, &cfg, &provider, "sync", None, None)
             .map_err(|e| anyhow::anyhow!(e))?;
         if !opened.session.capabilities.set_scope {
-            close_provider(&services, &opened);
+            close_provider(&mut rt, &opened);
             anyhow::bail!("sync provider `{provider}` does not support set_scope/.item-settings");
         }
         let all = scope.all_names();
-        let res = worker_call(
-            &services,
+        let res = rt.worker_call(
             &opened.plugin_id,
             "sync.set_scope",
             json!({"session_token": opened.session.session_token, "scope": all}),
             60_000,
         )
         .map_err(|e| anyhow::anyhow!(e.message));
-        close_provider(&services, &opened);
+        close_provider(&mut rt, &opened);
         res?;
         println!("sync items saved: {}", if all.is_empty() { "(nothing)".to_string() } else { all.join(", ") });
         return Ok(());
     }
     if status {
-        let opened = open_provider(&services, &cfg, &provider, "sync", None, None)
+        let opened = open_provider(&services, &mut rt, &cfg, &provider, "sync", None, None)
             .map_err(|e| anyhow::anyhow!(e))?;
-        let status_val = worker_call(
-            &services,
+        let status_val = rt.worker_call(
             &opened.plugin_id,
             "sync.status",
             json!({"session_token": opened.session.session_token}),
@@ -1238,10 +1335,10 @@ pub async fn run_cli(services: Arc<Services>, compat_provider: Option<&str>, res
         for w in &opened.warnings {
             eprintln!("warning: {w}");
         }
-        close_provider(&services, &opened);
+        close_provider(&mut rt, &opened);
         return Ok(());
     }
-    let stats = sync_round(&services, &cfg, &provider, mode, None, "sync", None)
+    let stats = sync_round(&services, &mut rt, &cfg, &provider, mode, None, "sync", None)
         .map_err(|e| anyhow::anyhow!(e))?;
     for w in &stats.warnings {
         eprintln!("warning: {w}");
@@ -1251,47 +1348,64 @@ pub async fn run_cli(services: Arc<Services>, compat_provider: Option<&str>, res
 }
 
 /// Expose provider/scope/status for host operations.
+#[allow(dead_code)]
 pub fn providers_json(services: &Services) -> Value {
+    let mut rt = SyncRuntime::locked(services);
+    providers_json_with(&mut rt)
+}
+
+pub fn providers_json_with(rt: &mut SyncRuntime) -> Value {
     let mut list = vec![json!({"id": "server", "label": "Server", "builtin": true, "capabilities": {"set_scope": false, "status": true, "pull": true, "push": true}})];
-    if let Some(rt) = services.plugin_runtime() {
-        let g = rt.lock().unwrap_or_else(|e| e.into_inner());
-        for (idx, p) in g.runtime.sync_providers() {
-            let _ = idx;
-            list.push(json!({
-                "id": p.id,
-                "label": p.label,
-                "description": p.description,
-                "builtin": false,
-                "capabilities": p.capabilities,
-            }));
-        }
+    for p in rt.sync_providers() {
+        list.push(json!({
+            "id": p.id,
+            "label": p.label,
+            "description": p.description,
+            "builtin": false,
+            "capabilities": p.capabilities,
+        }));
     }
     Value::Array(list)
 }
 
+#[allow(dead_code)]
 pub fn status_json(services: &Services, cfg: &FileConfig, provider_id: Option<&str>) -> Value {
+    let mut rt = SyncRuntime::locked(services);
+    status_json_with(services, &mut rt, cfg, provider_id)
+}
+
+pub fn status_json_with(
+    services: &Services,
+    rt: &mut SyncRuntime,
+    cfg: &FileConfig,
+    provider_id: Option<&str>,
+) -> Value {
     let sync_cfg = cfg.sync();
     let id = provider_id
         .map(str::to_string)
         .unwrap_or_else(|| sync_cfg.use_provider.clone());
+    let available = if id == "server" {
+        true
+    } else {
+        rt.find_sync_provider_plugin(&id).is_some()
+    };
     let mut out = json!({
         "provider": id,
         "mode": sync_cfg.use_provider,
-        "available": provider_available(services, &id),
+        "available": available,
         "scope": sync_cfg.items,
     });
     if id == "server" {
         out["status"] = json!({"lines": ["server provider is built into tarpi serve/connect"]});
         return out;
     }
-    if !provider_available(services, &id) {
+    if !available {
         out["error"] = json!(missing_provider_guidance(&id));
         return out;
     }
-    match open_provider(services, cfg, &id, "sync", None, None) {
+    match open_provider(services, rt, cfg, &id, "sync", None, None) {
         Ok(opened) => {
-            let st = worker_call(
-                services,
+            let st = rt.worker_call(
                 &opened.plugin_id,
                 "sync.status",
                 json!({"session_token": opened.session.session_token}),
@@ -1305,7 +1419,7 @@ pub fn status_json(services: &Services, cfg: &FileConfig, provider_id: Option<&s
             }
             out["workspace_key"] = json!(opened.workspace_key);
             out["session"] = json!({"capabilities": opened.session.capabilities, "interval_secs": opened.session.interval_secs});
-            close_provider(services, &opened);
+            close_provider(rt, &opened);
         }
         Err(e) => out["error"] = json!(e),
     }
@@ -1319,15 +1433,15 @@ pub fn prepare_connect_copy(
     cfg: &FileConfig,
     provider_id: &str,
 ) -> Result<(PathBuf, PathBuf, BTreeMap<String, String>, Value), String> {
-    let plugin_id = find_provider_plugin(services, provider_id)
+    let mut rt = SyncRuntime::locked(services);
+    let plugin_id = find_provider_plugin(&mut rt, provider_id)
         .ok_or_else(|| missing_provider_guidance(provider_id))?;
     let config = config_value(cfg, provider_id);
     let local = local_dir(services)?;
     let mut paths: BTreeMap<String, String> = BTreeMap::new();
     paths.insert("local".into(), local.to_string_lossy().into_owned());
     paths.insert("data_root".into(), local.to_string_lossy().into_owned());
-    let prep_val = worker_call(
-        services,
+    let prep_val = rt.worker_call(
         &plugin_id,
         "sync.prepare",
         serde_json::to_value(SyncPrepRequest {
@@ -1402,10 +1516,14 @@ pub async fn start_background(
     let provider = provider_id.to_string();
     let announce_copy = announce;
     // Probe once synchronously so install/config errors are visible now.
-    let opened = open_provider(&services, &cfg, &provider, "background", None, None)
-        .map_err(|e| anyhow::anyhow!(e))?;
-    let interval = opened.session.interval_secs.unwrap_or(60).max(1);
-    close_provider(&services, &opened);
+    let interval = {
+        let mut rt = SyncRuntime::locked(&services);
+        let opened = open_provider(&services, &mut rt, &cfg, &provider, "background", None, None)
+            .map_err(|e| anyhow::anyhow!(e))?;
+        let interval = opened.session.interval_secs.unwrap_or(60).max(1);
+        close_provider(&mut rt, &opened);
+        interval
+    };
     let handle = services
         .spawn_service_handle(async move {
             loop {
@@ -1413,7 +1531,10 @@ pub async fn start_background(
                     let services = services_bg.clone();
                     let cfg = cfg.clone();
                     let provider = provider.clone();
-                    move || sync_round(&services, &cfg, &provider, SyncMode::Once, None, "background", None)
+                    move || {
+                        let mut rt = SyncRuntime::locked(&services);
+                        sync_round(&services, &mut rt, &cfg, &provider, SyncMode::Once, None, "background", None)
+                    }
                 })
                 .await;
                 if announce_copy {
@@ -1561,8 +1682,8 @@ pub fn clean_category_bytes(services: &Services, rel: &str, bytes: &[u8]) -> Vec
     if !exists || !clean {
         return bytes.to_vec();
     }
-    let Ok(val) = worker_call(
-        services,
+    let mut rt = SyncRuntime::locked(services);
+    let Ok(val) = rt.worker_call(
         &id,
         "sync.category.clean",
         json!({"category": cat, "bytes": bytes}),

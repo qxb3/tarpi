@@ -183,12 +183,11 @@ mod tests {
             .join("../../docs/plugins/reference");
         for (name, text) in super::all() {
             let path = dir.join(name);
-            if path.exists() {
-                let on_disk = std::fs::read_to_string(&path)
-                    .unwrap()
-                    .replace("\r\n", "\n");
-                assert_eq!(on_disk, text, "generated reference drift: {}", path.display());
-            }
+            assert!(path.exists(), "missing generated reference file: {}", path.display());
+            let on_disk = std::fs::read_to_string(&path)
+                .unwrap()
+                .replace("\r\n", "\n");
+            assert_eq!(on_disk, text, "generated reference drift: {}", path.display());
         }
     }
 }

@@ -31,7 +31,7 @@ impl Default for WorkerLimits {
 /// Shared cancellation flags addressable from worker callbacks.
 #[derive(Clone, Default)]
 pub struct CancelRegistry {
-    inner: Arc<Mutex<HashMap<u64, Arc<AtomicBool>>>>,
+    inner: Arc<Mutex<HashMap<u64, (Arc<AtomicBool>, String)>>>,
     next: Arc<AtomicU64>,
 }
 
@@ -41,17 +41,21 @@ impl CancelRegistry {
     }
 
     pub fn register(&self) -> (u64, Arc<AtomicBool>) {
+        self.register_for("")
+    }
+
+    pub fn register_for(&self, plugin_id: &str) -> (u64, Arc<AtomicBool>) {
         let token = self.next.fetch_add(1, Ordering::Relaxed) + 1;
         let flag = Arc::new(AtomicBool::new(false));
         self.inner
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .insert(token, flag.clone());
+            .insert(token, (flag.clone(), plugin_id.to_string()));
         (token, flag)
     }
 
     pub fn cancel(&self, token: u64) {
-        if let Some(flag) = self
+        if let Some((flag, _)) = self
             .inner
             .lock()
             .unwrap_or_else(|e| e.into_inner())
@@ -61,12 +65,22 @@ impl CancelRegistry {
         }
     }
 
+    /// Mark every in-flight worker token belonging to this plugin cancelled.
+    pub fn cancel_plugin(&self, plugin_id: &str) {
+        let map = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        for (flag, owner) in map.values() {
+            if owner == plugin_id {
+                flag.store(true, Ordering::SeqCst);
+            }
+        }
+    }
+
     pub fn is_cancelled(&self, token: u64) -> bool {
         self.inner
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .get(&token)
-            .map(|f| f.load(Ordering::SeqCst))
+            .map(|(f, _)| f.load(Ordering::SeqCst))
             .unwrap_or(false)
     }
 
@@ -93,6 +107,7 @@ pub struct WorkerPool {
     cancel: CancelRegistry,
     state: Arc<Mutex<PoolState>>,
     quarantines: Arc<Mutex<Vec<(String, String)>>>,
+    has_quarantines: Arc<AtomicBool>,
 }
 
 impl WorkerPool {
@@ -102,6 +117,7 @@ impl WorkerPool {
             cancel: CancelRegistry::new(),
             state: Arc::new(Mutex::new(PoolState::default())),
             quarantines: Arc::new(Mutex::new(Vec::new())),
+            has_quarantines: Arc::new(AtomicBool::new(false)),
         }
     }
 
@@ -135,7 +151,14 @@ impl WorkerPool {
     }
 
     pub fn take_quarantines(&self) -> Vec<(String, String)> {
-        std::mem::take(&mut *self.quarantines.lock().unwrap_or_else(|e| e.into_inner()))
+        if !self.has_quarantines.swap(false, Ordering::AcqRel) {
+            return Vec::new();
+        }
+        let out = std::mem::take(&mut *self.quarantines.lock().unwrap_or_else(|e| e.into_inner()));
+        if !out.is_empty() {
+            self.has_quarantines.store(true, Ordering::Release);
+        }
+        out
     }
 
     pub fn spawn(
@@ -162,7 +185,7 @@ impl WorkerPool {
             st.in_flight.insert(plugin_id.to_string(), n + 1);
             st.spawned += 1;
         }
-        let (token, _flag) = self.cancel.register();
+        let (token, _flag) = self.cancel.register_for(plugin_id);
         let deadline = deadline_ms.unwrap_or(self.limits.default_deadline_ms);
         let request = WorkerRequest {
             op: op_name.to_string(),
@@ -180,9 +203,35 @@ impl WorkerPool {
         let pid = plugin_id.to_string();
         let state = self.state.clone();
         let cancel = self.cancel.clone();
-        std::thread::Builder::new()
+        struct Cleanup {
+            state: Arc<Mutex<PoolState>>,
+            cancel: CancelRegistry,
+            token: u64,
+            plugin_id: String,
+            completed: bool,
+        }
+        impl Drop for Cleanup {
+            fn drop(&mut self) {
+                self.cancel.remove(self.token);
+                let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+                if let Some(n) = st.in_flight.get_mut(&self.plugin_id) {
+                    *n = n.saturating_sub(1);
+                }
+                if self.completed {
+                    st.completed += 1;
+                }
+            }
+        }
+        let spawned = std::thread::Builder::new()
             .name(format!("tarpi-plugin-{pid}"))
             .spawn(move || {
+                let mut cleanup = Cleanup {
+                    state: state.clone(),
+                    cancel: cancel.clone(),
+                    token,
+                    plugin_id: pid.clone(),
+                    completed: false,
+                };
                 let result = match serde_json::to_value(&request) {
                     Ok(v) => instance.dispatch(op::WORKER, &v),
                     Err(e) => Err(PluginError::new(
@@ -190,28 +239,22 @@ impl WorkerPool {
                         format!("encode worker request: {e}"),
                     )),
                 };
-                cancel.remove(token);
-                {
-                    let mut st = state.lock().unwrap_or_else(|e| e.into_inner());
-                    if let Some(n) = st.in_flight.get_mut(&pid) {
-                        *n = n.saturating_sub(1);
-                    }
-                    if result.is_ok() {
-                        st.completed += 1;
-                    }
-                }
+                cleanup.completed = result.is_ok();
                 let _ = tx.send(result);
-            })
-            .map_err(|e| {
-                let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
-                if let Some(n) = st.in_flight.get_mut(plugin_id) {
-                    *n = n.saturating_sub(1);
-                }
-                PluginError::new(
-                    error_code::UNAVAILABLE,
-                    format!("cannot spawn worker thread: {e}"),
-                )
-            })?;
+                drop(cleanup);
+            });
+        if let Err(e) = spawned {
+            self.cancel.remove(token);
+            let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(n) = st.in_flight.get_mut(plugin_id) {
+                *n = n.saturating_sub(1);
+            }
+            st.spawned = st.spawned.saturating_sub(1);
+            return Err(PluginError::new(
+                error_code::UNAVAILABLE,
+                format!("cannot spawn worker thread: {e}"),
+            ));
+        }
         Ok(WorkerHandle {
             plugin_id: plugin_id.to_string(),
             token,
@@ -221,6 +264,7 @@ impl WorkerPool {
             cancel: self.cancel.clone(),
             state: self.state.clone(),
             quarantines: self.quarantines.clone(),
+            has_quarantines: self.has_quarantines.clone(),
             abandoned_limit: self.limits.abandoned_limit,
             finished: false,
             abandoned_flag: false,
@@ -251,6 +295,7 @@ pub struct WorkerHandle {
     cancel: CancelRegistry,
     state: Arc<Mutex<PoolState>>,
     quarantines: Arc<Mutex<Vec<(String, String)>>>,
+    has_quarantines: Arc<AtomicBool>,
     abandoned_limit: usize,
     finished: bool,
     abandoned_flag: bool,
@@ -304,16 +349,22 @@ impl WorkerHandle {
                 self.finished = true;
                 r
             }
-            Err(RecvTimeoutError::Timeout) => {
-                self.mark_abandoned();
-                Err(PluginError::new(
-                    error_code::TIMEOUT,
-                    format!(
-                        "worker op for plugin `{}` timed out after {} ms",
-                        self.plugin_id, self.deadline
-                    ),
-                ))
-            }
+            Err(RecvTimeoutError::Timeout) => match self.rx.try_recv() {
+                Ok(r) => {
+                    self.finished = true;
+                    r
+                }
+                Err(_) => {
+                    self.mark_abandoned();
+                    Err(PluginError::new(
+                        error_code::TIMEOUT,
+                        format!(
+                            "worker op for plugin `{}` timed out after {} ms",
+                            self.plugin_id, self.deadline
+                        ),
+                    ))
+                }
+            },
             Err(RecvTimeoutError::Disconnected) => {
                 self.finished = true;
                 Err(PluginError::new(
@@ -363,6 +414,7 @@ impl WorkerHandle {
             let mut q = self.quarantines.lock().unwrap_or_else(|e| e.into_inner());
             if !q.iter().any(|(id, _)| id == &self.plugin_id) {
                 q.push((self.plugin_id.clone(), reason));
+                self.has_quarantines.store(true, Ordering::Release);
             }
         }
     }

@@ -24,6 +24,18 @@ fn with_session<R>(
     Some(f(&mut guard, app))
 }
 
+fn has_hook(app: &mut App, hook: &str) -> bool {
+    app.runtime
+        .services
+        .plugin_runtime()
+        .is_some_and(|rt| {
+            rt.lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .runtime
+                .has_hook(hook)
+        })
+}
+
 /// `composer.submit.before` filter. Frontend plugins see the draft before
 /// command parsing and before the message is pushed.
 pub fn submit_before(app: &mut App, text: &str) -> (bool, String, Option<Value>) {
@@ -216,12 +228,15 @@ pub fn dispatch_key_actions(app: &mut App, k: &KeyEvent) -> bool {
     if guard.runtime.active_plugin_count() == 0 {
         return false;
     }
+    let actions = guard.runtime.key_actions();
+    if actions.is_empty() {
+        return false;
+    }
     let surface = crate::plugins::session::active_surface(app);
     let overrides = crate::plugins::keybindings::load(app.runtime.services.plugins.dir());
     let builtin_bound = crate::keybinds::ACTIONS
         .iter()
         .any(|d| app.keybinds().matches(d.action, k));
-    let actions = guard.runtime.key_actions();
     let mut chosen: Option<(String, String)> = None;
     for (id, reg) in actions {
         let context_ok = match reg.context.as_str() {
@@ -261,7 +276,9 @@ pub fn dispatch_key_actions(app: &mut App, k: &KeyEvent) -> bool {
     };
     // action.before hook
     let hr = {
-        crate::plugins::session::publish_app_snapshot(&guard.bridge, app, &guard.runtime);
+        if guard.runtime.has_hook("action.before") {
+            crate::plugins::session::publish_app_snapshot(&guard.bridge, app, &guard.runtime);
+        }
         let ctx = guard.runtime.context();
         guard.runtime.run_hook(
             "action.before",
@@ -307,6 +324,7 @@ pub fn dispatch_key_actions(app: &mut App, k: &KeyEvent) -> bool {
         }
         Ok(HookOutcome::Cancel { reason }) => {
             app.show_status(reason, true);
+            guard.drain_commands(app);
             true
         }
         Ok(_) => false,
@@ -321,9 +339,13 @@ pub fn dispatch_key_actions(app: &mut App, k: &KeyEvent) -> bool {
 
 fn short_result(v: &Value) -> String {
     let s = v.to_string();
-    let mut out: String = s.chars().take(80).collect();
-    if s.chars().count() > 80 {
-        out.push('…');
+    let mut out = String::new();
+    for (i, ch) in s.chars().enumerate() {
+        if i >= 80 {
+            out.push('…');
+            break;
+        }
+        out.push(ch);
     }
     out
 }
@@ -368,20 +390,23 @@ pub struct GatewayResult {
 /// the event to hand to the host (None when consumed) plus the bubble event
 /// to notify after host dispatch.
 pub fn gateway_input(app: &mut App, ev: Event) -> GatewayResult {
-    // Fast path: with no active plugin no capture/bubble hook or UI hit test
-    // can run. Avoid protocol conversion and payload allocation on every key.
-    if app
+    // Fast path: only convert and dispatch when an active plugin actually
+    // registered a hook for this event family.
+    let Some(candidate_hook) = hook_for_terminal_event(&ev, false) else {
+        return GatewayResult {
+            event: Some(ev),
+            bubble_event: None,
+        };
+    };
+    let needs_hook = app
         .runtime
         .services
         .plugin_runtime()
-        .is_none_or(|rt| {
-            rt.lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .runtime
-                .active_plugin_count()
-                == 0
-        })
-    {
+        .is_some_and(|rt| {
+            let g = rt.lock().unwrap_or_else(|e| e.into_inner());
+            g.runtime.has_hook(candidate_hook)
+        });
+    if !needs_hook {
         return GatewayResult {
             event: Some(ev),
             bubble_event: None,
@@ -439,56 +464,76 @@ pub fn gateway_input(app: &mut App, ev: Event) -> GatewayResult {
 /// Notify bubble observers after the host handled an event (and did not
 /// consume it at the capture stage).
 pub fn gateway_bubble(app: &mut App, ev: &InputEvent) {
-    if app
+    let hook = hook_for_event(ev, true);
+    let has = app
         .runtime
         .services
         .plugin_runtime()
-        .is_none_or(|rt| {
+        .is_some_and(|rt| {
             rt.lock()
                 .unwrap_or_else(|e| e.into_inner())
                 .runtime
-                .active_plugin_count()
-                == 0
-        })
-    {
+                .has_hook(hook)
+        });
+    if !has {
         return;
     }
-    let hook = hook_for_event(ev, true);
     let _ = with_session(app, |session, app| {
-        let _ = session.run_input_hooks(ev, &hook, app);
+        let _ = session.run_input_hooks(ev, hook, app);
     });
 }
 
-fn hook_for_event(ev: &InputEvent, bubble: bool) -> String {
+fn hook_for_event(ev: &InputEvent, bubble: bool) -> &'static str {
     match ev {
         InputEvent::Key { .. } => {
             if bubble {
-                "input.key.bubble".to_string()
+                "input.key.bubble"
             } else {
-                "input.key.capture".to_string()
+                "input.key.capture"
             }
         }
         InputEvent::Mouse { kind, .. } => match kind.as_str() {
-            "moved" | "hover" => "input.hover".to_string(),
-            "drag" => "input.drag".to_string(),
-            "up" => "input.release".to_string(),
+            "moved" | "hover" => "input.hover",
+            "drag" => "input.drag",
+            "up" => "input.release",
             _ => {
                 if bubble {
-                    "input.mouse.bubble".to_string()
+                    "input.mouse.bubble"
                 } else {
-                    "input.mouse.capture".to_string()
+                    "input.mouse.capture"
                 }
             }
         },
         InputEvent::Paste { .. } => {
             if bubble {
-                "input.paste.bubble".to_string()
+                "input.paste.bubble"
             } else {
-                "input.paste.capture".to_string()
+                "input.paste.capture"
             }
         }
-        InputEvent::Resize { .. } => "input.resize".to_string(),
-        InputEvent::Focus { .. } => "input.focus".to_string(),
+        InputEvent::Resize { .. } => "input.resize",
+        InputEvent::Focus { .. } => "input.focus",
+    }
+}
+
+fn hook_for_terminal_event(ev: &Event, bubble: bool) -> Option<&'static str> {
+    match ev {
+        Event::Key(_) => Some(if bubble { "input.key.bubble" } else { "input.key.capture" }),
+        Event::Mouse(m) => Some(match m.kind {
+            MouseEventKind::Moved => "input.hover",
+            MouseEventKind::Drag(_) => "input.drag",
+            MouseEventKind::Up(_) => "input.release",
+            _ => {
+                if bubble {
+                    "input.mouse.bubble"
+                } else {
+                    "input.mouse.capture"
+                }
+            }
+        }),
+        Event::Paste(_) => Some(if bubble { "input.paste.bubble" } else { "input.paste.capture" }),
+        Event::Resize(_, _) => Some("input.resize"),
+        Event::FocusGained | Event::FocusLost => Some("input.focus"),
     }
 }
 
@@ -854,6 +899,9 @@ pub fn generation_request_before(
     app: &mut App,
     direct: &mut crate::conn::DirectRequest,
 ) -> Result<(), String> {
+    if !has_hook(app, "generation.request.before") {
+        return Ok(());
+    }
     let payload = json!({
         "kind": direct.conn.kind,
         "connection": direct.conn.name,
@@ -1042,7 +1090,6 @@ pub fn tool_call_before(
     call: &crate::tools::ToolCall,
     context: &Value,
 ) -> ToolBefore {
-    let payload = json!({"call": call_json(call), "context": context});
     let hr = {
         let Some(rt) = app.runtime.services.plugin_runtime() else {
             return ToolBefore::Call(call.clone());
@@ -1051,6 +1098,7 @@ pub fn tool_call_before(
         if !g.runtime.has_hook("tool.call.before") {
             return ToolBefore::Call(call.clone());
         }
+        let payload = json!({"call": call_json(call), "context": context});
         g.run_hook_on_app(app, "tool.call.before", payload)
     };
     match hr.outcome {
@@ -1151,6 +1199,9 @@ pub fn tool_call_after(
     content: &str,
     is_error: bool,
 ) {
+    if !has_hook(app, "tool.call.after") {
+        return;
+    }
     let _ = with_session(app, |session, app| {
         let _ = session.run_hook_on_app(
             app,

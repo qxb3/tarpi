@@ -101,10 +101,11 @@ pub fn find_provider(
 }
 
 pub fn kind_available(services: &Services, kind: ConnectionKind) -> bool {
-    kind == ConnectionKind::Api || !active_providers(services).is_empty() && {
-        let kw = kind_wire(kind);
-        active_providers(services).iter().any(|p| p.kind == kw)
+    if kind == ConnectionKind::Api {
+        return true;
     }
+    let kw = kind_wire(kind);
+    active_providers(services).iter().any(|p| p.kind == kw)
 }
 
 pub fn available_runtimes(services: &Services) -> Vec<OnnxRuntime> {
@@ -127,7 +128,8 @@ pub fn missing_reason(services: &Services, c: &crate::embeddings::EmbeddingConne
     match c.kind {
         ConnectionKind::Api => None,
         ConnectionKind::LocalM2v => {
-            if find_provider(services, c.kind, None).is_some() {
+            let active = active_providers(services);
+            if active.iter().any(|p| p.kind == "local_m2v") {
                 None
             } else {
                 let hint = provider_hint(c.kind, OnnxRuntime::Tract);
@@ -138,11 +140,12 @@ pub fn missing_reason(services: &Services, c: &crate::embeddings::EmbeddingConne
             }
         }
         ConnectionKind::LocalOnnx => {
-            if find_provider(services, c.kind, Some(c.runtime)).is_some() {
+            let active = active_providers(services);
+            let wanted = runtime_wire(c.runtime);
+            if active.iter().any(|p| p.kind == "local_onnx" && p.runtime == wanted) {
                 None
             } else {
                 let hint = provider_hint(c.kind, c.runtime);
-                let active = active_providers(services);
                 let loaded: Vec<&str> = active
                     .iter()
                     .filter(|p| p.kind == "local_onnx")
@@ -155,8 +158,7 @@ pub fn missing_reason(services: &Services, c: &crate::embeddings::EmbeddingConne
                 };
                 let member = hint.rsplit('/').next().unwrap_or(hint);
                 Some(format!(
-                    "LocalOnnx runtime {} is not loaded: install and enable plugin {hint} (`tarpi plugin add qxb3/tarpi-plugins`, select {member}){extra}",
-                    runtime_wire(c.runtime)
+                    "LocalOnnx runtime {wanted} is not loaded: install and enable plugin {hint} (`tarpi plugin add qxb3/tarpi-plugins`, select {member}){extra}"
                 ))
             }
         }

@@ -7,7 +7,7 @@ use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use tarpi_plugin_host::{LoadOptions, PluginRuntime, ToggleOutcome};
 use tarpi_plugin_protocol::{
-    OperationResult, PluginError, PluginEvent, PluginRegistry,
+    HookOutcome, OperationResult, PluginError, PluginEvent, PluginRegistry,
 };
 
 use crate::app::App;
@@ -35,6 +35,9 @@ pub struct PluginSession {
     pub pending_modal: Option<(String, String)>,
     last_tick: Instant,
     started: bool,
+    schema_revision: u64,
+    pub base_theme: Option<crate::theme::Theme>,
+    pub last_overridden_theme: Option<crate::theme::Theme>,
 }
 
 impl PluginSession {
@@ -85,6 +88,7 @@ impl PluginSession {
         };
         let runtime = PluginRuntime::load(&plugins_dir, &registry, bridge.clone(), &opts);
         bridge.update_schemas(runtime.all_settings_schemas());
+        let schema_revision = runtime.schema_revision();
         let mut session = Self {
             bridge,
             runtime,
@@ -97,6 +101,9 @@ impl PluginSession {
             pending_modal: None,
             last_tick: Instant::now(),
             started: false,
+            schema_revision,
+            base_theme: None,
+            last_overridden_theme: None,
         };
         if gate_disabled {
             // A startup notice for the status line is picked up by the caller.
@@ -167,6 +174,13 @@ impl PluginSession {
         hook: &str,
         payload: Value,
     ) -> tarpi_plugin_host::HookResult {
+        if !self.runtime.has_hook(hook) {
+            return tarpi_plugin_host::HookResult {
+                outcome: HookOutcome::Pass,
+                payload,
+                changed_by: None,
+            };
+        }
         self.sync_context(app);
         publish_app_snapshot(&self.bridge, app, &self.runtime);
         let ctx = self.runtime.context();
@@ -330,7 +344,15 @@ impl PluginSession {
         for ev in self.bridge.take_posted() {
             self.runtime.deliver_event(ev);
         }
-        self.bridge.update_schemas(self.runtime.all_settings_schemas());
+        self.refresh_schemas_if_changed();
+    }
+
+    fn refresh_schemas_if_changed(&mut self) {
+        let rev = self.runtime.schema_revision();
+        if rev != self.schema_revision {
+            self.bridge.update_schemas(self.runtime.all_settings_schemas());
+            self.schema_revision = rev;
+        }
     }
 
     fn apply_effect(&mut self, app: &mut App, effect: HostEffect) {
@@ -453,18 +475,18 @@ impl PluginSession {
     pub fn set_plugin_enabled(&mut self, id: &str, enabled: bool) -> ToggleOutcome {
         self.runtime.sync_entry_enabled(id, enabled);
         let outcome = self.runtime.set_enabled(id, enabled);
-        self.bridge.update_schemas(self.runtime.all_settings_schemas());
+        self.refresh_schemas_if_changed();
         outcome
     }
 
     pub fn set_master_paused(&mut self, paused: bool) {
         self.runtime.set_master_paused(paused);
-        self.bridge.update_schemas(self.runtime.all_settings_schemas());
+        self.refresh_schemas_if_changed();
     }
 
     pub fn remove_loaded(&mut self, id: &str) -> bool {
         let removed = self.runtime.remove_loaded(id);
-        self.bridge.update_schemas(self.runtime.all_settings_schemas());
+        self.refresh_schemas_if_changed();
         removed
     }
 
@@ -484,6 +506,9 @@ impl PluginSession {
         hook: &str,
         app: &mut App,
     ) -> tarpi_plugin_protocol::InputDecision {
+        if !self.runtime.has_hook(hook) {
+            return tarpi_plugin_protocol::InputDecision::Pass;
+        }
         self.sync_context(app);
         publish_app_snapshot(&self.bridge, app, &self.runtime);
         let ctx = self.runtime.context();
@@ -700,6 +725,75 @@ mod tests {
 
         // Remaining queue empty after drain.
         assert!(session.bridge.take_commands().is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn queued_sync_operation_executes_while_session_lock_is_held() {
+        let dir = std::env::temp_dir().join(format!(
+            "tarpi-session-lockop-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let services = Arc::new(crate::services::Services::new_at(crate::config::StorageRoot::for_root(dir.clone())).unwrap());
+        let session = PluginSession::new(services.clone(), None);
+        let bridge = session.bridge.clone();
+        services.set_plugin_runtime(Arc::new(std::sync::Mutex::new(session)));
+        let chat = crate::chat::ChatState::new_empty("tarpi", "Tarpi", "lockop");
+        let mut app = App::for_test(serde_json::json!({}), crate::character::Character::default(), chat);
+        HostBridge::call(
+            &*bridge,
+            "org.example.x",
+            "ui",
+            "operation.invoke",
+            json!({"name":"sync.providers","input":{}}),
+        )
+        .unwrap();
+        let rt = services.plugin_runtime().unwrap();
+        let mut guard = rt.lock().unwrap();
+        guard.drain_commands(&mut app);
+        assert!(bridge.take_commands().is_empty());
+        drop(guard);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn hooks_without_listeners_skip_snapshot_publication() {
+        let dir = std::env::temp_dir().join(format!(
+            "tarpi-session-nohook-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let services = Arc::new(crate::services::Services::new_at(crate::config::StorageRoot::for_root(dir.clone())).unwrap());
+        let mut session = PluginSession::new(services, None);
+        let chat = crate::chat::ChatState::new_empty("tarpi", "Tarpi", "gate");
+        let mut app = App::for_test(serde_json::json!({}), crate::character::Character::default(), chat);
+        assert!(session.bridge.snapshot_value("app", None).is_null());
+        let hr = session.run_hook_on_app(&mut app, "composer.submit.before", json!({"text": "x"}));
+        assert!(matches!(hr.outcome, HookOutcome::Pass));
+        assert!(session.bridge.snapshot_value("app", None).is_null());
+        let d = session.run_input_hooks(
+            &tarpi_plugin_protocol::InputEvent::Key {
+                code: "Char".into(),
+                char: Some('a'),
+                modifiers: vec![],
+                kind: "Press".into(),
+            },
+            "input.key.capture",
+            &mut app,
+        );
+        assert!(matches!(d, tarpi_plugin_protocol::InputDecision::Pass));
+        assert!(session.bridge.snapshot_value("app", None).is_null());
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

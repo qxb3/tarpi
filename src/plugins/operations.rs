@@ -5,6 +5,7 @@
 
 use serde_json::{json, Map, Value};
 use std::collections::HashMap;
+use std::sync::OnceLock;
 use tarpi_plugin_host::PluginRuntime;
 use tarpi_plugin_protocol::{
     error_code, HookOutcome, OperationResult, PluginError, OPERATION_SPECS,
@@ -39,6 +40,11 @@ impl OperationRegistry {
             );
         }
         Self { defs }
+    }
+
+    pub fn shared() -> &'static Self {
+        static REGISTRY: OnceLock<OperationRegistry> = OnceLock::new();
+        REGISTRY.get_or_init(Self::new)
     }
 
     pub fn get(&self, name: &str) -> Option<&OperationDef> {
@@ -327,13 +333,10 @@ pub fn execute_operation(
     input: Value,
     _request_id: Option<&str>,
 ) -> Result<Value, PluginError> {
-    let registry = OperationRegistry::new();
+    let registry = OperationRegistry::shared();
     let builtin_def = registry.get(name).cloned();
-    let plugin_op = runtime
-        .plugin_operations()
-        .into_iter()
-        .find(|(n, _)| n == name);
-    if builtin_def.is_none() && plugin_op.is_none() {
+    let plugin_op_idx = runtime.find_plugin_operation(name).map(|(idx, _)| idx);
+    if builtin_def.is_none() && plugin_op_idx.is_none() {
         return Err(PluginError::new(
             error_code::NOT_FOUND,
             format!("unknown operation `{name}`"),
@@ -343,9 +346,14 @@ pub fn execute_operation(
         Some(_) => registry.validate_input(name, &input)?,
         None => as_obj(&input).map(Value::Object)?,
     };
-    publish_app_snapshot(bridge, app, runtime);
-    let ctx = runtime.context();
     let (before_hook, after_hook) = operation_hook_names(name);
+    let domain = domain_hook_names(name);
+    let before_snapshot_needed = runtime.has_hook(&before_hook)
+        || domain.is_some_and(|(before, _)| runtime.has_hook(before));
+    if before_snapshot_needed {
+        publish_app_snapshot(bridge, app, runtime);
+    }
+    let ctx = runtime.context();
     let mut short_circuit: Option<Value> = None;
     if runtime.has_hook(&before_hook) {
         let hr = runtime.run_hook(&before_hook, effective.clone(), &ctx);
@@ -366,7 +374,6 @@ pub fn execute_operation(
             HookOutcome::Consume | HookOutcome::Drop { .. } | HookOutcome::Pass => {}
         }
     }
-    let domain = domain_hook_names(name);
     if short_circuit.is_none() {
         if let Some((before, _)) = domain {
             if runtime.has_hook(before) {
@@ -395,14 +402,11 @@ pub fn execute_operation(
         None => match builtin_def {
             Some(_) => apply_builtin(runtime, bridge, app, name, &effective)?,
             None => {
+                let idx = plugin_op_idx.ok_or_else(|| {
+                    PluginError::new(error_code::UNAVAILABLE, "plugin operation owner absent")
+                })?;
                 let owner = runtime
-                    .slots
-                    .iter()
-                    .find(|s| {
-                        s.active
-                            && !s.faulted
-                            && s.registrations.entries.iter().any(|r| matches!(r, tarpi_plugin_protocol::Registration::Operation(o) if o.name == name))
-                    })
+                    .slot_at(idx)
                     .map(|s| s.entry.id.clone())
                     .ok_or_else(|| {
                         PluginError::new(error_code::UNAVAILABLE, "plugin operation owner absent")
@@ -416,6 +420,11 @@ pub fn execute_operation(
             }
         },
     };
+    let after_snapshot_needed = runtime.has_hook(&after_hook)
+        || domain.is_some_and(|(_, after)| runtime.has_hook(after));
+    if after_snapshot_needed {
+        publish_app_snapshot(bridge, app, runtime);
+    }
     if let Some((_, after_domain)) = domain {
         if runtime.has_hook(after_domain) {
             let hr = runtime.run_hook(
@@ -462,7 +471,6 @@ pub fn execute_operation(
     if builtin_def.is_some() {
         registry.validate_output(name, &result)?;
     }
-    publish_app_snapshot(bridge, app, runtime);
     Ok(result)
 }
 
@@ -1256,7 +1264,9 @@ fn apply_builtin(
                 return Err(PluginError::new(error_code::NOT_FOUND, "connection not found"));
             };
             if conn.kind == "plugin" {
-                crate::plugins::backend::probe_connection_sync(&app.runtime.services, &conn)
+                let (backend, settings) = crate::plugins::backend::plugin_connection_parts(&conn)
+                    .map_err(|e| PluginError::new(error_code::INVALID_REQUEST, e))?;
+                crate::plugins::backend::probe_sync_with_runtime(runtime, &backend, settings)
                     .map(|info| json!({"connection": conn.name, "info": info}))
                     .map_err(|e| PluginError::new(error_code::UNAVAILABLE, e))
             } else {
@@ -1445,17 +1455,13 @@ fn apply_builtin(
             let value = obj.get("value").cloned().unwrap_or(Value::Null);
             let schema = bridge.schema_for(&plugin_id);
             let stored = bridge.settings.set(&plugin_id, schema.as_ref(), &key, value)?;
-            if let Some(idx) = runtime.slots.iter().position(|s| s.entry.id == plugin_id) {
-                let _ = idx;
-            }
-            // Settings are local to the plugin; updating through this operation
-            // still emits the host notification hook.
-            runtime.logs.push(
-                &plugin_id,
-                "info",
-                "settings changed through operation",
-                json!({"key": key}),
-            );
+            runtime.settings_changed(&plugin_id, &key, stored.clone());
+            runtime.deliver_event(tarpi_plugin_protocol::PluginEvent {
+                topic: "settings.changed".into(),
+                plugin_id: Some(plugin_id),
+                payload: json!({"key": key, "value": stored.clone()}),
+                request_id: None,
+            });
             Ok(json!({"value": stored}))
         }
         "plugin.settings.read" => {
@@ -1474,14 +1480,17 @@ fn apply_builtin(
         }
         "serve.manifest" => Ok(json!({"protocol": 3, "items": app.runtime.services.root().local_dir().map(|p| p.display().to_string())})),
         "sync.providers" => {
-            Ok(json!({"providers": crate::plugins::sync::providers_json(&app.runtime.services)}))
+            let mut srt = crate::plugins::sync::SyncRuntime::borrowed(&app.runtime.services, runtime);
+            Ok(json!({"providers": crate::plugins::sync::providers_json_with(&mut srt)}))
         }
         "sync.status" => {
             let cfg = crate::config::load_in(&app.runtime.services.root())
                 .map_err(|e| PluginError::new(error_code::PLUGIN_ERROR, e.to_string()))?;
             let provider = opt_str(&obj, "provider");
-            Ok(crate::plugins::sync::status_json(
+            let mut srt = crate::plugins::sync::SyncRuntime::borrowed(&app.runtime.services, runtime);
+            Ok(crate::plugins::sync::status_json_with(
                 &app.runtime.services,
+                &mut srt,
                 &cfg,
                 provider.as_deref(),
             ))
@@ -1490,8 +1499,10 @@ fn apply_builtin(
             let cfg = crate::config::load_in(&app.runtime.services.root())
                 .map_err(|e| PluginError::new(error_code::PLUGIN_ERROR, e.to_string()))?;
             let provider = opt_str(&obj, "provider").unwrap_or_else(|| cfg.sync().use_provider.clone());
-            let scope = crate::plugins::sync::status_json(
+            let mut srt = crate::plugins::sync::SyncRuntime::borrowed(&app.runtime.services, runtime);
+            let scope = crate::plugins::sync::status_json_with(
                 &app.runtime.services,
+                &mut srt,
                 &cfg,
                 Some(&provider),
             );
@@ -1507,8 +1518,10 @@ fn apply_builtin(
                 Some("push") => crate::plugins::sync::SyncMode::Push,
                 _ => crate::plugins::sync::SyncMode::Once,
             };
+            let mut srt = crate::plugins::sync::SyncRuntime::borrowed(&app.runtime.services, runtime);
             let stats = crate::plugins::sync::sync_round(
                 &app.runtime.services,
+                &mut srt,
                 &cfg,
                 &provider,
                 mode,
@@ -1545,8 +1558,10 @@ fn apply_builtin(
                     .collect(),
                 _ => Vec::new(),
             };
+            let mut srt = crate::plugins::sync::SyncRuntime::borrowed(&app.runtime.services, runtime);
             let saved = crate::plugins::sync::set_items(
                 &app.runtime.services,
+                &mut srt,
                 &cfg,
                 &provider,
                 &names,

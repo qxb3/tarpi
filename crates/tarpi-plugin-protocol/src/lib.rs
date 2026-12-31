@@ -127,10 +127,10 @@ impl std::error::Error for PluginError {}
 /// Owned byte buffer crossing the C ABI. The producing side allocates and the
 /// receiving side releases it through the producing side's release function.
 #[repr(C)]
-#[derive(Clone, Copy, Debug)]
+#[derive(Debug)]
 pub struct PluginBuffer {
-    pub ptr: *mut u8,
-    pub len: usize,
+    ptr: *mut u8,
+    len: usize,
 }
 
 impl PluginBuffer {
@@ -153,13 +153,42 @@ impl PluginBuffer {
         Self { ptr, len }
     }
 
+    /// Take ownership of an existing byte vector without copying its contents.
+    pub fn from_vec(bytes: Vec<u8>) -> Self {
+        if bytes.is_empty() {
+            return Self::empty();
+        }
+        let boxed: Box<[u8]> = bytes.into_boxed_slice();
+        let len = boxed.len();
+        let ptr = Box::into_raw(boxed) as *mut u8;
+        Self { ptr, len }
+    }
+
     pub fn as_slice(&self) -> &[u8] {
         if self.ptr.is_null() || self.len == 0 {
             &[]
         } else {
-            // SAFETY: produced by `from_bytes` / host equivalent with this length.
+            // SAFETY: produced by `from_bytes` / `from_vec` or a matching FFI
+            // allocator with this length.
             unsafe { std::slice::from_raw_parts(self.ptr, self.len) }
         }
+    }
+
+    pub fn ptr(&self) -> *mut u8 {
+        self.ptr
+    }
+
+    pub fn len(&self) -> usize {
+        self.len
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len == 0
+    }
+
+    /// Borrow the raw parts for passing to the owning side's release callback.
+    pub fn raw_parts(&self) -> (*mut u8, usize) {
+        (self.ptr, self.len)
     }
 }
 
@@ -323,20 +352,18 @@ pub fn validate_relative_path(path: &str) -> Result<(), PluginError> {
             format!("path `{path}` must be relative"),
         ));
     }
-    let mut depth = 0i32;
+    if path.chars().any(|c| c.is_control()) {
+        return Err(PluginError::new(
+            error_code::INVALID_MANIFEST,
+            format!("path `{path}` contains control characters"),
+        ));
+    }
     for comp in path.split(['/', '\\']) {
-        match comp {
-            "" | "." => continue,
-            ".." => {
-                depth -= 1;
-                if depth < 0 {
-                    return Err(PluginError::new(
-                        error_code::INVALID_MANIFEST,
-                        format!("path `{path}` escapes its root"),
-                    ));
-                }
-            }
-            _ => depth += 1,
+        if comp.is_empty() || comp == "." || comp == ".." {
+            return Err(PluginError::new(
+                error_code::INVALID_MANIFEST,
+                format!("path `{path}` contains an invalid path component"),
+            ));
         }
     }
     Ok(())
@@ -394,8 +421,7 @@ pub enum RepoManifest {
 
 impl RepoManifest {
     pub fn parse_toml(text: &str) -> Result<Self, PluginError> {
-        let text = text.replace("r#crate", "crate");
-        let mut sections = parse_toml_sections(&text)?;
+        let mut sections = parse_toml_sections(text)?;
         if sections.len() != 1 {
             let names = sections.keys().cloned().collect::<Vec<_>>().join(", ");
             return Err(PluginError::new(
@@ -467,7 +493,11 @@ impl PluginManifest {
         }
         for a in &self.assets {
             validate_relative_path(a)?;
-            if a == "manifest.json" || a == "build.json" || a == "Cargo.lock" || a == "plugin.so" {
+            let normalized = a.replace('\\', "/");
+            if matches!(
+                normalized.as_str(),
+                "manifest.json" | "build.json" | "Cargo.lock" | "plugin.so" | "plugin.dylib" | "plugin.dll"
+            ) {
                 return Err(PluginError::new(
                     error_code::INVALID_MANIFEST,
                     format!("asset `{a}` collides with host metadata"),
@@ -478,8 +508,7 @@ impl PluginManifest {
     }
 
     pub fn parse_toml(text: &str) -> Result<PluginManifest, PluginError> {
-        let text = text.replace("r#crate", "crate");
-        let mut sections = parse_toml_sections(&text)?;
+        let mut sections = parse_toml_sections(text)?;
         if sections.len() == 1 {
             if let Some(section) = sections.remove("plugin") {
                 return parse_plugin_section(section);
@@ -551,9 +580,9 @@ fn parse_toml_sections(
                 "manifest keys must appear under a section",
             ));
         }
-        let key = k.trim().to_string();
+        let key = k.trim().strip_prefix("r#").unwrap_or(k.trim()).to_string();
         let mut val = v.trim().to_string();
-        while val.starts_with('[') && !val.ends_with(']') {
+        while val.starts_with('[') && !brackets_balanced(&val) {
             let Some(next) = lines.next() else {
                 return Err(PluginError::new(
                     error_code::INVALID_MANIFEST,
@@ -645,9 +674,17 @@ fn parse_plugin_section(
         )
     })?;
     let abi = match abi_val {
-        Value::Number(n) => n.as_u64().ok_or_else(|| {
-            PluginError::new(error_code::INVALID_MANIFEST, "manifest `abi` must be an integer")
-        })? as u32,
+        Value::Number(n) => {
+            let raw = n.as_u64().ok_or_else(|| {
+                PluginError::new(error_code::INVALID_MANIFEST, "manifest `abi` must be an integer")
+            })?;
+            u32::try_from(raw).map_err(|_| {
+                PluginError::new(
+                    error_code::ABI_MISMATCH,
+                    format!("manifest `abi` value {raw} is out of range"),
+                )
+            })?
+        }
         _ => {
             return Err(PluginError::new(
                 error_code::INVALID_MANIFEST,
@@ -717,24 +754,70 @@ fn parse_group_section(
 }
 
 fn strip_comment(line: &str) -> &str {
-    let mut in_str = false;
+    let mut quote: Option<char> = None;
     let mut escaped = false;
     for (i, c) in line.char_indices() {
-        if in_str {
-            if escaped {
-                escaped = false;
-            } else if c == '\\' {
-                escaped = true;
-            } else if c == '"' {
-                in_str = false;
+        match quote {
+            Some('"') => {
+                if escaped {
+                    escaped = false;
+                } else if c == '\\' {
+                    escaped = true;
+                } else if c == '"' {
+                    quote = None;
+                }
             }
-        } else if c == '"' {
-            in_str = true;
-        } else if c == '#' {
-            return &line[..i];
+            Some('\'') => {
+                if c == '\'' {
+                    quote = None;
+                }
+            }
+            _ => {
+                if c == '"' || c == '\'' {
+                    quote = Some(c);
+                } else if c == '#' {
+                    return &line[..i];
+                }
+            }
         }
     }
     line
+}
+
+fn brackets_balanced(v: &str) -> bool {
+    let mut depth = 0i32;
+    let mut quote: Option<char> = None;
+    let mut escaped = false;
+    for c in v.chars() {
+        match quote {
+            Some('"') => {
+                if escaped {
+                    escaped = false;
+                } else if c == '\\' {
+                    escaped = true;
+                } else if c == '"' {
+                    quote = None;
+                }
+            }
+            Some('\'') => {
+                if c == '\'' {
+                    quote = None;
+                }
+            }
+            _ => match c {
+                '"' | '\'' => quote = Some(c),
+                '[' => depth += 1,
+                ']' => {
+                    depth -= 1;
+                    if depth < 0 {
+                        return false;
+                    }
+                }
+                _ => {}
+            },
+        }
+    }
+    quote.is_none() && depth == 0
 }
 
 fn parse_toml_value(v: &str) -> Result<Value, String> {
@@ -771,25 +854,34 @@ fn parse_toml_value(v: &str) -> Result<Value, String> {
 
 fn split_array(inner: &str) -> Vec<&str> {
     let mut out = Vec::new();
-    let mut in_str = false;
+    let mut quote: Option<char> = None;
+    let mut escaped = false;
     let mut start = 0;
-    let bytes = inner.as_bytes();
-    let mut i = 0;
-    while i < bytes.len() {
-        let c = bytes[i] as char;
-        if in_str {
-            if c == '\\' {
-                i += 1;
-            } else if c == '"' {
-                in_str = false;
+    for (i, c) in inner.char_indices() {
+        match quote {
+            Some('"') => {
+                if escaped {
+                    escaped = false;
+                } else if c == '\\' {
+                    escaped = true;
+                } else if c == '"' {
+                    quote = None;
+                }
             }
-        } else if c == '"' {
-            in_str = true;
-        } else if c == ',' {
-            out.push(&inner[start..i]);
-            start = i + 1;
+            Some('\'') => {
+                if c == '\'' {
+                    quote = None;
+                }
+            }
+            _ => {
+                if c == '"' || c == '\'' {
+                    quote = Some(c);
+                } else if c == ',' {
+                    out.push(&inner[start..i]);
+                    start = i + 1;
+                }
+            }
         }
-        i += 1;
     }
     out.push(&inner[start..]);
     out
@@ -878,7 +970,7 @@ pub struct BuildMeta {
 impl InstalledPlugin {
     /// Stable workspace key / cache identity for the artifact.
     pub fn short_commit(&self) -> &str {
-        &self.commit[..self.commit.len().min(12)]
+        self.commit.get(..12).unwrap_or(&self.commit)
     }
 }
 
@@ -2603,6 +2695,11 @@ assets = ["lib/libfoo.so"]
             assert!(validate_plugin_id(bad).is_err(), "{bad}");
         }
         assert!(validate_relative_path("../escape").is_err());
+        assert!(validate_relative_path("a/../b").is_err());
+        assert!(validate_relative_path("a/b/../../c").is_err());
+        assert!(validate_relative_path("./manifest.json").is_err());
+        assert!(validate_relative_path("a//b").is_err());
+        assert!(validate_relative_path("lib/\u{0}.so").is_err());
         assert!(validate_relative_path("/abs").is_err());
         assert!(validate_relative_path("lib/ok.so").is_ok());
         let toml = r#"
@@ -2614,6 +2711,38 @@ abi = 1
 permissions = ["fs"]
 "#;
         assert!(PluginManifest::parse_toml(toml).is_err());
+    }
+
+    #[test]
+    fn toml_parser_handles_single_quoted_strings_and_comments() {
+        let manifest = RepoManifest::parse_toml(
+            "[group]\ndescription = 'a # b' # real comment\npaths = ['one', 'a,b', \"c#d\"]\n",
+        )
+        .unwrap();
+        match manifest {
+            RepoManifest::Group(g) => {
+                assert_eq!(g.description, "a # b");
+                assert_eq!(g.paths, vec!["one", "a,b", "c#d"]);
+            }
+            RepoManifest::Plugin(_) => panic!("expected group"),
+        }
+    }
+
+    #[test]
+    fn toml_parser_preserves_literal_values_and_handles_array_brackets_in_strings() {
+        let manifest = RepoManifest::parse_toml(
+            "[group]\ndescription = \"see r#crate docs\"\npaths = [\n  \"one]\",\n  \"two\"\n]\n",
+        )
+        .unwrap();
+        match manifest {
+            RepoManifest::Group(g) => {
+                assert_eq!(g.description, "see r#crate docs");
+                assert_eq!(g.paths, vec!["one]", "two"]);
+            }
+            RepoManifest::Plugin(_) => panic!("expected group"),
+        }
+        assert!(PluginManifest::parse_toml("[plugin]\nid=\"x\"\nname=\"X\"\nversion=\"0.1.0\"\nabi=4294967297\n").is_err());
+        assert!(validate_relative_path("a\\..\\b").is_err());
     }
 
     #[test]
@@ -2688,7 +2817,7 @@ description = "Several plugins"
         assert_eq!(size_of::<PluginBuffer>(), size_of::<usize>() * 2);
         let b = PluginBuffer::from_bytes(b"hello");
         assert_eq!(b.as_slice(), b"hello");
-        let (ptr, len) = (b.ptr, b.len);
+        let (ptr, len) = b.raw_parts();
         unsafe { free_bytes(ptr, len) };
         let e = PluginBuffer::empty();
         assert!(e.as_slice().is_empty());

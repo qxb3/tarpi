@@ -197,7 +197,7 @@ fn split_repo_ref(opts: &InstallOptions) -> (String, Option<String>) {
 
 fn git(args: &[&str], cwd: Option<&Path>) -> Result<String, PluginError> {
     let mut cmd = Command::new("git");
-    cmd.args(args);
+    cmd.args(args).env("GIT_TERMINAL_PROMPT", "0");
     if let Some(c) = cwd {
         cmd.current_dir(c);
     }
@@ -354,6 +354,20 @@ pub fn clone_plugin_repo(
     let _ = clean_stale_staging(plugins_dir);
 
     let (raw_repo, rev) = split_repo_ref(opts);
+    if raw_repo.starts_with('-') || raw_repo.contains("::") || raw_repo.chars().any(char::is_control) {
+        return Err(PluginError::new(
+            error_code::INVALID_REQUEST,
+            format!("unsupported repository specification `{raw_repo}`"),
+        ));
+    }
+    if let Some(r) = &rev {
+        if r.starts_with('-') || r.chars().any(|c| c.is_whitespace() || c.is_control()) {
+            return Err(PluginError::new(
+                error_code::INVALID_REQUEST,
+                format!("unsupported revision `{r}`"),
+            ));
+        }
+    }
     let repo = resolve_repo_spec(&raw_repo)?;
     let source_key = normalize_source(&repo);
     let stage_root = cache_root(plugins_dir)
@@ -786,6 +800,7 @@ pub fn install_cloned_plugin(
     };
 
     let mut replaced_store = false;
+    let mut backup_abs: Option<PathBuf> = None;
     if kind == InstallKind::Idempotent
         && existing.as_ref().is_some_and(|e| {
             e.artifact == artifact_rel
@@ -797,14 +812,32 @@ pub fn install_cloned_plugin(
         // keep existing files
     } else {
         if install_abs.exists() {
-            fs::remove_dir_all(&install_abs).map_err(|e| {
+            let backup = install_abs.with_file_name(format!(
+                ".{}.bak-{}-{}",
+                install_abs
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .unwrap_or("plugin"),
+                std::process::id(),
+                SystemTime::now()
+                    .duration_since(UNIX_EPOCH)
+                    .map(|d| d.as_nanos())
+                    .unwrap_or(0)
+            ));
+            fs::rename(&install_abs, &backup).map_err(|e| {
                 PluginError::new(
                     error_code::PLUGIN_FAULT,
-                    format!("replace existing artifact dir: {e}"),
+                    format!("stage existing artifact dir aside: {e}"),
                 )
             })?;
+            backup_abs = Some(backup);
         }
-        move_dir(&install_stage, &install_abs)?;
+        if let Err(e) = move_dir(&install_stage, &install_abs) {
+            if let Some(backup) = backup_abs.take() {
+                let _ = fs::rename(&backup, &install_abs);
+            }
+            return Err(e);
+        }
         replaced_store = true;
     }
     let verify_target = if replaced_store {
@@ -812,9 +845,15 @@ pub fn install_cloned_plugin(
     } else {
         existing.as_ref().unwrap_or(&entry)
     };
+    let restore_backup = |backup_abs: &mut Option<PathBuf>, install_abs: &Path| {
+        let _ = fs::remove_dir_all(install_abs);
+        if let Some(backup) = backup_abs.take() {
+            let _ = fs::rename(&backup, install_abs);
+        }
+    };
     if let Err(e) = crate::registry::verify_entry(plugins_dir, verify_target) {
         if replaced_store {
-            let _ = fs::remove_dir_all(&install_abs);
+            restore_backup(&mut backup_abs, &install_abs);
         }
         return Err(e);
     }
@@ -822,9 +861,12 @@ pub fn install_cloned_plugin(
     reg.plugins.insert(manifest.id.clone(), entry.clone());
     if let Err(e) = save_registry(plugins_dir, &mut reg) {
         if replaced_store {
-            let _ = fs::remove_dir_all(&install_abs);
+            restore_backup(&mut backup_abs, &install_abs);
         }
         return Err(e);
+    }
+    if let Some(backup) = backup_abs.take() {
+        let _ = fs::remove_dir_all(&backup);
     }
     let _ = gc_store(plugins_dir, &reg);
     drop(lock);
@@ -915,7 +957,7 @@ fn expand_asset_matches(
 ) -> Result<Vec<(PathBuf, String)>, PluginError> {
     if !wildcard {
         let src = root.join(normalized);
-        if !src.is_file() {
+        if !fs::symlink_metadata(&src).map(|m| m.is_file()).unwrap_or(false) {
             return Ok(Vec::new());
         }
         let dest_rel = if normalized.starts_with("lib/") {
@@ -946,7 +988,7 @@ fn expand_asset_matches(
     let mut names: Vec<(String, PathBuf)> = Vec::new();
     for ent in read.flatten() {
         let path = ent.path();
-        if !path.is_file() {
+        if !fs::symlink_metadata(&path).map(|m| m.is_file()).unwrap_or(false) {
             continue;
         }
         let Some(name) = ent.file_name().to_str().map(str::to_string) else {
@@ -970,6 +1012,12 @@ fn expand_asset_matches(
 }
 
 fn copy_file(src: &Path, dst: &Path) -> Result<(), PluginError> {
+    if !fs::symlink_metadata(src).map(|m| m.is_file()).unwrap_or(false) {
+        return Err(PluginError::new(
+            error_code::PLUGIN_FAULT,
+            format!("refusing to copy non-regular or symlinked file {}", src.display()),
+        ));
+    }
     if let Some(parent) = dst.parent() {
         fs::create_dir_all(parent)
             .map_err(|e| PluginError::new(error_code::PLUGIN_FAULT, format!("create dir: {e}")))?;
@@ -1651,5 +1699,48 @@ pub extern "C" fn tarpi_plugin_v1() -> *const PluginDescriptor {{ &DESC }}
         assert!(!staging.join("stage-0-stale").exists());
         assert!(staging.join(format!("stage-{}-live", std::process::id())).exists());
         let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn registry_lock_timeout_does_not_spin_and_drop_respects_replacement() {
+        let base = unique_dir("lockdir");
+        let plugins = base.join("plugins");
+        ensure_layout(&plugins).unwrap();
+        let lock_path = plugins.join(crate::registry::LOCK_FILE);
+        fs::create_dir_all(&lock_path).unwrap();
+        let started = std::time::Instant::now();
+        let res = RegistryLock::acquire_timeout(&plugins, Duration::from_millis(60));
+        assert!(res.is_err(), "unremovable lock must time out");
+        assert!(started.elapsed() < Duration::from_secs(2), "must not spin forever");
+        fs::remove_dir_all(&lock_path).unwrap();
+        let held = RegistryLock::acquire(&plugins).unwrap();
+        fs::write(&lock_path, "different-owner").unwrap();
+        drop(held);
+        assert_eq!(fs::read_to_string(&lock_path).unwrap(), "different-owner");
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn asset_scanning_skips_symlinks_and_rejects_option_like_sources() {
+        use std::os::unix::fs::symlink;
+        let root = unique_dir("symlink");
+        fs::write(root.join("ok.so"), b"x").unwrap();
+        symlink("/etc/hostname", root.join("leak.so")).unwrap();
+        assert!(expand_asset_matches(&root, "leak.so", false).unwrap().is_empty());
+        let wild = expand_asset_matches(&root, "*.so", true).unwrap();
+        assert_eq!(wild.len(), 1);
+        assert!(wild[0].1.ends_with("ok.so"));
+        let plugins = root.join("plugins");
+        ensure_layout(&plugins).unwrap();
+        let err = clone_plugin_repo(
+            &plugins,
+            &InstallOptions { repo: "--upload-pack=evil".into(), ..Default::default() },
+            &mut |_| {},
+        )
+        .err()
+        .unwrap();
+        assert_eq!(err.code, error_code::INVALID_REQUEST);
+        let _ = fs::remove_dir_all(&root);
     }
 }

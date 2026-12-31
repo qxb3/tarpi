@@ -19,7 +19,6 @@ use tarpi_plugin_protocol::{Health, InstalledPlugin};
 
 use crate::app::App;
 use crate::input::Input;
-use crate::plugins::session::PluginSession;
 use crate::services::{Services, UiMsg};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -40,9 +39,18 @@ enum AddField {
     Enabled,
 }
 
+#[derive(Clone)]
 struct RowView {
     entry: InstalledPlugin,
     badge: String,
+}
+
+#[derive(Clone, Copy)]
+struct SlotFlags {
+    removed: bool,
+    faulted: bool,
+    loaded: bool,
+    active: bool,
 }
 
 pub struct PluginsScreen {
@@ -50,6 +58,7 @@ pub struct PluginsScreen {
     cfg: Input,
     mode: Mode,
     filter: String,
+    all_rows: Vec<RowView>,
     rows: Vec<RowView>,
     selected: usize,
     scroll: usize,
@@ -82,6 +91,7 @@ impl PluginsScreen {
             cfg: Input::default(),
             mode: Mode::Normal,
             filter: String::new(),
+            all_rows: Vec::new(),
             rows: Vec::new(),
             selected: 0,
             scroll: 0,
@@ -123,37 +133,66 @@ impl PluginsScreen {
             }
             Err(e) => {
                 self.registry_error = Some(e.message);
+                self.all_rows.clear();
                 self.rows.clear();
                 return;
             }
         };
         self.master_enabled = reg.enabled;
-        let rt = self.services.plugin_runtime();
-        let session = rt
-            .as_ref()
-            .map(|rt| rt.lock().unwrap_or_else(|e| e.into_inner()));
+        let slot_flags: std::collections::HashMap<String, SlotFlags> =
+            if let Some(rt) = self.services.plugin_runtime() {
+                let g = rt.lock().unwrap_or_else(|e| e.into_inner());
+                g.runtime
+                    .slots
+                    .iter()
+                    .map(|slot| {
+                        (
+                            slot.entry.id.clone(),
+                            SlotFlags {
+                                removed: slot.removed,
+                                faulted: slot.faulted,
+                                loaded: slot.instance.is_some(),
+                                active: slot.active,
+                            },
+                        )
+                    })
+                    .collect()
+            } else {
+                Default::default()
+            };
         let mut rows = Vec::new();
         for entry in reg.plugins.values() {
             let health = crate::plugins::entry_health(self.services.plugins.dir(), entry);
-            let badge = self.badge_for(&entry, health, session.as_deref());
-            let f = self.filter.trim().to_ascii_lowercase();
-            if !f.is_empty()
-                && !entry.id.to_ascii_lowercase().contains(&f)
-                && !entry.name.to_ascii_lowercase().contains(&f)
-                && !entry.source.to_ascii_lowercase().contains(&f)
-                && !display_source(&entry.source, entry.source_path.as_deref())
-                    .to_ascii_lowercase()
-                    .contains(&f)
-            {
-                continue;
-            }
+            let badge = self.badge_for(&entry, health, slot_flags.get(&entry.id));
             rows.push(RowView {
                 entry: entry.clone(),
                 badge,
             });
         }
         rows.sort_by(|a, b| a.entry.id.cmp(&b.entry.id));
-        self.rows = rows;
+        self.all_rows = rows;
+        self.apply_filter();
+    }
+
+    fn apply_filter(&mut self) {
+        let f = self.filter.trim().to_ascii_lowercase();
+        self.rows = if f.is_empty() {
+            self.all_rows.clone()
+        } else {
+            self.all_rows
+                .iter()
+                .filter(|row| {
+                    let entry = &row.entry;
+                    entry.id.to_ascii_lowercase().contains(&f)
+                        || entry.name.to_ascii_lowercase().contains(&f)
+                        || entry.source.to_ascii_lowercase().contains(&f)
+                        || display_source(&entry.source, entry.source_path.as_deref())
+                            .to_ascii_lowercase()
+                            .contains(&f)
+                })
+                .cloned()
+                .collect()
+        };
         if self.selected >= self.rows.len() {
             self.selected = self.rows.len().saturating_sub(1);
         }
@@ -163,19 +202,14 @@ impl PluginsScreen {
         &self,
         entry: &InstalledPlugin,
         health: Health,
-        session: Option<&PluginSession>,
+        slot: Option<&SlotFlags>,
     ) -> String {
-        if let Some(session) = session {
-            if let Some(slot) = session.runtime.slot(&entry.id) {
-                if slot.removed {
-                    return "removed · restart to unload".into();
-                }
-                if slot.faulted {
-                    return "faulted".into();
-                }
-                if let Some(err) = &slot.load_error {
-                    let _ = err;
-                }
+        if let Some(slot) = slot {
+            if slot.removed {
+                return "removed · restart to unload".into();
+            }
+            if slot.faulted {
+                return "faulted".into();
             }
         }
         if health != Health::Ok && health != Health::Disabled {
@@ -189,32 +223,26 @@ impl PluginsScreen {
         }
         let gate = self.services.plugins.gate_disabled();
         let paused = gate || !self.master_enabled;
-        if let Some(session) = session {
-            if let Some(slot) = session.runtime.slot(&entry.id) {
-                if slot.instance.is_some() {
-                    if slot.active && !paused {
-                        return "active".into();
-                    }
-                    if !entry.enabled {
-                        return "disabled".into();
-                    }
-                    if paused {
-                        return if entry.enabled {
-                            "disabled · paused by master switch".into()
-                        } else {
-                            "disabled".into()
-                        };
-                    }
+        if let Some(slot) = slot {
+            if slot.loaded {
+                if slot.active && !paused {
+                    return "active".into();
+                }
+                if !entry.enabled {
                     return "disabled".into();
                 }
+                if paused {
+                    return if entry.enabled {
+                        "disabled · paused by master switch".into()
+                    } else {
+                        "disabled".into()
+                    };
+                }
+                return "disabled".into();
             }
         }
         if entry.enabled {
-            if paused {
-                "enabled · next run".into()
-            } else {
-                "enabled · next run".into()
-            }
+            "enabled · next run".into()
         } else {
             "disabled".into()
         }
@@ -501,7 +529,7 @@ impl PluginsScreen {
                 _ => {}
             },
             Event::Mouse(m) => self.on_mouse(m, app),
-            Event::Resize(..) => self.refresh(),
+            Event::Resize(..) => self.apply_filter(),
             _ => {}
         }
     }
@@ -516,15 +544,15 @@ impl PluginsScreen {
             Mode::Filter => match k.code {
                 KeyCode::Esc | KeyCode::Enter => {
                     self.mode = Mode::Normal;
-                    self.refresh();
+                    self.apply_filter();
                 }
                 KeyCode::Backspace => {
                     self.filter.pop();
-                    self.refresh();
+                    self.apply_filter();
                 }
                 KeyCode::Char(c) => {
                     self.filter.push(c);
-                    self.refresh();
+                    self.apply_filter();
                 }
                 _ => {}
             },
@@ -961,7 +989,7 @@ impl PluginsScreen {
             lines.push(Line::from(format!(
                 "artifact: {} ({}…)",
                 e.artifact,
-                &e.artifact_sha256[..e.artifact_sha256.len().min(12)]
+                e.artifact_sha256.get(..12).unwrap_or(&e.artifact_sha256)
             )));
             if !e.assets.is_empty() {
                 for a in &e.assets {

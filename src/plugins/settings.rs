@@ -47,9 +47,14 @@ impl PluginSettingsStore {
         v
     }
 
-    fn save_raw(&self, plugin_id: &str, map: &Map<String, Value>) -> Result<(), PluginError> {
+    fn save_raw_locked(
+        &self,
+        plugin_id: &str,
+        map: &Map<String, Value>,
+        cache: &mut HashMap<String, Map<String, Value>>,
+    ) -> Result<(), PluginError> {
         let path = self.settings_path(plugin_id);
-        let bytes = serde_json::to_vec_pretty(&Value::Object(map.clone())).map_err(|e| {
+        let bytes = serde_json::to_vec_pretty(map).map_err(|e| {
             PluginError::new("plugin_error", format!("serialize settings: {e}"))
         })?;
         tarpi_plugin_host::atomic_write(&path, &bytes).map_err(|e| {
@@ -58,10 +63,7 @@ impl PluginSettingsStore {
                 format!("write {}: {e}", path.display()),
             )
         })?;
-        self.cache
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .insert(plugin_id.to_string(), map.clone());
+        cache.insert(plugin_id.to_string(), map.clone());
         Ok(())
     }
 
@@ -123,9 +125,21 @@ impl PluginSettingsStore {
             })?;
             validate_value(field, &value)?;
         }
-        let mut raw = self.load_raw(plugin_id);
+        let mut cache = self.cache.lock().unwrap_or_else(|e| e.into_inner());
+        let mut raw = match cache.get(plugin_id) {
+            Some(v) => v.clone(),
+            None => {
+                let v = std::fs::read_to_string(self.settings_path(plugin_id))
+                    .ok()
+                    .and_then(|t| serde_json::from_str::<Value>(&t).ok())
+                    .and_then(|v| v.as_object().cloned())
+                    .unwrap_or_default();
+                cache.insert(plugin_id.to_string(), v.clone());
+                v
+            }
+        };
         set_dotted(&mut raw, key, value.clone());
-        self.save_raw(plugin_id, &raw)?;
+        self.save_raw_locked(plugin_id, &raw, &mut cache)?;
         Ok(value)
     }
 

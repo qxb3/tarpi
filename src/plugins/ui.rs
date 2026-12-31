@@ -2,15 +2,16 @@
 //! drawing over the live cell grid, hit regions, cursor ownership, and theme
 //! overrides.
 
-use ratatui::buffer::Cell as RCell;
 use ratatui::layout::Rect as RRect;
 use ratatui::style::{Color as RColor, Modifier, Style as RStyle};
 use ratatui::Frame;
+#[cfg(test)]
+use tarpi_plugin_protocol::Modifiers;
 use serde_json::json;
 use std::collections::HashMap;
 use tarpi_plugin_protocol::{
     Anchor, Cell as PCell, Color as PColor, Constraint, CursorRequest, GeometrySnapshot,
-    HitRegion, LayerBand, LayerRegistration, Modifiers, Rect as PRect, ResolvedAnchor, SlotAxis,
+    HitRegion, LayerBand, LayerRegistration, Rect as PRect, ResolvedAnchor, SlotAxis,
     Style as PStyle, SurfaceOp, SurfaceRequest,
 };
 
@@ -18,6 +19,7 @@ use crate::app::App;
 use crate::plugins::session::{active_surface, PluginSession};
 
 #[derive(Clone, Debug)]
+#[allow(dead_code)]
 pub struct HitEntry {
     pub plugin_id: String,
     pub layer_id: String,
@@ -74,6 +76,7 @@ pub fn color_to_ratatui(c: &PColor) -> RColor {
     }
 }
 
+#[allow(dead_code)]
 pub fn ratatui_color_to_proto(c: RColor) -> PColor {
     match c {
         RColor::Rgb(r, g, b) => PColor::Rgb(r, g, b),
@@ -98,27 +101,6 @@ pub fn ratatui_color_to_proto(c: RColor) -> PColor {
     }
 }
 
-fn ratatui_cell_to_proto(c: &RCell) -> PCell {
-    let fg = c.fg;
-    let bg = c.bg;
-    let md = c.modifier;
-    PCell {
-        symbol: c.symbol().to_string(),
-        style: PStyle {
-            fg: ratatui_color_to_proto(fg),
-            bg: ratatui_color_to_proto(bg),
-            modifiers: Modifiers {
-                bold: md.contains(Modifier::BOLD),
-                dim: md.contains(Modifier::DIM),
-                italic: md.contains(Modifier::ITALIC),
-                underline: md.contains(Modifier::UNDERLINED),
-                reversed: md.contains(Modifier::REVERSED),
-            },
-        },
-        transparent: false,
-    }
-}
-
 fn write_cell(buf: &mut ratatui::buffer::Buffer, area: RRect, x: u16, y: u16, cell: &PCell) {
     if cell.transparent {
         return;
@@ -129,6 +111,23 @@ fn write_cell(buf: &mut ratatui::buffer::Buffer, area: RRect, x: u16, y: u16, ce
     if let Some(dst) = buf.cell_mut((x, y)) {
         dst.set_symbol(if cell.symbol.is_empty() { " " } else { &cell.symbol });
         dst.set_style(style_to_ratatui(&cell.style));
+    }
+}
+
+fn write_symbol(
+    buf: &mut ratatui::buffer::Buffer,
+    area: RRect,
+    x: u16,
+    y: u16,
+    symbol: &str,
+    style: &PStyle,
+) {
+    if !area.contains((x, y).into()) {
+        return;
+    }
+    if let Some(dst) = buf.cell_mut((x, y)) {
+        dst.set_symbol(symbol);
+        dst.set_style(style_to_ratatui(style));
     }
 }
 
@@ -152,6 +151,8 @@ pub fn apply_ops(
                 style,
             } => {
                 let mut cx = *x;
+                let rstyle = style_to_ratatui(style);
+                let mut enc = [0u8; 4];
                 for ch in text.chars() {
                     if !clip.contains((cx, *y).into()) {
                         if cx >= clip.x.saturating_add(clip.width) {
@@ -160,19 +161,10 @@ pub fn apply_ops(
                         cx = cx.saturating_add(1);
                         continue;
                     }
-                    let mut s = String::new();
-                    s.push(ch);
-                    write_cell(
-                        buf,
-                        clip,
-                        cx,
-                        *y,
-                        &PCell {
-                            symbol: s,
-                            style: style.clone(),
-                            transparent: false,
-                        },
-                    );
+                    if let Some(dst) = buf.cell_mut((cx, *y)) {
+                        dst.set_symbol(ch.encode_utf8(&mut enc));
+                        dst.set_style(rstyle);
+                    }
                     let w = unicode_width::UnicodeWidthChar::width(ch).unwrap_or(1).max(1) as u16;
                     cx = cx.saturating_add(w);
                 }
@@ -216,32 +208,12 @@ pub fn apply_ops(
             }
             SurfaceOp::HLine { x, y, width, style } => {
                 for i in 0..*width {
-                    write_cell(
-                        buf,
-                        clip,
-                        x.saturating_add(i),
-                        *y,
-                        &PCell {
-                            symbol: "─".into(),
-                            style: style.clone(),
-                            transparent: false,
-                        },
-                    );
+                    write_symbol(buf, clip, x.saturating_add(i), *y, "─", style);
                 }
             }
             SurfaceOp::VLine { x, y, height, style } => {
                 for i in 0..*height {
-                    write_cell(
-                        buf,
-                        clip,
-                        *x,
-                        y.saturating_add(i),
-                        &PCell {
-                            symbol: "│".into(),
-                            style: style.clone(),
-                            transparent: false,
-                        },
-                    );
+                    write_symbol(buf, clip, *x, y.saturating_add(i), "│", style);
                 }
             }
             SurfaceOp::Paragraph {
@@ -256,13 +228,17 @@ pub fn apply_ops(
                 for line in text.lines() {
                     if *wrap {
                         let mut cur = String::new();
+                        let mut cur_width = 0usize;
                         for word in line.split_inclusive(char::is_whitespace) {
-                            if cur.chars().count() + word.chars().count() > width && !cur.is_empty() {
+                            let word_width = unicode_width::UnicodeWidthStr::width(word);
+                            if cur_width + word_width > width && !cur.is_empty() {
                                 draw_text_line(buf, clip, r.x, r.y + row, &cur, style);
                                 row = row.saturating_add(1);
                                 cur.clear();
+                                cur_width = 0;
                             }
                             cur.push_str(word);
+                            cur_width += word_width;
                         }
                         if !cur.is_empty() {
                             draw_text_line(buf, clip, r.x, r.y + row, &cur, style);
@@ -311,23 +287,18 @@ fn draw_text_line(
     style: &PStyle,
 ) {
     let mut cx = x;
+    let rstyle = style_to_ratatui(style);
+    let mut enc = [0u8; 4];
     for ch in text.chars() {
         if cx >= clip.x.saturating_add(clip.width) {
             break;
         }
-        let mut s = String::new();
-        s.push(ch);
-        write_cell(
-            buf,
-            clip,
-            cx,
-            y,
-            &PCell {
-                symbol: s,
-                style: style.clone(),
-                transparent: false,
-            },
-        );
+        if clip.contains((cx, y).into()) {
+            if let Some(dst) = buf.cell_mut((cx, y)) {
+                dst.set_symbol(ch.encode_utf8(&mut enc));
+                dst.set_style(rstyle);
+            }
+        }
         let w = unicode_width::UnicodeWidthChar::width(ch).unwrap_or(1).max(1) as u16;
         cx = cx.saturating_add(w);
     }
@@ -606,7 +577,18 @@ pub fn composite_frame(services: &std::sync::Arc<crate::services::Services>, app
             geo.content.height,
         )));
     }
-    apply_theme_overrides(&session, &mut app.ui.theme);
+    // Apply overrides to a fresh copy of the base theme so disabling/removing a
+    // plugin restores its previous colors on the next frame.
+    let current_theme = app.ui.theme;
+    let base_theme = match session.last_overridden_theme {
+        Some(last) if last == current_theme => session.base_theme.unwrap_or(current_theme),
+        _ => current_theme,
+    };
+    let mut themed = base_theme;
+    apply_theme_overrides(&session, &mut themed);
+    session.base_theme = Some(base_theme);
+    session.last_overridden_theme = Some(themed);
+    app.ui.theme = themed;
     // Publish geometry before callbacks; anchors resolve against this frame.
     session.ui.geometry = geo.clone();
     session.ui.hits.clear();
@@ -735,7 +717,6 @@ pub fn composite_frame(services: &std::sync::Arc<crate::services::Services>, app
         };
         geo.slots.insert(key.clone(), rect);
         session.ui.slot_rects.insert(key.clone(), rect);
-        session.ui.geometry = geo.clone();
         let req = SurfaceRequest {
             action: "render".into(),
             surface: format!("slot:{slot_name}"),
@@ -745,8 +726,13 @@ pub fn composite_frame(services: &std::sync::Arc<crate::services::Services>, app
             tick: 0,
             payload: json!({"slot": slot_name, "index": index}),
         };
-        if let Ok(resp) = session.runtime.dispatch_surface(&plugin_id, req.clone()) {
-            apply_ops(frame, p_to_ra(rect), &resp.ops);
+        if let Ok(resp) = session.runtime.dispatch_surface(&plugin_id, req) {
+            let (_, cursor) = apply_ops(frame, p_to_ra(rect), &resp.ops);
+            if resp.cursor.is_some() {
+                session.ui.cursor = resp.cursor.clone();
+            } else if cursor.is_some() {
+                session.ui.cursor = cursor;
+            }
             redraw |= resp.redraw || resp.animation_frame;
             for h in resp.hits {
                 let order = session.ui.hits.len();
@@ -777,21 +763,6 @@ pub fn composite_frame(services: &std::sync::Arc<crate::services::Services>, app
         }
         let clipped = rect.intersect(geo.screen).unwrap_or(rect);
         let r = p_to_ra(clipped);
-        // Snapshot the base cells in the layer region so plugins can read and
-        // decorate partially transparently.
-        let mut content = Vec::new();
-        {
-            let buf = frame.buffer_mut();
-            for y in r.y..r.y.saturating_add(r.height) {
-                let mut row = Vec::new();
-                for x in r.x..r.x.saturating_add(r.width) {
-                    if let Some(c) = buf.cell((x, y)) {
-                        row.push(ratatui_cell_to_proto(c));
-                    }
-                }
-                content.push(row);
-            }
-        }
         let req = SurfaceRequest {
             action: "render".into(),
             surface: format!("layer:{}", layer.id),
@@ -801,7 +772,7 @@ pub fn composite_frame(services: &std::sync::Arc<crate::services::Services>, app
             tick: 0,
             payload: json!({"layer_id": layer.id, "band": layer.band, "z_index": layer.z_index}),
         };
-        if let Ok(resp) = session.runtime.dispatch_surface(&plugin_id, req.clone()) {
+        if let Ok(resp) = session.runtime.dispatch_surface(&plugin_id, req) {
             let (_, cursor) = apply_ops(frame, r, &resp.ops);
             if resp.cursor.is_some() {
                 session.ui.cursor = resp.cursor.clone();
@@ -849,15 +820,9 @@ pub fn dispatch_hit(
         tarpi_plugin_protocol::InputEvent::Mouse { x, y, kind, .. } => (*x, *y, kind.as_str()),
         _ => return false,
     };
-    let mut hits = session.ui.hits.clone();
-    // Topmost: higher band, higher z-index, later registration order.
-    hits.sort_by(|a, b| {
-        b.band
-            .cmp(&a.band)
-            .then_with(|| b.z_index.cmp(&a.z_index))
-            .then_with(|| b.order.cmp(&a.order))
-    });
-    for h in hits {
+    // Hits are appended in draw order (slots then sorted layers); iterate
+    // backwards to find the topmost match without cloning or re-sorting.
+    for h in session.ui.hits.iter().rev() {
         let r = h.region.rect;
         let x1 = r.x.saturating_add(r.width);
         let y1 = r.y.saturating_add(r.height);
@@ -874,21 +839,19 @@ pub fn dispatch_hit(
         if !interested {
             continue;
         }
-        // Send an event to the plugin's surface; active modal/screen/layer
-        // callbacks handle hit ids through the payload.
-        if h.band >= LayerBand::PluginModal.order() || h.layer_id.starts_with("layer:") {
-            let req = SurfaceRequest {
-                action: "event".into(),
-                surface: h.layer_id.clone(),
-                event: Some(event.clone()),
-                rect: r,
-                geometry: session.ui.geometry.clone(),
-                tick: 0,
-                payload: json!({"hit": h.region.id, "plugin_id": h.plugin_id}),
-            };
-            let _ = session.runtime.dispatch_surface(&h.plugin_id, req);
-            return true;
-        }
+        let plugin_id = h.plugin_id.clone();
+        let surface = h.layer_id.clone();
+        let req = SurfaceRequest {
+            action: "event".into(),
+            surface,
+            event: Some(event.clone()),
+            rect: r,
+            geometry: session.ui.geometry.clone(),
+            tick: 0,
+            payload: json!({"hit": h.region.id, "plugin_id": plugin_id}),
+        };
+        let _ = session.runtime.dispatch_surface(&plugin_id, req);
+        return true;
     }
     false
 }

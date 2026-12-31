@@ -266,21 +266,6 @@ fn run_plugin_cli(
         },
     };
     let rt = services.plugin_runtime().ok_or_else(|| "plugin runtime unavailable".to_string())?;
-    let mut g = rt.lock().unwrap_or_else(|e| e.into_inner());
-    let before_ctx = g.runtime.context();
-    let before = g.runtime.run_hook(
-        "cli.dispatch.before",
-        json!({"command": command, "plugin_id": plugin_id, "subcommand": req.subcommand, "args": req.args, "flags": req.flags}),
-        &before_ctx,
-    );
-    if let tarpi_plugin_protocol::HookOutcome::Cancel { reason } = before.outcome {
-        let _ = g.runtime.run_hook(
-            "cli.dispatch.after",
-            json!({"command": command, "plugin_id": plugin_id, "ok": false, "cancelled": reason}),
-            &before_ctx,
-        );
-        return Err(format!("{command}: {reason}"));
-    }
     // Diagnostic/test hook for bounded worker deadlines; normal CLI commands
     // use 60 seconds.
     let deadline_ms = std::env::var("TARPI_PLUGIN_CLI_TIMEOUT_MS")
@@ -288,15 +273,35 @@ fn run_plugin_cli(
         .and_then(|v| v.parse::<u64>().ok())
         .filter(|v| *v > 0)
         .unwrap_or(60_000);
-    let val = g
-        .runtime
-        .worker_call(
-            plugin_id,
-            "cli.invoke",
-            serde_json::to_value(&req).map_err(|e| e.to_string())?,
-            Some(deadline_ms),
-        )
+    let handle = {
+        let mut g = rt.lock().unwrap_or_else(|e| e.into_inner());
+        let before_ctx = g.runtime.context();
+        let before = g.runtime.run_hook(
+            "cli.dispatch.before",
+            json!({"command": command, "plugin_id": plugin_id, "subcommand": req.subcommand, "args": req.args, "flags": req.flags}),
+            &before_ctx,
+        );
+        if let tarpi_plugin_protocol::HookOutcome::Cancel { reason } = before.outcome {
+            let _ = g.runtime.run_hook(
+                "cli.dispatch.after",
+                json!({"command": command, "plugin_id": plugin_id, "ok": false, "cancelled": reason}),
+                &before_ctx,
+            );
+            return Err(format!("{command}: {reason}"));
+        }
+        g.runtime
+            .start_worker(
+                plugin_id,
+                "cli.invoke",
+                serde_json::to_value(&req).map_err(|e| e.to_string())?,
+                Some(deadline_ms),
+            )
+            .map_err(|e| format!("{command}: {}", e.message))?
+    };
+    let val = handle
+        .wait()
         .map_err(|e| format!("{command}: {}", e.message))?;
+    let mut g = rt.lock().unwrap_or_else(|e| e.into_inner());
     let after_ctx = g.runtime.context();
     let _ = g.runtime.run_hook(
         "cli.dispatch.after",

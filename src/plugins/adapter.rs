@@ -116,13 +116,15 @@ impl AppBridge {
 
     pub fn snapshot_value(&self, domain: &str, path: Option<&str>) -> Value {
         let guard = self.snapshot.read().unwrap_or_else(|e| e.into_inner());
-        let mut v = guard.get(domain).cloned().unwrap_or(Value::Null);
+        let Some(mut v) = guard.get(domain) else {
+            return Value::Null;
+        };
         if let Some(path) = path {
             for part in path.split('.').filter(|p| !p.is_empty()) {
                 let next = if let Ok(i) = part.parse::<usize>() {
-                    v.get(i).cloned()
+                    v.get(i)
                 } else {
-                    v.get(part).cloned()
+                    v.get(part)
                 };
                 match next {
                     Some(n) => v = n,
@@ -130,7 +132,7 @@ impl AppBridge {
                 }
             }
         }
-        v
+        v.clone()
     }
 
     pub fn take_commands(&self) -> Vec<HostCommand> {

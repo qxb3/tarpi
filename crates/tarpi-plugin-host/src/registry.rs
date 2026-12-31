@@ -80,7 +80,7 @@ pub fn load_registry(plugins_dir: &Path) -> Result<PluginRegistry, PluginError> 
             ));
         }
     }
-    // Validate map keys match entry ids and ids are safe path components.
+    // Validate map keys, ids, and stored relative paths before anything uses them.
     for (id, entry) in &reg.plugins {
         if id != &entry.id {
             return Err(PluginError::new(
@@ -94,6 +94,28 @@ pub fn load_registry(plugins_dir: &Path) -> Result<PluginRegistry, PluginError> 
                 format!("registry entry `{id}`: {}", e.message),
             )
         })?;
+        for (label, rel) in [
+            ("artifact", entry.artifact.as_str()),
+            ("install_dir", entry.install_dir.as_str()),
+        ] {
+            validate_relative_path(rel).map_err(|e| {
+                PluginError::new(
+                    error_code::MALFORMED_REGISTRY,
+                    format!("registry entry `{id}` has unsafe {label} `{rel}`: {}", e.message),
+                )
+            })?;
+        }
+        for asset in &entry.assets {
+            validate_relative_path(&asset.path).map_err(|e| {
+                PluginError::new(
+                    error_code::MALFORMED_REGISTRY,
+                    format!(
+                        "registry entry `{id}` has unsafe asset path `{}`: {}",
+                        asset.path, e.message
+                    ),
+                )
+            })?;
+        }
     }
     Ok(reg)
 }
@@ -142,10 +164,15 @@ pub fn atomic_write(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
             .unwrap_or(0)
     );
     let tmp = path.with_file_name(unique);
-    {
+    let write_result = (|| -> std::io::Result<()> {
         let mut f = File::create(&tmp)?;
         f.write_all(bytes)?;
         f.sync_all()?;
+        Ok(())
+    })();
+    if let Err(e) = write_result {
+        let _ = fs::remove_file(&tmp);
+        return Err(e);
     }
     match fs::rename(&tmp, path) {
         Ok(()) => Ok(()),
@@ -161,9 +188,12 @@ fn io_err(e: std::io::Error) -> PluginError {
 }
 
 /// Exclusive process lock around registry/artifact commits. Uses an atomic
-/// `create_new` lock file; stale locks older than 5 minutes are removed.
+/// `create_new` lock file containing an ownership token; stale locks older
+/// than 5 minutes are removed. Drop only removes a lock that still carries
+/// this holder's token.
 pub struct RegistryLock {
     path: PathBuf,
+    token: String,
     held: bool,
 }
 
@@ -175,32 +205,44 @@ impl RegistryLock {
     pub fn acquire_timeout(plugins_dir: &Path, timeout: Duration) -> Result<RegistryLock, PluginError> {
         ensure_layout(plugins_dir).map_err(io_err)?;
         let path = plugins_dir.join(LOCK_FILE);
+        let token = format!(
+            "{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        );
         let start = Instant::now();
         loop {
+            if start.elapsed() >= timeout {
+                return Err(PluginError::new(
+                    error_code::BUSY,
+                    format!(
+                        "plugin registry is locked ({}); another plugin operation is running",
+                        path.display()
+                    ),
+                ));
+            }
             match OpenOptions::new().write(true).create_new(true).open(&path) {
                 Ok(mut f) => {
-                    let _ = write!(f, "{}", std::process::id());
+                    f.write_all(token.as_bytes()).map_err(io_err)?;
                     let _ = f.sync_all();
-                    return Ok(RegistryLock { path, held: true });
+                    return Ok(RegistryLock {
+                        path,
+                        token,
+                        held: true,
+                    });
                 }
                 Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
-                    // Break a stale lock left by a crashed process.
-                    if let Ok(meta) = fs::metadata(&path) {
-                        if let Ok(modified) = meta.modified() {
-                            if modified.elapsed().unwrap_or_default() > Duration::from_secs(300) {
-                                let _ = fs::remove_file(&path);
-                                continue;
-                            }
-                        }
-                    }
-                    if start.elapsed() >= timeout {
-                        return Err(PluginError::new(
-                            error_code::BUSY,
-                            format!(
-                                "plugin registry is locked ({}); another plugin operation is running",
-                                path.display()
-                            ),
-                        ));
+                    // Break a stale lock left by a crashed process, but never
+                    // spin if removal fails.
+                    let stale = fs::metadata(&path)
+                        .ok()
+                        .and_then(|m| m.modified().ok())
+                        .is_some_and(|m| m.elapsed().unwrap_or_default() > Duration::from_secs(300));
+                    if stale {
+                        let _ = fs::remove_file(&path);
                     }
                     std::thread::sleep(Duration::from_millis(20));
                 }
@@ -213,7 +255,14 @@ impl RegistryLock {
 impl Drop for RegistryLock {
     fn drop(&mut self) {
         if self.held {
-            let _ = fs::remove_file(&self.path);
+            // Do not unlink a lock another process acquired after ours went
+            // stale or was replaced.
+            if fs::read_to_string(&self.path)
+                .map(|text| text == self.token)
+                .unwrap_or(false)
+            {
+                let _ = fs::remove_file(&self.path);
+            }
             self.held = false;
         }
     }
@@ -285,11 +334,14 @@ pub fn resolve_relative(plugins_dir: &Path, rel: &str, allowed_prefix: &str) -> 
         )
     })?;
     let normalized = rel.replace('\\', "/");
-    if !allowed_prefix.is_empty() && !normalized.starts_with(allowed_prefix) {
-        return Err(PluginError::new(
-            error_code::INVALID_MANIFEST,
-            format!("path `{rel}` must live under `{allowed_prefix}`"),
-        ));
+    if !allowed_prefix.is_empty() {
+        let prefix = allowed_prefix.trim_end_matches('/');
+        if normalized != prefix && !normalized.starts_with(&format!("{prefix}/")) {
+            return Err(PluginError::new(
+                error_code::INVALID_MANIFEST,
+                format!("path `{rel}` must live under `{allowed_prefix}`"),
+            ));
+        }
     }
     Ok(plugins_dir.join(normalized))
 }
@@ -297,6 +349,21 @@ pub fn resolve_relative(plugins_dir: &Path, rel: &str, allowed_prefix: &str) -> 
 /// Verify manifest, ABI, artifact and asset existence and checksums.
 pub fn verify_entry(plugins_dir: &Path, entry: &InstalledPlugin) -> Result<(), PluginError> {
     entry.manifest.validate()?;
+    if entry.id != entry.manifest.id {
+        return Err(PluginError::new(
+            error_code::INVALID_MANIFEST,
+            format!("registry id `{}` does not match manifest id `{}`", entry.id, entry.manifest.id),
+        ));
+    }
+    if entry.version != entry.manifest.version {
+        return Err(PluginError::new(
+            error_code::INVALID_MANIFEST,
+            format!(
+                "registry version `{}` does not match manifest version `{}`",
+                entry.version, entry.manifest.version
+            ),
+        ));
+    }
     if entry.abi != ABI_MAJOR || entry.manifest.abi != ABI_MAJOR {
         return Err(PluginError::new(
             error_code::ABI_MISMATCH,
@@ -307,7 +374,7 @@ pub fn verify_entry(plugins_dir: &Path, entry: &InstalledPlugin) -> Result<(), P
         ));
     }
     let artifact = resolve_relative(plugins_dir, &entry.artifact, "store/")?;
-    if !artifact.is_file() {
+    if !fs::symlink_metadata(&artifact).map(|m| m.is_file()).unwrap_or(false) {
         return Err(PluginError::new(
             error_code::MISSING_ARTIFACT,
             format!("missing artifact {}", artifact.display()),
@@ -326,16 +393,22 @@ pub fn verify_entry(plugins_dir: &Path, entry: &InstalledPlugin) -> Result<(), P
         ));
     }
     let install_dir = resolve_relative(plugins_dir, &entry.install_dir, "store/")?;
-    if !install_dir.is_dir() {
+    if !fs::symlink_metadata(&install_dir).map(|m| m.is_dir()).unwrap_or(false) {
         return Err(PluginError::new(
             error_code::MISSING_ARTIFACT,
             format!("missing install directory {}", install_dir.display()),
         ));
     }
+    if !artifact.starts_with(&install_dir) {
+        return Err(PluginError::new(
+            error_code::INVALID_MANIFEST,
+            format!("artifact {} must live inside install directory {}", artifact.display(), install_dir.display()),
+        ));
+    }
     for asset in &entry.assets {
         validate_relative_path(&asset.path)?;
         let p = install_dir.join(&asset.path);
-        if !p.is_file() {
+        if !fs::symlink_metadata(&p).map(|m| m.is_file()).unwrap_or(false) {
             return Err(PluginError::new(
                 error_code::MISSING_ARTIFACT,
                 format!("missing plugin asset {}", p.display()),

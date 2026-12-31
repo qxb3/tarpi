@@ -22,20 +22,42 @@ fn provider_for(
         .plugin_runtime()
         .ok_or_else(|| "plugin runtime is not available".to_string())?;
     let g = rt.lock().unwrap_or_else(|e| e.into_inner());
-    let (idx, reg) = g
-        .runtime
+    provider_for_runtime(&g.runtime, backend_id)
+}
+
+fn provider_for_runtime(
+    runtime: &tarpi_plugin_host::PluginRuntime,
+    backend_id: &str,
+) -> Result<(String, GenerationBackendRegistration), String> {
+    let (idx, reg) = runtime
         .find_generation_backend(backend_id)
         .ok_or_else(|| {
             format!(
                 "generation backend `{backend_id}` is unavailable (install/enable its plugin; it is a plugin extension)"
             )
         })?;
-    let plugin_id = g
-        .runtime
+    let plugin_id = runtime
         .slot_at(idx)
         .map(|s| s.entry.id.clone())
         .unwrap_or_default();
     Ok((plugin_id, reg))
+}
+
+fn worker_call_sync(
+    services: &Services,
+    plugin_id: &str,
+    op: &str,
+    payload: Value,
+    timeout_ms: Option<u64>,
+) -> Result<Value, ProtoError> {
+    let rt = services.plugin_runtime().ok_or_else(|| {
+        ProtoError::new(error_code::UNAVAILABLE, "plugin runtime is not available")
+    })?;
+    let handle = {
+        let mut g = rt.lock().unwrap_or_else(|e| e.into_inner());
+        g.runtime.start_worker(plugin_id, op, payload, timeout_ms)?
+    };
+    handle.wait()
 }
 
 /// Async worker call on a plugin generation backend.
@@ -70,10 +92,25 @@ pub fn probe_sync(
     settings: Value,
 ) -> Result<Value, String> {
     let (plugin_id, _) = provider_for(services, backend_id)?;
-    let rt = services.plugin_runtime().ok_or("plugin runtime unavailable")?;
-    let mut g = rt.lock().unwrap_or_else(|e| e.into_inner());
     let req = BackendProbeRequest { settings };
-    g.runtime
+    worker_call_sync(
+        services,
+        &plugin_id,
+        "generation.probe",
+        serde_json::to_value(req).unwrap_or(Value::Null),
+        Some(30_000),
+    )
+    .map_err(|e| e.message)
+}
+
+pub fn probe_sync_with_runtime(
+    runtime: &mut tarpi_plugin_host::PluginRuntime,
+    backend_id: &str,
+    settings: Value,
+) -> Result<Value, String> {
+    let (plugin_id, _) = provider_for_runtime(runtime, backend_id)?;
+    let req = BackendProbeRequest { settings };
+    runtime
         .worker_call(
             &plugin_id,
             "generation.probe",
@@ -89,18 +126,15 @@ pub fn list_models_sync(
     settings: Value,
 ) -> Result<Vec<ModelEntry>, String> {
     let (plugin_id, _) = provider_for(services, backend_id)?;
-    let rt = services.plugin_runtime().ok_or("plugin runtime unavailable")?;
-    let mut g = rt.lock().unwrap_or_else(|e| e.into_inner());
     let req = BackendListModelsRequest { settings };
-    let val = g
-        .runtime
-        .worker_call(
-            &plugin_id,
-            "generation.list_models",
-            serde_json::to_value(req).unwrap_or(Value::Null),
-            Some(30_000),
-        )
-        .map_err(|e| e.message)?;
+    let val = worker_call_sync(
+        services,
+        &plugin_id,
+        "generation.list_models",
+        serde_json::to_value(req).unwrap_or(Value::Null),
+        Some(30_000),
+    )
+    .map_err(|e| e.message)?;
     serde_json::from_value(val).map_err(|e| format!("backend list_models reply: {e}"))
 }
 
@@ -114,21 +148,18 @@ pub fn count_tokens_sync(
     if !reg.capabilities.count_tokens {
         return Err(format!("backend `{backend_id}` does not implement count_tokens"));
     }
-    let rt = services.plugin_runtime().ok_or("plugin runtime unavailable")?;
-    let mut g = rt.lock().unwrap_or_else(|e| e.into_inner());
     let req = BackendCountTokensRequest {
         settings,
         text: text.to_string(),
     };
-    let val = g
-        .runtime
-        .worker_call(
-            &plugin_id,
-            "generation.count_tokens",
-            serde_json::to_value(req).unwrap_or(Value::Null),
-            Some(5_000),
-        )
-        .map_err(|e| e.message)?;
+    let val = worker_call_sync(
+        services,
+        &plugin_id,
+        "generation.count_tokens",
+        serde_json::to_value(req).unwrap_or(Value::Null),
+        Some(5_000),
+    )
+    .map_err(|e| e.message)?;
     let resp: BackendCountTokensResponse =
         serde_json::from_value(val).map_err(|e| format!("count_tokens reply: {e}"))?;
     Ok(resp.tokens)
@@ -146,7 +177,6 @@ impl Drop for StreamCleanup {
         if !self.active {
             return;
         }
-        let _services = self.services.clone();
         let svc = self.services.clone();
         let plugin_id = self.plugin_id.clone();
         let token = self.token.clone();
@@ -171,8 +201,20 @@ impl Drop for StreamCleanup {
     }
 }
 
-fn send(tx: &tokio::sync::mpsc::Sender<crate::gen::GenMsg>, id: u64, ev: CoreGenEvent) -> bool {
-    tx.try_send((id, ev)).is_ok()
+async fn send(
+    tx: &tokio::sync::mpsc::Sender<crate::gen::GenMsg>,
+    id: u64,
+    ev: CoreGenEvent,
+) -> bool {
+    match tx.try_send((id, ev)) {
+        Ok(()) => true,
+        Err(tokio::sync::mpsc::error::TrySendError::Full(item)) => {
+            // Preserve the event across temporary backpressure; only a closed
+            // channel cancels the stream.
+            tx.send(item).await.is_ok()
+        }
+        Err(tokio::sync::mpsc::error::TrySendError::Closed(_)) => false,
+    }
 }
 
 /// Pull-based stream loop. Each crossing is a deadline-bound worker op; the
@@ -286,18 +328,18 @@ pub async fn run_plugin_backend_stream(
             match ev {
                 GenEvent::Text { text } => {
                     let tokens = text.split_whitespace().count().max(1);
-                    if !send(&tx, job_id, CoreGenEvent::Chunk(text, tokens)) {
+                    if !send(&tx, job_id, CoreGenEvent::Chunk(text, tokens)).await {
                         return;
                     }
                 }
                 GenEvent::Reasoning { text } => {
-                    if !send(&tx, job_id, CoreGenEvent::Reason(text)) {
+                    if !send(&tx, job_id, CoreGenEvent::Reason(text)).await {
                         return;
                     }
                 }
                 GenEvent::ToolCall { call } => {
                     if let Some(tc) = crate::tools::ToolCall::from_wire_value(&call) {
-                        if !send(&tx, job_id, CoreGenEvent::ToolCall(tc)) {
+                        if !send(&tx, job_id, CoreGenEvent::ToolCall(tc)).await {
                             return;
                         }
                     }
@@ -307,7 +349,7 @@ pub async fn run_plugin_backend_stream(
                         input.unwrap_or(0) as usize,
                         output.unwrap_or(0) as usize,
                     );
-                    if !send(&tx, job_id, CoreGenEvent::Usage(u)) {
+                    if !send(&tx, job_id, CoreGenEvent::Usage(u)).await {
                         return;
                     }
                 }
@@ -347,7 +389,7 @@ pub async fn run_plugin_backend_stream(
     }
 }
 
-fn plugin_connection_parts(
+pub fn plugin_connection_parts(
     conn: &crate::conn::Connection,
 ) -> Result<(String, Value), String> {
     if conn.kind != "plugin" {

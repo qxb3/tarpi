@@ -58,6 +58,8 @@ pub use widgets::*;
 pub use tarpi_plugin_protocol as protocol;
 pub use tarpi_plugin_protocol::*;
 
+use std::any::TypeId;
+use std::collections::HashMap;
 use std::ffi::{CStr, CString};
 use std::sync::{Mutex, OnceLock};
 
@@ -209,7 +211,11 @@ enum ApiMode {
 
 impl Api {
     /// Construct an API handle for the current callback (SDK internal).
-    pub fn from_host(host: *const HostApi, plugin_id: &str, worker: bool) -> Api {
+    ///
+    /// # Safety
+    /// `host` must be null or point to a valid `HostApi` table that stays
+    /// alive for every callback made through this handle.
+    pub unsafe fn from_host(host: *const HostApi, plugin_id: &str, worker: bool) -> Api {
         Api {
             host,
             mode: if worker {
@@ -320,29 +326,44 @@ impl Api {
             let h = &*host;
             let mut out = PluginBuffer::empty();
             let status = (h.call)(h.context, host_op::CALL, bytes.as_ptr(), bytes.len(), &mut out);
-            let body = out.as_slice().to_vec();
-            if !out.ptr.is_null() && out.len > 0 {
-                (h.release)(h.context, out.ptr, out.len);
-            }
-            if body.is_empty() {
-                return Err(PluginError::new(
+            let parsed = if out.is_empty() {
+                Err(PluginError::new(
                     error_code::PLUGIN_FAULT,
                     format!("host call `{method}` returned no body (status {status})"),
-                ));
-            }
-            let resp: HostCallResponse = serde_json::from_slice(&body).map_err(|e| {
-                PluginError::new(
-                    error_code::INVALID_REQUEST,
-                    format!("decode host response: {e}"),
-                )
-            })?;
-            if resp.ok {
-                Ok(resp.result.unwrap_or(Value::Null))
+                ))
+            } else if status != status::OK {
+                match serde_json::from_slice::<HostCallResponse>(out.as_slice()) {
+                    Ok(resp) => Err(resp.error.unwrap_or_else(|| {
+                        PluginError::new(error_code::PLUGIN_FAULT, format!("host call `{method}` status {status}"))
+                    })),
+                    Err(e) => Err(PluginError::new(
+                        error_code::PLUGIN_FAULT,
+                        format!("host call `{method}` failed (status {status}); invalid error body: {e}"),
+                    )),
+                }
             } else {
-                Err(resp.error.unwrap_or_else(|| {
-                    PluginError::new(error_code::PLUGIN_FAULT, format!("status {status}"))
-                }))
+                serde_json::from_slice::<HostCallResponse>(out.as_slice())
+                    .map_err(|e| {
+                        PluginError::new(
+                            error_code::INVALID_REQUEST,
+                            format!("decode host response: {e}"),
+                        )
+                    })
+                    .and_then(|resp| {
+                        if resp.ok {
+                            Ok(resp.result.unwrap_or(Value::Null))
+                        } else {
+                            Err(resp.error.unwrap_or_else(|| {
+                                PluginError::new(error_code::PLUGIN_FAULT, format!("status {status}"))
+                            }))
+                        }
+                    })
+            };
+            let (ptr, len) = out.raw_parts();
+            if !ptr.is_null() {
+                (h.release)(h.context, ptr, len);
             }
+            parsed
         }
     }
 
@@ -398,9 +419,7 @@ impl Api {
     /// Obtain a `Send + Sync` handle that can post events to the UI thread
     /// from arbitrary plugin threads.
     pub fn post_handle(&self) -> PostHandle {
-        PostHandle {
-            host: self.host as usize,
-        }
+        PostHandle { host: self.host }
     }
 
     /// Post an event to the UI thread.
@@ -413,7 +432,7 @@ impl Api {
 /// point valid from arbitrary plugin background threads.
 #[derive(Clone)]
 pub struct PostHandle {
-    host: usize,
+    host: *const HostApi,
 }
 
 // SAFETY: the host API table and its context are process-lifetime state and
@@ -423,7 +442,7 @@ unsafe impl Sync for PostHandle {}
 
 impl PostHandle {
     pub fn post_event(&self, event: PluginEvent) -> Result<(), PluginError> {
-        let host = self.host as *const HostApi;
+        let host = self.host;
         if host.is_null() {
             return Err(PluginError::new(
                 error_code::UNAVAILABLE,
@@ -471,12 +490,18 @@ fn write_out(out: *mut PluginBuffer, value: &impl serde::Serialize) {
         .unwrap_or_default()
     });
     unsafe {
-        *out = PluginBuffer::from_bytes(&bytes);
+        *out = PluginBuffer::from_vec(bytes);
     }
 }
 
 fn decode_input<T: serde::de::DeserializeOwned>(ptr: *const u8, len: usize) -> Result<T, PluginError> {
-    let slice = if ptr.is_null() || len == 0 {
+    if ptr.is_null() && len > 0 {
+        return Err(PluginError::new(
+            error_code::INVALID_REQUEST,
+            "null input pointer with non-zero length",
+        ));
+    }
+    let slice = if len == 0 {
         b"null".as_slice()
     } else {
         unsafe { std::slice::from_raw_parts(ptr, len) }
@@ -495,6 +520,9 @@ pub mod ffi {
         plugin_dir: *const std::ffi::c_char,
         out_instance: *mut *mut std::ffi::c_void,
     ) -> i32 {
+        if !out_instance.is_null() {
+            unsafe { *out_instance = std::ptr::null_mut() };
+        }
         let result = catch_unwind(AssertUnwindSafe(|| {
             if host.is_null() || out_instance.is_null() {
                 return status::BAD_REQUEST;
@@ -599,7 +627,7 @@ pub mod ffi {
         input_len: usize,
         worker: bool,
     ) -> Result<Value, (i32, PluginError)> {
-        let mut api = Api::from_host(inst.host, &inst.plugin_id, worker);
+        let mut api = unsafe { Api::from_host(inst.host, &inst.plugin_id, worker) };
         let mk_err = |st: i32, e: PluginError| (st, e);
         let result: Result<Value, PluginError> = match opcode {
             op::INIT => {
@@ -619,7 +647,7 @@ pub mod ffi {
                         .map(|_| {
                             serde_json::to_value(InitResponse {
                                 registrations: Registrations {
-                                    entries: api.registrations.clone(),
+                                    entries: std::mem::take(&mut api.registrations),
                                 },
                                 plugin_version: Some(inst.version.clone()),
                             })
@@ -640,7 +668,12 @@ pub mod ffi {
             }
             op::KEY_ACTION => {
                 let req: Value = decode_input(input, input_len).map_err(|e| mk_err(status::BAD_REQUEST, e))?;
-                let action = req.get("action").and_then(Value::as_str).unwrap_or("");
+                let action = req.get("action").and_then(Value::as_str).ok_or_else(|| {
+                    mk_err(
+                        status::BAD_REQUEST,
+                        PluginError::new(error_code::INVALID_REQUEST, "key action requires `action`"),
+                    )
+                })?;
                 plugin.key_action_dyn(&mut api, action)
                     .map_err(|m| PluginError::new(error_code::PLUGIN_FAULT, m))
                     .and_then(|o| serde_json::to_value(o).map_err(|e| PluginError::new(error_code::PLUGIN_FAULT, e.to_string())))
@@ -672,17 +705,32 @@ pub mod ffi {
             }
             op::TICK => {
                 let req: Value = decode_input(input, input_len).map_err(|e| mk_err(status::BAD_REQUEST, e))?;
-                let now = req.get("now_ms").and_then(Value::as_u64).unwrap_or(0);
-                let elapsed = req.get("elapsed_ms").and_then(Value::as_u64).unwrap_or(0);
+                let now = req.get("now_ms").and_then(Value::as_u64).ok_or_else(|| {
+                    mk_err(
+                        status::BAD_REQUEST,
+                        PluginError::new(error_code::INVALID_REQUEST, "tick requires integer `now_ms`"),
+                    )
+                })?;
+                let elapsed = req.get("elapsed_ms").and_then(Value::as_u64).ok_or_else(|| {
+                    mk_err(
+                        status::BAD_REQUEST,
+                        PluginError::new(error_code::INVALID_REQUEST, "tick requires integer `elapsed_ms`"),
+                    )
+                })?;
                 plugin.tick_dyn(&mut api, now, elapsed)
                     .map_err(|m| PluginError::new(error_code::PLUGIN_FAULT, m))
                     .map(|_| Value::Null)
             }
             op::SETTINGS_CHANGED => {
-                let req: Value = decode_input(input, input_len).map_err(|e| mk_err(status::BAD_REQUEST, e))?;
-                let key = req.get("key").and_then(Value::as_str).unwrap_or("");
-                let value = req.get("value").cloned().unwrap_or(Value::Null);
-                plugin.settings_changed_dyn(&mut api, key, value)
+                let mut req: Map<String, Value> = decode_input(input, input_len).map_err(|e| mk_err(status::BAD_REQUEST, e))?;
+                let key = req.get("key").and_then(Value::as_str).ok_or_else(|| {
+                    mk_err(
+                        status::BAD_REQUEST,
+                        PluginError::new(error_code::INVALID_REQUEST, "settings_changed requires `key`"),
+                    )
+                })?.to_string();
+                let value = req.remove("value").unwrap_or(Value::Null);
+                plugin.settings_changed_dyn(&mut api, &key, value)
                     .map_err(|m| PluginError::new(error_code::PLUGIN_FAULT, m))
                     .map(|_| Value::Null)
             }
@@ -737,23 +785,36 @@ pub mod __private {
     pub use crate::ffi;
 }
 
+struct DescriptorSlot {
+    cell: OnceLock<PluginDescriptor>,
+    id: OnceLock<CString>,
+    version: OnceLock<CString>,
+}
+
 /// Return the static descriptor for plugin type `T`. Called by [`export!`].
 pub fn descriptor_for<T: Plugin>() -> *const PluginDescriptor {
-    struct Slot {
-        cell: OnceLock<PluginDescriptor>,
-        id: OnceLock<CString>,
-        version: OnceLock<CString>,
-    }
-    static SLOT: OnceLock<Slot> = OnceLock::new();
-    let slot = SLOT.get_or_init(|| Slot {
-        cell: OnceLock::new(),
-        id: OnceLock::new(),
-        version: OnceLock::new(),
-    });
-    let id = slot.id.get_or_init(|| CString::new(T::ID).unwrap_or_default());
+    static SLOTS: OnceLock<Mutex<HashMap<TypeId, &'static DescriptorSlot>>> = OnceLock::new();
+    let slots = SLOTS.get_or_init(|| Mutex::new(HashMap::new()));
+    let slot: &'static DescriptorSlot = {
+        let mut map = slots.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(slot) = map.get(&TypeId::of::<T>()) {
+            *slot
+        } else {
+            let slot: &'static DescriptorSlot = Box::leak(Box::new(DescriptorSlot {
+                cell: OnceLock::new(),
+                id: OnceLock::new(),
+                version: OnceLock::new(),
+            }));
+            map.insert(TypeId::of::<T>(), slot);
+            slot
+        }
+    };
+    let id = slot
+        .id
+        .get_or_init(|| CString::new(T::ID).expect("plugin ID must not contain a NUL byte"));
     let version = slot
         .version
-        .get_or_init(|| CString::new(T::VERSION).unwrap_or_default());
+        .get_or_init(|| CString::new(T::VERSION).expect("plugin VERSION must not contain a NUL byte"));
     let desc = slot.cell.get_or_init(|| PluginDescriptor {
         abi_major: ABI_MAJOR,
         abi_minor: ABI_MINOR,
@@ -781,4 +842,74 @@ macro_rules! export {
             $crate::descriptor_for::<$ty>()
         }
     };
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::ffi::c_void;
+
+    struct A;
+    struct B;
+    struct PanicOnNew;
+
+    impl Plugin for A {
+        const ID: &'static str = "org.example.a";
+        const VERSION: &'static str = "0.1.0";
+        fn new() -> Self { Self }
+    }
+    impl Plugin for B {
+        const ID: &'static str = "org.example.b";
+        const VERSION: &'static str = "0.2.0";
+        fn new() -> Self { Self }
+    }
+    impl Plugin for PanicOnNew {
+        const ID: &'static str = "org.example.panic";
+        const VERSION: &'static str = "0.1.0";
+        fn new() -> Self { panic!("boom") }
+    }
+
+    unsafe extern "C" fn dummy_call(
+        _ctx: *mut c_void,
+        _op: u32,
+        _input: *const u8,
+        _len: usize,
+        _out: *mut PluginBuffer,
+    ) -> i32 { status::OK }
+    unsafe extern "C" fn dummy_release(_ctx: *mut c_void, _ptr: *mut u8, _len: usize) {}
+    unsafe extern "C" fn dummy_post(_ctx: *mut c_void, _bytes: *const u8, _len: usize) -> i32 { status::OK }
+
+    #[test]
+    fn descriptor_is_per_plugin_type_and_create_clears_out_on_error() {
+        let a = descriptor_for::<A>();
+        let b = descriptor_for::<B>();
+        assert_ne!(a, b);
+        unsafe {
+            assert_eq!(CStr::from_ptr((*a).id).to_str().unwrap(), "org.example.a");
+            assert_eq!(CStr::from_ptr((*b).id).to_str().unwrap(), "org.example.b");
+        }
+        let host = HostApi {
+            context: std::ptr::null_mut(),
+            abi_minor: ABI_MINOR,
+            call: dummy_call,
+            release: dummy_release,
+            post_event: dummy_post,
+        };
+        let mut out = 1usize as *mut c_void;
+        let st = unsafe { ffi::create::<PanicOnNew>(&host, std::ptr::null(), &mut out) };
+        assert_eq!(st, status::PANIC);
+        assert!(out.is_null(), "create must null out_instance on panic");
+        let mut out2 = 1usize as *mut c_void;
+        let st = unsafe { ffi::create::<A>(std::ptr::null(), std::ptr::null(), &mut out2) };
+        assert_eq!(st, status::BAD_REQUEST);
+        assert!(out2.is_null());
+    }
+
+    #[test]
+    fn null_input_with_nonzero_len_is_rejected() {
+        let err = decode_input::<Value>(std::ptr::null(), 3).unwrap_err();
+        assert_eq!(err.code, error_code::INVALID_REQUEST);
+        let ok = decode_input::<Option<Value>>(std::ptr::null(), 0).unwrap();
+        assert!(ok.is_none());
+    }
 }

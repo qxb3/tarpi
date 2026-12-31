@@ -1209,8 +1209,10 @@ pub async fn run(services: std::sync::Arc<crate::services::Services>) -> Result<
         config::set_data_dir(copy_root.clone());
         services.set_root(config::storage_root());
         println!("Syncing with provider {which} ...");
+        let mut sync_rt = crate::plugins::sync::SyncRuntime::locked(&services);
         let stats = crate::plugins::sync::sync_round(
             &services,
+            &mut sync_rt,
             &cfg,
             &which,
             crate::plugins::sync::SyncMode::Once,
