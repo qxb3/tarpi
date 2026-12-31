@@ -36,9 +36,9 @@ pub fn runtime_wire(rt: OnnxRuntime) -> &'static str {
 
 pub fn provider_hint(kind: ConnectionKind, runtime: OnnxRuntime) -> &'static str {
     match (kind, runtime) {
-        (ConnectionKind::LocalOnnx, OnnxRuntime::Tract) => "dev.qxb3.tarpi-tract-embed",
-        (ConnectionKind::LocalOnnx, OnnxRuntime::Ort) => "dev.qxb3.tarpi-onnx-embed",
-        (ConnectionKind::LocalM2v, _) => "dev.qxb3.tarpi-m2v-embed",
+        (ConnectionKind::LocalOnnx, OnnxRuntime::Tract) => "qxb3/tarpi-plugins/tarpi-tract-embed",
+        (ConnectionKind::LocalOnnx, OnnxRuntime::Ort) => "qxb3/tarpi-plugins/tarpi-onnx-embed",
+        (ConnectionKind::LocalM2v, _) => "qxb3/tarpi-plugins/tarpi-m2v-embed",
         _ => "",
     }
 }
@@ -130,9 +130,10 @@ pub fn missing_reason(services: &Services, c: &crate::embeddings::EmbeddingConne
             if find_provider(services, c.kind, None).is_some() {
                 None
             } else {
+                let hint = provider_hint(c.kind, OnnxRuntime::Tract);
+                let member = hint.rsplit('/').next().unwrap_or(hint);
                 Some(format!(
-                    "LocalM2v provider is not loaded: install and enable plugin {}",
-                    provider_hint(c.kind, OnnxRuntime::Tract)
+                    "LocalM2v provider is not loaded: install and enable plugin {hint} (`tarpi plugin add qxb3/tarpi-plugins`, select {member})"
                 ))
             }
         }
@@ -152,8 +153,9 @@ pub fn missing_reason(services: &Services, c: &crate::embeddings::EmbeddingConne
                 } else {
                     format!(" (loaded runtimes: {})", loaded.join(", "))
                 };
+                let member = hint.rsplit('/').next().unwrap_or(hint);
                 Some(format!(
-                    "LocalOnnx runtime {} is not loaded: install and enable plugin {hint}{extra}",
+                    "LocalOnnx runtime {} is not loaded: install and enable plugin {hint} (`tarpi plugin add qxb3/tarpi-plugins`, select {member}){extra}",
                     runtime_wire(c.runtime)
                 ))
             }

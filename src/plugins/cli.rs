@@ -1,26 +1,42 @@
 //! `tarpi plugin ...` management CLI. Management never loads plugin code.
 //! It reads and writes the local registry even under `--disable-plugins`.
 
-use std::io::Write;
+use std::io::{IsTerminal, Read, Write};
 use std::path::Path;
 
+use crossterm::event::{self, Event, KeyCode, KeyEventKind};
 use tarpi_plugin_host::{
-    install_plugin, remove_plugin, set_master_enabled, set_plugin_enabled, InstallOptions,
+    clone_plugin_repo, display_source, install_cloned_plugin, load_registry, normalize_source,
+    remove_plugin, resolve_repo_spec, set_master_enabled, set_plugin_enabled, GroupMember,
+    InstallOptions, InstallOutcome, RepoManifestInfo,
 };
-use tarpi_plugin_protocol::PluginError;
+use tarpi_plugin_protocol::{InstalledPlugin, PluginError};
 
 pub const HELP: &str = "\
 Manage native tarpi plugins (stored under the local config directory).
 
+Plugins are identified by their repository: a full URL or GitHub `owner/repo`.
+
 USAGE:
-    tarpi plugin add <git-repo> [--rev <rev>] [--disabled] [--replace]
-    tarpi plugin remove <id> [--purge]
+    tarpi plugin add <repo> [--rev <rev>] [--disabled] [--replace] [--all]
+    tarpi plugin remove <repo> [--purge]
     tarpi plugin list [--json]
     tarpi plugin ls [--json]
-    tarpi plugin enable <id>
-    tarpi plugin disable <id>
+    tarpi plugin enable <repo>
+    tarpi plugin disable <repo>
     tarpi plugin enable --all
     tarpi plugin disable --all
+
+REPOS:
+    qxb3/tarpi-plugins
+    https://github.com/qxb3/tarpi-plugins
+    file:///absolute/path/to/plugin
+
+GROUPED REPOSITORIES:
+    A repository may list several plugin directories in its tarpi-plugin.toml
+    using `[group]` and `paths = [...]`. `plugin add` fetches it, shows a CLI
+    checklist (Space toggle, Enter install, Esc cancel), and installs the
+    selected plugins. `--all` installs every member without prompting.
 
 PLUGINS ARE NATIVE TRUSTED CODE:
     Installing a plugin runs `cargo build` (including its build scripts) and
@@ -32,15 +48,11 @@ DISABLE GATES:
     tarpi --disable-plugins ...     one process, no plugin opened/called
     TARPI_DISABLE_PLUGINS=1 ...     one process (truthy: 1,true,yes,on)
     tarpi plugin disable --all      persisted master switch off
-    tarpi plugin disable <id>       persisted per-plugin disable
+    tarpi plugin disable <repo>     persisted per-plugin disable
 
 PATHS:
     $XDG_CONFIG_HOME/tarpi/plugins/registry.json   local registry (never synced)
 ";
-
-struct Parsed {
-    args: Vec<String>,
-}
 
 fn parse_flags(args: &[String]) -> Result<Vec<String>, String> {
     // Strip global --disable-plugins anywhere; management ignores it.
@@ -117,6 +129,17 @@ pub async fn run() -> anyhow::Result<()> {
     }
 }
 
+fn write_outcome<W: Write>(out: &mut W, outcome: &InstallOutcome) {
+    let _ = writeln!(
+        out,
+        "{} {} {} commit {}",
+        outcome.kind.label(),
+        display_source(&outcome.source, outcome.source_path.as_deref()),
+        outcome.version,
+        outcome.commit
+    );
+}
+
 fn cmd_add<W: Write, E: Write>(
     args: &[String],
     plugins_dir: &Path,
@@ -127,13 +150,14 @@ fn cmd_add<W: Write, E: Write>(
     let mut rev: Option<String> = None;
     let mut disabled = false;
     let mut replace = false;
+    let mut all = false;
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
             "--help" | "-h" => {
                 let _ = write!(
                     out,
-                    "USAGE: tarpi plugin add <git-repo> [--rev <rev>] [--disabled] [--replace]\n"
+                    "USAGE: tarpi plugin add <repo> [--rev <rev>] [--disabled] [--replace] [--all]\n"
                 );
                 return Ok(0);
             }
@@ -146,6 +170,7 @@ fn cmd_add<W: Write, E: Write>(
             }
             "--disabled" => disabled = true,
             "--replace" => replace = true,
+            "--all" => all = true,
             s if s.starts_with('-') => {
                 return Err(invalid(format!("unknown option `{s}` for `plugin add`")))
             }
@@ -159,7 +184,10 @@ fn cmd_add<W: Write, E: Write>(
         i += 1;
     }
     let repo = repo.ok_or_else(|| {
-        invalid("USAGE: tarpi plugin add <git-repo> [--rev <rev>] [--disabled] [--replace]".into())
+        invalid(
+            "USAGE: tarpi plugin add <repo> [--rev <rev>] [--disabled] [--replace] [--all]"
+                .into(),
+        )
     })?;
     let opts = InstallOptions {
         repo,
@@ -170,16 +198,106 @@ fn cmd_add<W: Write, E: Write>(
     let mut progress = |line: &str| {
         let _ = writeln!(err, "tarpi plugin add: {line}");
     };
-    let outcome = install_plugin(plugins_dir, &opts, &mut progress)?;
-    let _ = writeln!(
-        out,
-        "{} {} {} commit {}",
-        outcome.kind.label(),
-        outcome.id,
-        outcome.version,
-        outcome.commit
-    );
-    Ok(0)
+    let cloned = clone_plugin_repo(plugins_dir, &opts, &mut progress)?;
+    match cloned.manifest().clone() {
+        RepoManifestInfo::Plugin(manifest) => {
+            let outcome =
+                install_cloned_plugin(&cloned, None, &manifest, &opts, &mut progress)?;
+            write_outcome(out, &outcome);
+            Ok(0)
+        }
+        RepoManifestInfo::Group {
+            name, members, ..
+        } => {
+            let selected = if all {
+                (0..members.len()).collect::<Vec<_>>()
+            } else {
+                let title = name
+                    .filter(|n| !n.trim().is_empty())
+                    .unwrap_or_else(|| display_source(cloned.repo(), None));
+                match select_group_members(&title, &members, out)? {
+                    Some(indices) => indices,
+                    None => {
+                        let _ = writeln!(err, "tarpi plugin add: selection cancelled");
+                        return Ok(1);
+                    }
+                }
+            };
+            if selected.is_empty() {
+                let _ = writeln!(err, "tarpi plugin add: no plugins selected");
+                return Ok(0);
+            }
+            for idx in selected {
+                let member = &members[idx];
+                let outcome = install_cloned_plugin(
+                    &cloned,
+                    Some(&member.path),
+                    &member.manifest,
+                    &opts,
+                    &mut progress,
+                )?;
+                write_outcome(out, &outcome);
+            }
+            Ok(0)
+        }
+    }
+}
+
+fn split_selector(selector: &str) -> Result<(String, Option<String>), PluginError> {
+    let s = selector.trim();
+    if s.is_empty() {
+        return Err(invalid("plugin repository is required".into()));
+    }
+    if let Some((base, path)) = s.rsplit_once('#') {
+        if !base.is_empty() && !path.is_empty() && base.contains('/') {
+            return Ok((base.to_string(), Some(path.to_string())));
+        }
+    }
+    if !s.contains("://")
+        && !s.starts_with("git@")
+        && !s.starts_with('/')
+        && !s.starts_with('.')
+        && !s.starts_with('~')
+        && !s.contains('\\')
+        && !s.chars().any(char::is_whitespace)
+        && !Path::new(s).exists()
+    {
+        let parts: Vec<&str> = s.split('/').collect();
+        if parts.len() > 2 && parts.iter().all(|p| !p.is_empty()) {
+            let repo = format!("{}/{}", parts[0], parts[1]);
+            let path = parts[2..].join("/");
+            return Ok((repo, Some(path)));
+        }
+    }
+    Ok((s.to_string(), None))
+}
+
+fn resolve_installed(
+    plugins_dir: &Path,
+    selector: &str,
+) -> Result<Vec<InstalledPlugin>, PluginError> {
+    let (repo, path) = split_selector(selector)?;
+    let want = normalize_source(&resolve_repo_spec(&repo)?);
+    let reg = load_registry(plugins_dir)?;
+    let mut matches: Vec<InstalledPlugin> = reg
+        .plugins
+        .values()
+        .filter(|e| {
+            normalize_source(&e.source) == want
+                && path
+                    .as_deref()
+                    .map_or(true, |p| e.source_path.as_deref() == Some(p))
+        })
+        .cloned()
+        .collect();
+    matches.sort_by(|a, b| a.id.cmp(&b.id));
+    if matches.is_empty() {
+        return Err(PluginError::new(
+            "not_found",
+            format!("no installed plugin matches `{selector}`"),
+        ));
+    }
+    Ok(matches)
 }
 
 fn cmd_remove<W: Write>(
@@ -187,12 +305,12 @@ fn cmd_remove<W: Write>(
     plugins_dir: &Path,
     out: &mut W,
 ) -> Result<i32, PluginError> {
-    let mut id: Option<String> = None;
+    let mut target: Option<String> = None;
     let mut purge = false;
     for a in args {
         match a.as_str() {
             "--help" | "-h" => {
-                let _ = write!(out, "USAGE: tarpi plugin remove <id> [--purge]\n");
+                let _ = write!(out, "USAGE: tarpi plugin remove <repo> [--purge]\n");
                 return Ok(0);
             }
             "--purge" => purge = true,
@@ -200,22 +318,26 @@ fn cmd_remove<W: Write>(
                 return Err(invalid(format!("unknown option `{s}` for `plugin remove`")))
             }
             s => {
-                if id.is_some() {
-                    return Err(invalid("plugin remove accepts exactly one id".into()));
+                if target.is_some() {
+                    return Err(invalid("plugin remove accepts exactly one repository".into()));
                 }
-                id = Some(s.to_string());
+                target = Some(s.to_string());
             }
         }
     }
-    let id = id.ok_or_else(|| invalid("USAGE: tarpi plugin remove <id> [--purge]".into()))?;
-    let entry = remove_plugin(plugins_dir, &id, purge)?;
-    let _ = writeln!(
-        out,
-        "removed {} {}{}",
-        entry.id,
-        entry.version,
-        if purge { " (data purged)" } else { " (data kept)" }
-    );
+    let target =
+        target.ok_or_else(|| invalid("USAGE: tarpi plugin remove <repo> [--purge]".into()))?;
+    let matches = resolve_installed(plugins_dir, &target)?;
+    for matched in matches {
+        let entry = remove_plugin(plugins_dir, &matched.id, purge)?;
+        let _ = writeln!(
+            out,
+            "removed {} {}{}",
+            display_source(&entry.source, entry.source_path.as_deref()),
+            entry.version,
+            if purge { " (data purged)" } else { " (data kept)" }
+        );
+    }
     Ok(0)
 }
 
@@ -235,20 +357,22 @@ fn cmd_list<W: Write>(
             s => return Err(invalid(format!("unknown argument `{s}` for `plugin list`"))),
         }
     }
-    let reg = tarpi_plugin_host::load_registry(plugins_dir)?;
+    let reg = load_registry(plugins_dir)?;
     let entries = tarpi_plugin_host::list_with_health(plugins_dir)?;
     if json {
         let arr: Vec<serde_json::Value> = entries
             .iter()
             .map(|(e, h)| {
                 serde_json::json!({
-                    "id": e.id,
+                    "plugin": display_source(&e.source, e.source_path.as_deref()),
+                    "name": e.name,
                     "version": e.version,
                     "enabled": e.enabled,
                     "abi": e.abi,
                     "commit": e.commit,
                     "short_commit": e.short_commit(),
                     "source": e.source,
+                    "source_path": e.source_path,
                     "health": h.label(),
                     "install_dir": e.install_dir,
                     "artifact_sha256": e.artifact_sha256,
@@ -263,22 +387,29 @@ fn cmd_list<W: Write>(
         let _ = writeln!(out, "{}", serde_json::to_string_pretty(&doc).unwrap());
         return Ok(0);
     }
-    let _ = writeln!(out, "master switch: {}", if reg.enabled { "enabled" } else { "disabled" });
+    let _ = writeln!(
+        out,
+        "master switch: {}",
+        if reg.enabled { "enabled" } else { "disabled" }
+    );
     if entries.is_empty() {
         let _ = writeln!(out, "no plugins installed");
         return Ok(0);
     }
-    let _ = writeln!(out, "{:<36} {:<10} {:<8} {:<4} {:<12} {:<20} HEALTH", "ID", "VERSION", "ENABLED", "ABI", "COMMIT", "SOURCE");
+    let _ = writeln!(
+        out,
+        "{:<36} {:<10} {:<8} {:<4} {:<12} HEALTH",
+        "PLUGIN", "VERSION", "ENABLED", "ABI", "COMMIT"
+    );
     for (e, h) in entries {
         let _ = writeln!(
             out,
-            "{:<36} {:<10} {:<8} {:<4} {:<12} {:<20} {}",
-            e.id,
+            "{:<36} {:<10} {:<8} {:<4} {:<12} {}",
+            display_source(&e.source, e.source_path.as_deref()),
             e.version,
             if e.enabled { "yes" } else { "no" },
             e.abi,
             e.short_commit(),
-            e.source,
             h.label()
         );
     }
@@ -292,13 +423,13 @@ fn cmd_enable<W: Write>(
     enable: bool,
 ) -> Result<i32, PluginError> {
     let mut all = false;
-    let mut id: Option<String> = None;
+    let mut target: Option<String> = None;
     for a in args {
         match a.as_str() {
             "--help" | "-h" => {
                 let _ = write!(
                     out,
-                    "USAGE: tarpi plugin {} <id> | --all\n",
+                    "USAGE: tarpi plugin {} <repo> | --all\n",
                     if enable { "enable" } else { "disable" }
                 );
                 return Ok(0);
@@ -311,17 +442,17 @@ fn cmd_enable<W: Write>(
                 )))
             }
             s => {
-                if id.is_some() {
-                    return Err(invalid("expected a single plugin id or --all".into()));
+                if target.is_some() {
+                    return Err(invalid("expected a single plugin repository or --all".into()));
                 }
-                id = Some(s.to_string());
+                target = Some(s.to_string());
             }
         }
     }
-    match (all, id) {
-        (true, Some(_)) => Err(invalid("use either <id> or --all, not both".into())),
+    match (all, target) {
+        (true, Some(_)) => Err(invalid("use either <repo> or --all, not both".into())),
         (false, None) => Err(invalid(format!(
-            "USAGE: tarpi plugin {} <id> | --all",
+            "USAGE: tarpi plugin {} <repo> | --all",
             if enable { "enable" } else { "disable" }
         ))),
         (true, None) => {
@@ -333,25 +464,242 @@ fn cmd_enable<W: Write>(
             );
             Ok(0)
         }
-        (false, Some(id)) => {
-            let e = set_plugin_enabled(plugins_dir, &id, enable)?;
-            let _ = writeln!(
-                out,
-                "{} {} {}",
-                if enable { "enabled" } else { "disabled" },
-                e.id,
-                e.version
-            );
+        (false, Some(target)) => {
+            let matches = resolve_installed(plugins_dir, &target)?;
+            for matched in matches {
+                let e = set_plugin_enabled(plugins_dir, &matched.id, enable)?;
+                let _ = writeln!(
+                    out,
+                    "{} {} {}",
+                    if enable { "enabled" } else { "disabled" },
+                    display_source(&e.source, e.source_path.as_deref()),
+                    e.version
+                );
+            }
             Ok(0)
         }
     }
 }
 
-impl Parsed {
-    #[allow(dead_code)]
-    fn args(self) -> Vec<String> {
-        self.args
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SelectKey {
+    Up,
+    Down,
+    Toggle,
+    Submit,
+    Cancel,
+    ToggleAll,
+    Other,
+}
+
+struct Checklist {
+    selected: Vec<bool>,
+    cursor: usize,
+}
+
+impl Checklist {
+    fn new(count: usize) -> Self {
+        Self {
+            selected: vec![true; count],
+            cursor: 0,
+        }
     }
+
+    fn handle(&mut self, key: SelectKey) -> Option<Option<Vec<usize>>> {
+        match key {
+            SelectKey::Up => {
+                if self.cursor > 0 {
+                    self.cursor -= 1;
+                }
+            }
+            SelectKey::Down => {
+                if self.cursor + 1 < self.selected.len() {
+                    self.cursor += 1;
+                }
+            }
+            SelectKey::Toggle => {
+                if let Some(v) = self.selected.get_mut(self.cursor) {
+                    *v = !*v;
+                }
+            }
+            SelectKey::ToggleAll => {
+                let all_on = self.selected.iter().all(|b| *b);
+                for b in &mut self.selected {
+                    *b = !all_on;
+                }
+            }
+            SelectKey::Submit => {
+                let picked = self
+                    .selected
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(i, on)| (*on).then_some(i))
+                    .collect();
+                return Some(Some(picked));
+            }
+            SelectKey::Cancel => return Some(None),
+            SelectKey::Other => {}
+        }
+        None
+    }
+}
+
+fn selector_lines(title: &str, members: &[GroupMember], state: &Checklist) -> Vec<String> {
+    let mut lines = vec![format!(
+        "Select plugins from {title} (Space toggle, Enter install, Esc cancel):"
+    )];
+    for (i, member) in members.iter().enumerate() {
+        let cursor = if i == state.cursor { ">" } else { " " };
+        let mark = if state.selected.get(i).copied().unwrap_or(false) {
+            "x"
+        } else {
+            " "
+        };
+        lines.push(format!("{cursor} [{mark}] {}", member.path));
+    }
+    lines
+}
+
+fn draw_checklist(
+    out: &mut dyn Write,
+    lines: &[String],
+    previous: &mut usize,
+) -> Result<(), String> {
+    if *previous > 0 {
+        write!(out, "\x1b[{}A\r\x1b[J", *previous).map_err(|e| e.to_string())?;
+    }
+    for line in lines {
+        writeln!(out, "{line}").map_err(|e| e.to_string())?;
+    }
+    *previous = lines.len();
+    out.flush().map_err(|e| e.to_string())
+}
+
+fn clear_checklist(out: &mut dyn Write, previous: &mut usize) {
+    if *previous > 0 {
+        let _ = write!(out, "\x1b[{}A\r\x1b[J", *previous);
+        let _ = out.flush();
+        *previous = 0;
+    }
+}
+
+struct RawModeGuard {
+    active: bool,
+}
+
+impl RawModeGuard {
+    fn enter(out: &mut dyn Write) -> Result<Self, String> {
+        crossterm::terminal::enable_raw_mode()
+            .map_err(|e| format!("enable terminal raw mode: {e}"))?;
+        let _ = write!(out, "\x1b[?25l");
+        let _ = out.flush();
+        Ok(Self { active: true })
+    }
+
+    fn leave(&mut self, out: &mut dyn Write) {
+        if self.active {
+            let _ = write!(out, "\x1b[?25h");
+            let _ = out.flush();
+            let _ = crossterm::terminal::disable_raw_mode();
+            self.active = false;
+        }
+    }
+}
+
+impl Drop for RawModeGuard {
+    fn drop(&mut self) {
+        if self.active {
+            let _ = crossterm::terminal::disable_raw_mode();
+            self.active = false;
+        }
+    }
+}
+
+fn read_tty_key() -> Result<SelectKey, String> {
+    loop {
+        let ev = event::read().map_err(|e| format!("read terminal key: {e}"))?;
+        if let Event::Key(key) = ev {
+            if matches!(key.kind, KeyEventKind::Press | KeyEventKind::Repeat) {
+                return Ok(match key.code {
+                    KeyCode::Up | KeyCode::Char('k') => SelectKey::Up,
+                    KeyCode::Down | KeyCode::Char('j') => SelectKey::Down,
+                    KeyCode::Char(' ') => SelectKey::Toggle,
+                    KeyCode::Char('a') | KeyCode::Char('A') => SelectKey::ToggleAll,
+                    KeyCode::Enter => SelectKey::Submit,
+                    KeyCode::Esc | KeyCode::Char('q') => SelectKey::Cancel,
+                    _ => SelectKey::Other,
+                });
+            }
+        }
+    }
+}
+
+fn read_pipe_key() -> Result<SelectKey, String> {
+    let stdin = std::io::stdin();
+    let mut input = stdin.lock();
+    let mut byte = [0u8; 1];
+    loop {
+        match input.read(&mut byte) {
+            Ok(0) => return Ok(SelectKey::Cancel),
+            Ok(_) => break,
+            Err(e) => return Err(format!("read key: {e}")),
+        }
+    }
+    Ok(match byte[0] {
+        b' ' => SelectKey::Toggle,
+        b'\r' | b'\n' => SelectKey::Submit,
+        b'k' => SelectKey::Up,
+        b'j' => SelectKey::Down,
+        b'a' | b'A' => SelectKey::ToggleAll,
+        3 | 27 => {
+            if byte[0] == 27 && input.read(&mut byte).is_ok() && byte[0] == b'[' {
+                if input.read(&mut byte).is_ok() {
+                    match byte[0] {
+                        b'A' => return Ok(SelectKey::Up),
+                        b'B' => return Ok(SelectKey::Down),
+                        _ => {}
+                    }
+                }
+            }
+            SelectKey::Cancel
+        }
+        _ => SelectKey::Other,
+    })
+}
+
+fn select_group_members(
+    title: &str,
+    members: &[GroupMember],
+    out: &mut dyn Write,
+) -> Result<Option<Vec<usize>>, PluginError> {
+    if members.is_empty() {
+        return Ok(Some(Vec::new()));
+    }
+    let tty = std::io::stdin().is_terminal() && std::io::stdout().is_terminal();
+    let mut raw = if tty {
+        Some(RawModeGuard::enter(out).map_err(invalid)?)
+    } else {
+        None
+    };
+    let mut checklist = Checklist::new(members.len());
+    let mut previous = 0usize;
+    let result: Result<Option<Vec<usize>>, String> = (|| loop {
+        let lines = selector_lines(title, members, &checklist);
+        draw_checklist(out, &lines, &mut previous)?;
+        let key = if tty {
+            read_tty_key()?
+        } else {
+            read_pipe_key()?
+        };
+        if let Some(done) = checklist.handle(key) {
+            return Ok(done);
+        }
+    })();
+    if let Some(raw) = raw.as_mut() {
+        raw.leave(out);
+    }
+    clear_checklist(out, &mut previous);
+    result.map_err(|e| PluginError::new("plugin_error", e))
 }
 
 #[cfg(test)]
@@ -390,6 +738,109 @@ mod tests {
         )
         .unwrap_err();
         assert!(e.message.contains("USAGE"));
+    }
+
+    #[test]
+    fn checklist_toggles_items_and_submits_selection() {
+        let mut c = Checklist::new(2);
+        assert_eq!(c.selected, vec![true, true]);
+        assert_eq!(c.handle(SelectKey::Toggle), None);
+        assert_eq!(c.selected, vec![false, true]);
+        assert_eq!(c.handle(SelectKey::Down), None);
+        assert_eq!(c.handle(SelectKey::Toggle), None);
+        assert_eq!(c.selected, vec![false, false]);
+        assert_eq!(c.handle(SelectKey::ToggleAll), None);
+        assert_eq!(c.selected, vec![true, true]);
+        assert_eq!(c.handle(SelectKey::Down), None);
+        assert_eq!(c.handle(SelectKey::Up), None);
+        assert_eq!(c.handle(SelectKey::Toggle), None);
+        assert_eq!(
+            c.handle(SelectKey::Submit),
+            Some(Some(vec![1]))
+        );
+        assert_eq!(Checklist::new(2).handle(SelectKey::Cancel), Some(None));
+    }
+
+    #[test]
+    fn selectors_use_repo_specs_and_group_member_paths() {
+        assert_eq!(split_selector("qxb3/tarpi-plugins").unwrap(), ("qxb3/tarpi-plugins".to_string(), None));
+        assert_eq!(
+            split_selector("qxb3/tarpi-plugins/plugin1").unwrap(),
+            ("qxb3/tarpi-plugins".to_string(), Some("plugin1".to_string()))
+        );
+        assert_eq!(
+            split_selector("https://github.com/qxb3/tarpi-plugins").unwrap(),
+            ("https://github.com/qxb3/tarpi-plugins".to_string(), None)
+        );
+        assert_eq!(
+            split_selector("file:///tmp/tarpi-plugins#plugin1").unwrap(),
+            ("file:///tmp/tarpi-plugins".to_string(), Some("plugin1".to_string()))
+        );
+    }
+
+    #[test]
+    fn management_uses_repo_selectors_not_plugin_ids() {
+        use std::sync::Arc;
+        use tarpi_plugin_protocol::{InstalledPlugin, PluginManifest, PluginRegistry};
+        let dir = std::env::temp_dir().join(format!(
+            "tarpi-plugin-cli-selector-test-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        tarpi_plugin_host::ensure_layout(&dir).unwrap();
+        let make = |id: &str, path: Option<&str>| InstalledPlugin {
+            id: id.to_string(),
+            version: "0.1.0".into(),
+            abi: 1,
+            name: "Test".into(),
+            description: String::new(),
+            source: "https://github.com/qxb3/plugins".into(),
+            source_path: path.map(str::to_string),
+            requested_ref: None,
+            commit: "a".repeat(40),
+            artifact: format!("store/{id}/0.1.0-aaaaaaaaaaaa/plugin.so"),
+            artifact_sha256: "b".repeat(64),
+            assets: Vec::new(),
+            install_dir: format!("store/{id}/0.1.0-aaaaaaaaaaaa"),
+            installed_at: "1".into(),
+            manifest: PluginManifest {
+                id: id.into(),
+                name: "Test".into(),
+                version: "0.1.0".into(),
+                abi: 1,
+                description: String::new(),
+                crate_name: None,
+                requires: Vec::new(),
+                assets: Vec::new(),
+            },
+            build: Default::default(),
+            enabled: true,
+        };
+        let mut reg = PluginRegistry::default();
+        reg.plugins.insert("org.example.one".into(), make("org.example.one", Some("one")));
+        reg.plugins.insert("org.example.two".into(), make("org.example.two", Some("two")));
+        tarpi_plugin_host::save_registry(&dir, &mut reg).unwrap();
+        let all = resolve_installed(&dir, "qxb3/plugins").unwrap();
+        assert_eq!(all.len(), 2);
+        let one = resolve_installed(&dir, "https://github.com/qxb3/plugins#one").unwrap();
+        assert_eq!(one.len(), 1);
+        assert_eq!(one[0].id, "org.example.one");
+        let one_shorthand = resolve_installed(&dir, "qxb3/plugins/one").unwrap();
+        assert_eq!(one_shorthand.len(), 1);
+        assert!(resolve_installed(&dir, "org.example.one").is_err());
+        let mut out = Vec::new();
+        let mut err = Vec::new();
+        let args: Vec<String> = vec!["list".into()];
+        assert_eq!(run_with(&args, &dir, &mut out, &mut err).unwrap(), 0);
+        let text = String::from_utf8(out).unwrap();
+        assert!(text.contains("qxb3/plugins/one"), "{text}");
+        assert!(!text.contains("org.example.one"), "{text}");
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = Arc::new(());
     }
 
     #[test]

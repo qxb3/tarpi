@@ -1,8 +1,10 @@
 # Plugin lifecycle
 
-1. **Resolve** — `add` resolves a local path or Git URL to a commit (default HEAD) and
-   records the source, requested ref, and commit. Each install builds in a unique staging
-   directory; the registry lock serializes commits.
+1. **Resolve** — `add` resolves a local path, Git URL, or GitHub `owner/repo` shorthand to
+   a commit (default HEAD) and records the source, requested ref, and commit. A root
+   `[group]` manifest lists member plugin directories; the CLI presents a checklist and
+   installs the selected members from the same clone. Each install builds in a unique
+   staging directory; the registry lock serializes commits.
 2. **Build** — `cargo build --release` runs with JSON diagnostics, produces the cdylib,
    captures optional declared `lib/` assets, archives `Cargo.lock`, and writes build logs.
    Failure removes staging and leaves the registry untouched.
@@ -23,9 +25,10 @@
 7. **Fault** — a panic (caught by the SDK boundary) or repeated worker timeout quarantines
    the plugin and stops its callbacks. `/plugins` shows the fault and log tail. Restarting
    the process after fixing settings/plugin state reactivates it.
-8. **Remove** — `remove <id>` deactivates and deletes binaries/meta while keeping
-   `plugins/data/<id>` unless `--purge`. Removed plugins cannot be called; a restart is
-   required to fully unload an already loaded library.
+8. **Remove** — `remove <repo>` (optionally `<repo>#<member>`) deactivates and deletes
+   binaries/meta while keeping the plugin's data directory unless `--purge`. Removed
+   plugins cannot be called; a restart is required to fully unload an already loaded
+   library.
 9. **Shutdown** — `shutdown` callbacks run, workers are cancelled/joined, and handles are
    released. Hot reload and in-process unload are non-goals.
 

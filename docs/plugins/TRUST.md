@@ -31,7 +31,7 @@ Any of these guarantees a plugin-free process (no library opened, no `init`, no 
 1. `tarpi --disable-plugins ...` (one process; management CLI still works);
 2. `TARPI_DISABLE_PLUGINS=1` (truthy values: `1`, `true`, `yes`, `on`);
 3. `tarpi plugin disable --all` (persisted master switch; management UI still works);
-4. `tarpi plugin disable <id>` (per-plugin; changes apply live where valid and show
+4. `tarpi plugin disable <repo>` (per-plugin; changes apply live where valid and show
    "next run" when an unload is required).
 
 A plugin that panics or hangs in a callback is fault-quarantined and its callbacks stop

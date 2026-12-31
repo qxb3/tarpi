@@ -2570,6 +2570,7 @@ mod tests {
             name: "Fake".into(),
             description: String::new(),
             source: "file:///fake".into(),
+            source_path: None,
             requested_ref: None,
             commit: "0".repeat(40),
             artifact: "store/fake/0/plugin.so".into(),

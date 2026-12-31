@@ -250,19 +250,16 @@ All of these are plain text files you can open and edit. The [data files](docs/R
 tarpi supports native in-process Rust plugins: trusted code that can add UI layers and screens, commands, input/action hooks, prompt and generation hooks, tools, embedding runtimes, generation backends, sync providers/categories, CLI commands, and services.
 
 ```sh
-tarpi plugin add https://github.com/qxb3/tarpi-tool-call       # the eight legacy model tools
-tarpi plugin add https://github.com/qxb3/tarpi-git-sync        # Git sync provider
-tarpi plugin add https://github.com/qxb3/tarpi-tract-embed     # LocalOnnx via Tract
-tarpi plugin add https://github.com/qxb3/tarpi-onnx-embed      # LocalOnnx via ONNX Runtime
-tarpi plugin add https://github.com/qxb3/tarpi-m2v-embed       # LocalM2v
+tarpi plugin add qxb3/tarpi-plugins        # checklist: tool-call, git-sync, tract/onnx/m2v embed
+tarpi plugin add qxb3/tarpi-plugins --all  # install every official plugin
 tarpi plugin list
-tarpi plugin disable dev.qxb3.tarpi-tool-call
+tarpi plugin disable qxb3/tarpi-plugins/tarpi-tool-call
 tarpi plugin disable --all
 tarpi --disable-plugins ...    # one plugin-free run; management still works
 TARPI_DISABLE_PLUGINS=1 tarpi ...
 ```
 
-Inside a chat, `/plugins` is the host-only manager (add, remove, enable/disable, master switch, settings, keybinding capture, logs, build status). Plugins live in `$XDG_CONFIG_HOME/tarpi/plugins` (or the platform local config folder), never in the synced `remote/` copy. Installing a plugin runs `cargo build` and loads native code with your full user privileges; there is no sandbox or permission prompt.
+Plugins are identified by repository URL or GitHub shorthand (`owner/repo`); grouped repositories list member paths in `tarpi-plugin.toml` and `plugin add` shows a CLI checklist. Inside a chat, `/plugins` is the host-only manager (add, remove, enable/disable, master switch, settings, keybinding capture, logs, build status). Plugins live in `$XDG_CONFIG_HOME/tarpi/plugins` (or the platform local config folder), never in the synced `remote/` copy. Installing a plugin runs `cargo build` and loads native code with your full user privileges; there is no sandbox or permission prompt.
 
 The base build's only embedding provider is `Api`; saved local connections remain in `embeddings.yaml` and report unavailable until their runtime plugin is enabled. The base build offers no model tools; install `tarpi-tool-call` to restore `roll_dice`, `random_choice`, `tarot_draw`, `search_chat`, `search_lorebook`, `character_info`, `get_time`, and `ask`. Git sync also requires the `tarpi-git-sync` plugin; `tarpi serve` / server `connect` stay built in and work with `--disable-plugins`.
 

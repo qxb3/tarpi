@@ -40,12 +40,31 @@ description = "What this plugin does."
 # assets = ["lib/libfoo.so", "*webgpu_dawn*"]
 ```
 
-The plugin id must match `Plugin::ID` and be a safe reverse-DNS style id. Artifacts and
-declared `lib/` assets are validated and SHA-256 pinned at install. An asset pattern may
+The manifest `id` must match `Plugin::ID` and be a safe reverse-DNS style id; it is an
+internal namespace key, while users identify the plugin by its repository (full URL or
+GitHub `owner/repo`). Artifacts and declared `lib/` assets are validated and SHA-256
+pinned at install. An asset pattern may
 use `*`/`?` in its final component to pick the platform library the build produced (a
 wildcard may match no files when that dependency is not linked on the target). Installed
 shared libraries under `lib/` are preloaded before the plugin artifact so its runtime
 dependencies resolve from the plugin's own directory.
+
+## Grouped repositories
+
+A repository can hold several plugins. Put a group manifest at the repository root:
+
+```toml
+[group]
+name = "My plugin collection"        # optional
+description = "Several related plugins."  # optional
+paths = ["plugin-a", "plugin-b"]     # plugin directories inside the repo
+```
+
+Each listed directory needs its own `tarpi-plugin.toml` (with a unique internal `id`)
+and `Cargo.toml`. `tarpi plugin add owner/repo` clones once, shows a CLI checklist
+(`Space` toggles, `Enter` installs, `Esc` cancels), and installs the selected members.
+`--all` installs every member without prompting. Paths must be relative, stay inside the
+repository, and not be duplicated.
 
 ## Minimal plugin
 
@@ -88,6 +107,7 @@ export!(Hello);
 
 ```sh
 tarpi plugin add file:///absolute/path/to/my-plugin
+tarpi plugin add owner/repo
 ```
 
 `add` clones/copies the repo, pins the commit, builds release, captures the cdylib and

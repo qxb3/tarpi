@@ -95,7 +95,7 @@ pub fn provider_available(services: &Services, provider_id: &str) -> bool {
 
 pub fn missing_provider_guidance(provider_id: &str) -> String {
     match provider_id {
-        "git" => "sync provider `git` is not loaded: install and enable the Git sync plugin (`tarpi plugin add https://github.com/qxb3/tarpi-git-sync`, id dev.qxb3.tarpi-git-sync)".to_string(),
+        "git" => "sync provider `git` is not loaded: install and enable the Git sync plugin (`tarpi plugin add qxb3/tarpi-plugins`, select tarpi-git-sync)".to_string(),
         other => format!(
             "sync provider `{other}` is not loaded: install and enable a plugin that registers sync provider `{other}` (see /plugins)"
         ),

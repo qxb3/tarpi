@@ -7,17 +7,26 @@ system, sandbox, or capability prompt.
 
 ## Quick start
 
+Plugins are identified by their repository: a full URL or GitHub shorthand
+(`owner/repo`).
+
 ```sh
-tarpi plugin add https://github.com/qxb3/tarpi-tool-call
+tarpi plugin add qxb3/tarpi-plugins             # checklist of official plugins
 tarpi plugin list
-tarpi plugin disable dev.qxb3.tarpi-tool-call
-tarpi plugin enable dev.qxb3.tarpi-tool-call
-tarpi plugin remove dev.qxb3.tarpi-tool-call        # keeps plugin data
-tarpi plugin remove dev.qxb3.tarpi-tool-call --purge
-tarpi plugin disable --all                          # persisted master switch off
-tarpi --disable-plugins ...                         # process-wide gate
-TARPI_DISABLE_PLUGINS=1 tarpi ...                   # process-wide gate
+tarpi plugin disable qxb3/tarpi-plugins/tarpi-tool-call
+tarpi plugin enable qxb3/tarpi-plugins/tarpi-tool-call
+tarpi plugin remove qxb3/tarpi-plugins/tarpi-tool-call        # keeps plugin data
+tarpi plugin remove qxb3/tarpi-plugins/tarpi-tool-call --purge
+tarpi plugin disable --all                      # persisted master switch off
+tarpi --disable-plugins ...                     # process-wide gate
+TARPI_DISABLE_PLUGINS=1 tarpi ...               # process-wide gate
 ```
+
+A repository can contain several plugins by putting a `[group]` section with
+`paths = ["plugin1", "plugin2"]` in its `tarpi-plugin.toml`. `tarpi plugin add owner/repo`
+then shows a checklist (`Space` toggle, `Enter` install, `Esc` cancel); `--all` installs
+every member without prompting. Group members are selected as `owner/repo#plugin1` or
+`owner/repo/plugin1` (URLs and local paths use `#path`).
 
 Inside a chat, `/plugins` opens the host-only management screen (add, remove, toggle,
 settings, keybinding capture, logs, build status). `/plugins`, plugin management, the
@@ -56,14 +65,14 @@ under `data/<plugin-id>/sync/<category>/` and are only synced when explicitly se
 
 ## Plugin repository docs
 
-Plugin-specific usage, configuration, migration and testing docs live in each plugin
-repository:
+Plugin-specific usage, configuration, migration and testing docs live in the
+[tarpi-plugins collection](https://github.com/qxb3/tarpi-plugins):
 
-- [tarpi-tool-call](https://github.com/qxb3/tarpi-tool-call): [docs/TOOLS.md](https://github.com/qxb3/tarpi-tool-call/blob/main/docs/TOOLS.md), [docs/TESTING.md](https://github.com/qxb3/tarpi-tool-call/blob/main/docs/TESTING.md)
-- [tarpi-tract-embed](https://github.com/qxb3/tarpi-tract-embed): [docs/USAGE.md](https://github.com/qxb3/tarpi-tract-embed/blob/main/docs/USAGE.md), [docs/TESTING.md](https://github.com/qxb3/tarpi-tract-embed/blob/main/docs/TESTING.md)
-- [tarpi-onnx-embed](https://github.com/qxb3/tarpi-onnx-embed): [docs/USAGE.md](https://github.com/qxb3/tarpi-onnx-embed/blob/main/docs/USAGE.md), [docs/TESTING.md](https://github.com/qxb3/tarpi-onnx-embed/blob/main/docs/TESTING.md)
-- [tarpi-m2v-embed](https://github.com/qxb3/tarpi-m2v-embed): [docs/USAGE.md](https://github.com/qxb3/tarpi-m2v-embed/blob/main/docs/USAGE.md), [docs/TESTING.md](https://github.com/qxb3/tarpi-m2v-embed/blob/main/docs/TESTING.md)
-- [tarpi-git-sync](https://github.com/qxb3/tarpi-git-sync): [docs/USAGE.md](https://github.com/qxb3/tarpi-git-sync/blob/main/docs/USAGE.md), [docs/PROVIDER.md](https://github.com/qxb3/tarpi-git-sync/blob/main/docs/PROVIDER.md), [docs/TESTING.md](https://github.com/qxb3/tarpi-git-sync/blob/main/docs/TESTING.md)
+- [tarpi-tool-call](https://github.com/qxb3/tarpi-plugins/tree/main/tarpi-tool-call): [docs/TOOLS.md](https://github.com/qxb3/tarpi-plugins/blob/main/tarpi-tool-call/docs/TOOLS.md), [docs/TESTING.md](https://github.com/qxb3/tarpi-plugins/blob/main/tarpi-tool-call/docs/TESTING.md)
+- [tarpi-tract-embed](https://github.com/qxb3/tarpi-plugins/tree/main/tarpi-tract-embed): [docs/USAGE.md](https://github.com/qxb3/tarpi-plugins/blob/main/tarpi-tract-embed/docs/USAGE.md), [docs/TESTING.md](https://github.com/qxb3/tarpi-plugins/blob/main/tarpi-tract-embed/docs/TESTING.md)
+- [tarpi-onnx-embed](https://github.com/qxb3/tarpi-plugins/tree/main/tarpi-onnx-embed): [docs/USAGE.md](https://github.com/qxb3/tarpi-plugins/blob/main/tarpi-onnx-embed/docs/USAGE.md), [docs/TESTING.md](https://github.com/qxb3/tarpi-plugins/blob/main/tarpi-onnx-embed/docs/TESTING.md)
+- [tarpi-m2v-embed](https://github.com/qxb3/tarpi-plugins/tree/main/tarpi-m2v-embed): [docs/USAGE.md](https://github.com/qxb3/tarpi-plugins/blob/main/tarpi-m2v-embed/docs/USAGE.md), [docs/TESTING.md](https://github.com/qxb3/tarpi-plugins/blob/main/tarpi-m2v-embed/docs/TESTING.md)
+- [tarpi-git-sync](https://github.com/qxb3/tarpi-plugins/tree/main/tarpi-git-sync): [docs/USAGE.md](https://github.com/qxb3/tarpi-plugins/blob/main/tarpi-git-sync/docs/USAGE.md), [docs/PROVIDER.md](https://github.com/qxb3/tarpi-plugins/blob/main/tarpi-git-sync/docs/PROVIDER.md), [docs/TESTING.md](https://github.com/qxb3/tarpi-plugins/blob/main/tarpi-git-sync/docs/TESTING.md)
 
 ## Trusted-code warning
 

@@ -7,7 +7,7 @@ use crate::registry::{
     now_unix_string, registry_path, save_registry, store_root, RegistryLock,
 };
 use crate::sha256::sha256_file;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::ffi::CStr;
 use std::fs;
 use std::io::Write;
@@ -16,7 +16,8 @@ use std::process::Command;
 use std::time::{SystemTime, UNIX_EPOCH};
 use tarpi_plugin_protocol::{
     error_code, validate_plugin_id, validate_relative_path, AssetRecord, BuildMeta, Health,
-    InstalledPlugin, PluginError, PluginManifest, PluginRegistry, ABI_MAJOR, ABI_MINOR,
+    InstalledPlugin, PluginError, PluginManifest, PluginGroupManifest, PluginRegistry,
+    RepoManifest, ABI_MAJOR, ABI_MINOR,
 };
 
 #[derive(Clone, Debug, Default)]
@@ -53,11 +54,81 @@ pub struct InstallOutcome {
     pub commit: String,
     pub kind: InstallKind,
     pub source: String,
+    pub source_path: Option<String>,
 }
 
-/// Normalize a repository specification for conflict checks.
+/// A member plugin listed by a grouped repository.
+#[derive(Clone, Debug)]
+pub struct GroupMember {
+    pub path: String,
+    pub manifest: PluginManifest,
+}
+
+/// Parsed root repository manifest: a single plugin or a group of plugins.
+#[derive(Clone, Debug)]
+pub enum RepoManifestInfo {
+    Plugin(PluginManifest),
+    Group {
+        name: Option<String>,
+        description: String,
+        members: Vec<GroupMember>,
+    },
+}
+
+fn is_github_shorthand(input: &str) -> bool {
+    let s = input.trim();
+    if s.is_empty()
+        || s.contains("://")
+        || s.starts_with("git@")
+        || s.starts_with('/')
+        || s.starts_with('.')
+        || s.starts_with('~')
+        || s.contains(':')
+        || s.contains('\\')
+        || s.chars().any(char::is_whitespace)
+    {
+        return false;
+    }
+    if Path::new(s).exists() {
+        return false;
+    }
+    let mut parts = s.split('/');
+    let Some(owner) = parts.next() else { return false; };
+    let Some(repo) = parts.next() else { return false; };
+    if parts.next().is_some() || owner.is_empty() || repo.is_empty() {
+        return false;
+    }
+    let ok_owner = owner
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'));
+    let repo = repo.strip_suffix(".git").unwrap_or(repo);
+    let ok_repo = !repo.is_empty()
+        && repo
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'));
+    ok_owner && ok_repo
+}
+
+/// Expand `owner/repo` to its GitHub URL. Full URLs and local paths are
+/// returned unchanged.
+pub fn resolve_repo_spec(input: &str) -> Result<String, PluginError> {
+    let raw = input.trim();
+    if raw.is_empty() {
+        return Err(PluginError::new(
+            error_code::INVALID_REQUEST,
+            "repository URL, GitHub `owner/repo`, or local path is required",
+        ));
+    }
+    if is_github_shorthand(raw) {
+        return Ok(format!("https://github.com/{}", raw.trim_end_matches(".git")));
+    }
+    Ok(raw.to_string())
+}
+
+/// Normalize a repository specification for source identity/conflict checks.
 pub fn normalize_source(repo: &str) -> String {
-    let r = repo.trim();
+    let r0 = resolve_repo_spec(repo).unwrap_or_else(|_| repo.trim().to_string());
+    let r = r0.trim();
     if let Some(path) = r.strip_prefix("file://") {
         if let Ok(c) = fs::canonicalize(path) {
             return format!("file://{}", c.display());
@@ -74,6 +145,32 @@ pub fn normalize_source(repo: &str) -> String {
         s = stripped.to_string();
     }
     s
+}
+
+/// Display identifier for CLI/UI: full GitHub URLs become `owner/repo`, and
+/// grouped members append their repository path.
+pub fn display_source(repo: &str, path: Option<&str>) -> String {
+    let normalized = repo.trim().trim_end_matches('/');
+    let base = normalized
+        .strip_prefix("https://github.com/")
+        .or_else(|| normalized.strip_prefix("http://github.com/"))
+        .map(|s| s.trim_end_matches(".git"))
+        .unwrap_or(normalized);
+    match path {
+        Some(path) if !path.is_empty() => {
+            let sep = if base.contains("://")
+                || base.starts_with('/')
+                || base.starts_with('.')
+                || base.starts_with('~')
+            {
+                "#"
+            } else {
+                "/"
+            };
+            format!("{base}{sep}{path}")
+        }
+        _ => base.to_string(),
+    }
 }
 
 fn split_repo_ref(opts: &InstallOptions) -> (String, Option<String>) {
@@ -124,17 +221,123 @@ fn install_root_name() -> String {
     format!("stage-{pid}-{nanos}")
 }
 
-/// Execute `tarpi plugin add`. Concurrent builds never hold the registry lock
-/// while compiling; only the final commit is serialized.
-pub fn install_plugin(
+fn read_root_manifest_text(clone_dir: &Path) -> Result<String, PluginError> {
+    for name in ["tarpi-plugin.toml", "tarpi-plugins.toml"] {
+        let path = clone_dir.join(name);
+        if path.is_file() {
+            return fs::read_to_string(&path).map_err(|e| {
+                PluginError::new(
+                    error_code::INVALID_MANIFEST,
+                    format!("cannot read {}: {e}", path.display()),
+                )
+            });
+        }
+    }
+    Err(PluginError::new(
+        error_code::INVALID_MANIFEST,
+        "missing readable tarpi-plugin.toml in repository",
+    ))
+}
+
+fn load_group_members(
+    clone_dir: &Path,
+    group: &PluginGroupManifest,
+) -> Result<Vec<GroupMember>, PluginError> {
+    let clone_abs = fs::canonicalize(clone_dir).unwrap_or_else(|_| clone_dir.to_path_buf());
+    let mut seen_ids = HashSet::new();
+    let mut members = Vec::new();
+    for raw in &group.paths {
+        let path = raw.replace('\\', "/").trim_end_matches('/').to_string();
+        let full = clone_dir.join(&path);
+        let canon = fs::canonicalize(&full).map_err(|e| {
+            PluginError::new(
+                error_code::INVALID_MANIFEST,
+                format!("group member `{path}` is missing: {e}"),
+            )
+        })?;
+        if !canon.starts_with(&clone_abs) || !canon.is_dir() {
+            return Err(PluginError::new(
+                error_code::INVALID_MANIFEST,
+                format!("group member `{path}` is not a directory inside the repository"),
+            ));
+        }
+        let manifest_path = canon.join("tarpi-plugin.toml");
+        let text = fs::read_to_string(&manifest_path).map_err(|e| {
+            PluginError::new(
+                error_code::INVALID_MANIFEST,
+                format!("group member `{path}` has no readable tarpi-plugin.toml: {e}"),
+            )
+        })?;
+        let parsed = RepoManifest::parse_toml(&text)?;
+        let manifest = match parsed {
+            RepoManifest::Plugin(m) => m,
+            RepoManifest::Group(_) => {
+                return Err(PluginError::new(
+                    error_code::INVALID_MANIFEST,
+                    format!("group member `{path}` may not be another group"),
+                ))
+            }
+        };
+        if !seen_ids.insert(manifest.id.clone()) {
+            return Err(PluginError::new(
+                error_code::INVALID_MANIFEST,
+                format!(
+                    "group contains duplicate plugin id `{}` (member `{path}`)",
+                    manifest.id
+                ),
+            ));
+        }
+        members.push(GroupMember { path, manifest });
+    }
+    Ok(members)
+}
+
+struct StagingCleanup(PathBuf);
+impl Drop for StagingCleanup {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+/// A cloned repository staging directory ready for one or more member builds.
+pub struct ClonedRepo {
+    plugins_dir: PathBuf,
+    clone_dir: PathBuf,
+    stage_root: PathBuf,
+    repo: String,
+    source_key: String,
+    rev: Option<String>,
+    commit: String,
+    short_commit: String,
+    manifest: RepoManifestInfo,
+    _cleanup: StagingCleanup,
+}
+
+impl ClonedRepo {
+    pub fn manifest(&self) -> &RepoManifestInfo {
+        &self.manifest
+    }
+    pub fn repo(&self) -> &str {
+        &self.repo
+    }
+    pub fn commit(&self) -> &str {
+        &self.commit
+    }
+    pub fn short_commit(&self) -> &str {
+        &self.short_commit
+    }
+}
+
+/// Clone a repository once, resolve its commit, and parse its root manifest.
+pub fn clone_plugin_repo(
     plugins_dir: &Path,
     opts: &InstallOptions,
     progress: &mut dyn FnMut(&str),
-) -> Result<InstallOutcome, PluginError> {
+) -> Result<ClonedRepo, PluginError> {
     if opts.repo.trim().is_empty() {
         return Err(PluginError::new(
             error_code::INVALID_REQUEST,
-            "repository URL or local path is required",
+            "repository URL, GitHub `owner/repo`, or local path is required",
         ));
     }
     ensure_layout(plugins_dir).map_err(|e| {
@@ -142,7 +345,8 @@ pub fn install_plugin(
     })?;
     let _ = clean_stale_staging(plugins_dir);
 
-    let (repo, rev) = split_repo_ref(opts);
+    let (raw_repo, rev) = split_repo_ref(opts);
+    let repo = resolve_repo_spec(&raw_repo)?;
     let source_key = normalize_source(&repo);
     let stage_root = cache_root(plugins_dir)
         .join("staging")
@@ -169,28 +373,64 @@ pub fn install_plugin(
             format!("git resolved an invalid commit `{commit}`"),
         ));
     }
-    let short_commit = &commit[..12.min(commit.len())];
+    let short_commit = commit[..12.min(commit.len())].to_string();
+    let manifest_text = read_root_manifest_text(&clone_dir)?;
+    let parsed = RepoManifest::parse_toml(&manifest_text)?;
+    let manifest = match parsed {
+        RepoManifest::Plugin(m) => RepoManifestInfo::Plugin(m),
+        RepoManifest::Group(g) => {
+            let members = load_group_members(&clone_dir, &g)?;
+            RepoManifestInfo::Group {
+                name: g.name,
+                description: g.description,
+                members,
+            }
+        }
+    };
+    Ok(ClonedRepo {
+        plugins_dir: plugins_dir.to_path_buf(),
+        clone_dir,
+        stage_root,
+        repo,
+        source_key,
+        rev,
+        commit,
+        short_commit,
+        manifest,
+        _cleanup: cleanup,
+    })
+}
 
-    let manifest_path = clone_dir.join("tarpi-plugin.toml");
-    let manifest_text = fs::read_to_string(&manifest_path).map_err(|e| {
-        PluginError::new(
-            error_code::INVALID_MANIFEST,
-            format!("missing readable tarpi-plugin.toml in repository: {e}"),
-        )
-    })?;
-    let manifest = PluginManifest::parse_toml(&manifest_text)?;
-    // Validate generated plugin id is safe to use as a path component.
+/// Install one member from a cloned repository.
+pub fn install_cloned_plugin(
+    cloned: &ClonedRepo,
+    member_path: Option<&str>,
+    manifest: &PluginManifest,
+    opts: &InstallOptions,
+    progress: &mut dyn FnMut(&str),
+) -> Result<InstallOutcome, PluginError> {
+    let plugins_dir = &cloned.plugins_dir;
+    let clone_dir = &cloned.clone_dir;
+    let plugin_dir = match member_path {
+        Some(path) => clone_dir.join(path),
+        None => clone_dir.clone(),
+    };
     validate_plugin_id(&manifest.id)?;
-
-    let cargo_toml = clone_dir.join("Cargo.toml");
-    if !cargo_toml.is_file() {
+    let build_dir = if plugin_dir.join("Cargo.toml").is_file() {
+        plugin_dir.clone()
+    } else if member_path.is_none() && clone_dir.join("Cargo.toml").is_file() {
+        clone_dir.clone()
+    } else {
         return Err(PluginError::new(
             error_code::INVALID_MANIFEST,
-            "repository has no Cargo.toml",
+            match member_path {
+                Some(path) => format!("group member `{path}` has no Cargo.toml"),
+                None => "repository has no Cargo.toml".to_string(),
+            },
         ));
-    }
+    };
 
-    let log_rel = format!("cache/logs/{}-{}.log", manifest.id, short_commit);
+    let log_rel = format!("cache/logs/{}-{}.log", manifest.id, cloned.short_commit);
     let log_path = plugins_dir.join(&log_rel);
     if let Some(parent) = log_path.parent() {
         let _ = fs::create_dir_all(parent);
@@ -204,11 +444,19 @@ pub fn install_plugin(
 
     progress(&format!(
         "building {} {} ({})",
-        manifest.id, manifest.version, short_commit
+        manifest.id, manifest.version, cloned.short_commit
     ));
-    let target_dir = cache_root(plugins_dir).join("target");
+    // Group members can share Cargo package names, so each gets its own
+    // target directory to avoid cdylib filename collisions.
+    let target_dir = if member_path.is_some() {
+        cache_root(plugins_dir)
+            .join("targets")
+            .join(&manifest.id)
+    } else {
+        cache_root(plugins_dir).join("target")
+    };
     let mut cmd = Command::new("cargo");
-    cmd.current_dir(&clone_dir)
+    cmd.current_dir(&build_dir)
         .arg("build")
         .arg("--release")
         .arg("--message-format=json-render-diagnostics")
@@ -238,7 +486,11 @@ pub fn install_plugin(
                 "cargo build failed for {}; see {}: {}",
                 manifest.id,
                 log_path.display(),
-                stderr.lines().rev().find(|l| !l.trim().is_empty()).unwrap_or("build failed")
+                stderr
+                    .lines()
+                    .rev()
+                    .find(|l| !l.trim().is_empty())
+                    .unwrap_or("build failed")
             ),
         ));
     }
@@ -257,20 +509,8 @@ pub fn install_plugin(
             .and_then(|k| k.as_array())
             .cloned()
             .unwrap_or_default();
-        let is_cdylib = kinds.iter().any(|k| k.as_str() == Some("cdylib"));
-        if !is_cdylib {
+        if !kinds.iter().any(|k| k.as_str() == Some("cdylib")) {
             continue;
-        }
-        if let Some(name) = &manifest.crate_name {
-            let pkg = v
-                .pointer("/package_id")
-                .and_then(|p| p.as_str())
-                .unwrap_or("");
-            // cargo package_id formats include `name@version` in newer cargo
-            // or `name version` in older cargo.
-            if !pkg.contains(&format!("{name}@")) && !pkg.contains(&format!("{name} ")) && !pkg.contains(&format!("/{name}")) && !pkg.starts_with(name) {
-                // fall through: still accept if only one cdylib exists
-            }
         }
         if let Some(files) = v.get("filenames").and_then(|f| f.as_array()) {
             for f in files {
@@ -302,11 +542,11 @@ pub fn install_plugin(
         ));
     };
 
-    // Manifest/descriptor match before touching the registry: read only the
-    // descriptor symbol; plugin `create`/`init` are never invoked by add.
-    verify_descriptor(&artifact, &manifest)?;
+    // Manifest/descriptor match before touching the registry.
+    verify_descriptor(&artifact, manifest)?;
 
-    let install_stage = stage_root.join("install");
+    let install_stage = cloned.stage_root.join(format!("install-{}", manifest.id));
+    let _ = fs::remove_dir_all(&install_stage);
     fs::create_dir_all(install_stage.join("lib")).map_err(|e| {
         PluginError::new(
             error_code::PLUGIN_FAULT,
@@ -327,15 +567,16 @@ pub fn install_plugin(
         )
     })?;
 
-    // Copy declared assets into lib/ beside the artifact. Look in the repo
-    // first, then next to the built cdylib, then in the build output root.
-    // A wildcard in the final path component expands to matching platform
-    // libraries (for example `*webgpu_dawn*` picks the `.so`, `.dylib` or
-    // `.dll` the build produced) and may match nothing when the dependency is
-    // not linked on this target.
+    // Copy declared assets into lib/ beside the artifact.
     let build_out_dir = artifact.parent().unwrap_or(Path::new("."));
     let release_dir = target_dir.join("release");
-    let roots = [&clone_dir, build_out_dir, &release_dir, &target_dir];
+    let roots = [
+        &plugin_dir,
+        clone_dir,
+        build_out_dir,
+        &release_dir,
+        &target_dir,
+    ];
     let mut assets: Vec<AssetRecord> = Vec::new();
     for decl in &manifest.assets {
         validate_relative_path(decl)?;
@@ -389,9 +630,8 @@ pub fn install_plugin(
         .output()
         .ok()
         .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string());
-    let target = host_target_triple();
     let build_meta = BuildMeta {
-        target,
+        target: host_target_triple(),
         profile: "release".into(),
         cargo_version,
         rustc_version,
@@ -399,31 +639,33 @@ pub fn install_plugin(
         log_path: Some(log_rel.clone()),
         cargo_lock: Some("Cargo.lock".into()),
     };
-    // Archive manifest/build metadata and Cargo.lock beside the artifact.
     let manifest_json = serde_json::to_string_pretty(&manifest).map_err(|e| {
         PluginError::new(
             error_code::PLUGIN_FAULT,
             format!("serialize manifest: {e}"),
         )
     })?;
-    fs::write(install_stage.join("manifest.json"), manifest_json)
-        .map_err(|e| PluginError::new(error_code::PLUGIN_FAULT, format!("write manifest.json: {e}")))?;
+    fs::write(install_stage.join("manifest.json"), manifest_json).map_err(|e| {
+        PluginError::new(error_code::PLUGIN_FAULT, format!("write manifest.json: {e}"))
+    })?;
     let build_json = serde_json::to_string_pretty(&build_meta).map_err(|e| {
         PluginError::new(
             error_code::PLUGIN_FAULT,
             format!("serialize build metadata: {e}"),
         )
     })?;
-    fs::write(install_stage.join("build.json"), build_json)
-        .map_err(|e| PluginError::new(error_code::PLUGIN_FAULT, format!("write build.json: {e}")))?;
-    let lock_src = clone_dir.join("Cargo.lock");
+    fs::write(install_stage.join("build.json"), build_json).map_err(|e| {
+        PluginError::new(error_code::PLUGIN_FAULT, format!("write build.json: {e}"))
+    })?;
+    let lock_src = if build_dir.join("Cargo.lock").is_file() {
+        build_dir.join("Cargo.lock")
+    } else {
+        clone_dir.join("Cargo.lock")
+    };
     if lock_src.is_file() {
         copy_file(&lock_src, &install_stage.join("Cargo.lock"))?;
     }
 
-    // Commit under the registry lock: re-check conflicts against the current
-    // registry, move staged artifact into content-addressed store, update
-    // registry atomically, GC old artifacts.
     let lock = RegistryLock::acquire(plugins_dir)?;
     let mut reg = load_registry(plugins_dir)?;
     let existing = reg.plugins.get(&manifest.id).cloned();
@@ -431,32 +673,36 @@ pub fn install_plugin(
     let mut enabled = !opts.disabled;
     if let Some(existing) = &existing {
         let old_key = normalize_source(&existing.source);
-        if old_key != source_key && !opts.replace {
+        let same_source =
+            old_key == cloned.source_key && existing.source_path.as_deref() == member_path;
+        if !same_source && !opts.replace {
             return Err(PluginError::new(
                 error_code::CONFLICT,
                 format!(
-                    "plugin id `{}` is already installed from {}; pass --replace to replace it from {}",
-                    manifest.id, existing.source, repo
+                    "plugin `{}` is already installed from {}; pass --replace to replace it from {}",
+                    manifest.id,
+                    display_source(&existing.source, existing.source_path.as_deref()),
+                    display_source(&cloned.repo, member_path)
                 ),
             ));
         }
-        if old_key != source_key {
+        if !same_source {
             kind = InstallKind::Replaced;
-        } else if existing.commit == commit && existing.version == manifest.version {
+        } else if existing.commit == cloned.commit && existing.version == manifest.version {
             kind = InstallKind::Idempotent;
         } else {
             kind = InstallKind::Updated;
         }
-        // Updates preserve the existing per-plugin enable flag.
         enabled = existing.enabled;
     }
-    let version_dir = format!("{}-{}", manifest.version, short_commit);
+    let version_dir = format!("{}-{}", manifest.version, cloned.short_commit);
     let install_rel = format!("store/{}/{}", manifest.id, version_dir);
     let artifact_rel = format!("{}/{}", install_rel, artifact_name);
     let install_abs = plugins_dir.join(&install_rel);
     if let Some(parent) = install_abs.parent() {
-        fs::create_dir_all(parent)
-            .map_err(|e| PluginError::new(error_code::PLUGIN_FAULT, format!("create store: {e}")))?;
+        fs::create_dir_all(parent).map_err(|e| {
+            PluginError::new(error_code::PLUGIN_FAULT, format!("create store: {e}"))
+        })?;
     }
 
     let entry = InstalledPlugin {
@@ -465,9 +711,10 @@ pub fn install_plugin(
         abi: manifest.abi,
         name: manifest.name.clone(),
         description: manifest.description.clone(),
-        source: repo.clone(),
-        requested_ref: rev.clone(),
-        commit: commit.clone(),
+        source: cloned.repo.clone(),
+        source_path: member_path.map(str::to_string),
+        requested_ref: cloned.rev.clone(),
+        commit: cloned.commit.clone(),
         artifact: artifact_rel.clone(),
         artifact_sha256: artifact_sha.clone(),
         assets: assets.clone(),
@@ -478,16 +725,16 @@ pub fn install_plugin(
         enabled,
     };
 
-    // Same commit idempotency: if the existing artifact is already in place
-    // and verifies, keep it rather than rewriting files.
     let mut replaced_store = false;
-    if kind == InstallKind::Idempotent && existing.as_ref().is_some_and(|e| {
-        e.artifact == artifact_rel
-            && e.artifact_sha256 == artifact_sha
-            && e.install_dir == install_rel
-            && crate::registry::verify_entry(plugins_dir, e).is_ok()
-    }) {
-        // keep existing files; just ensure registry object stays unchanged
+    if kind == InstallKind::Idempotent
+        && existing.as_ref().is_some_and(|e| {
+            e.artifact == artifact_rel
+                && e.artifact_sha256 == artifact_sha
+                && e.install_dir == install_rel
+                && crate::registry::verify_entry(plugins_dir, e).is_ok()
+        })
+    {
+        // keep existing files
     } else {
         if install_abs.exists() {
             fs::remove_dir_all(&install_abs).map_err(|e| {
@@ -500,14 +747,12 @@ pub fn install_plugin(
         move_dir(&install_stage, &install_abs)?;
         replaced_store = true;
     }
-    // Verify staged metadata against what will be recorded.
     let verify_target = if replaced_store {
         &entry
     } else {
         existing.as_ref().unwrap_or(&entry)
     };
     if let Err(e) = crate::registry::verify_entry(plugins_dir, verify_target) {
-        // Do not leave a broken store entry referenced by the registry.
         if replaced_store {
             let _ = fs::remove_dir_all(&install_abs);
         }
@@ -523,16 +768,39 @@ pub fn install_plugin(
     }
     let _ = gc_store(plugins_dir, &reg);
     drop(lock);
-    let _ = writeln!(log_file, "installed {} {} commit {}", manifest.id, manifest.version, commit);
-    drop(cleanup);
+    let _ = writeln!(
+        log_file,
+        "installed {} {} commit {}",
+        manifest.id, manifest.version, cloned.commit
+    );
 
     Ok(InstallOutcome {
-        id: manifest.id,
-        version: manifest.version,
-        commit,
+        id: manifest.id.clone(),
+        version: manifest.version.clone(),
+        commit: cloned.commit.clone(),
         kind,
-        source: repo,
+        source: cloned.repo.clone(),
+        source_path: member_path.map(str::to_string),
     })
+}
+
+/// Install a single-plugin repository. Grouped repositories must be selected
+/// through the CLI (`tarpi plugin add <repo>`).
+pub fn install_plugin(
+    plugins_dir: &Path,
+    opts: &InstallOptions,
+    progress: &mut dyn FnMut(&str),
+) -> Result<InstallOutcome, PluginError> {
+    let cloned = clone_plugin_repo(plugins_dir, opts, progress)?;
+    match cloned.manifest().clone() {
+        RepoManifestInfo::Plugin(manifest) => {
+            install_cloned_plugin(&cloned, None, &manifest, opts, progress)
+        }
+        RepoManifestInfo::Group { .. } => Err(PluginError::new(
+            error_code::INVALID_REQUEST,
+            "repository is a grouped plugin repository; run `tarpi plugin add <repo>` from the CLI to choose plugins",
+        )),
+    }
 }
 
 fn is_dylib(path: &Path) -> bool {
@@ -684,13 +952,6 @@ fn copy_dir_recursive(src: &Path, dst: &Path) -> Result<(), PluginError> {
         }
     }
     Ok(())
-}
-
-struct StagingCleanup(PathBuf);
-impl Drop for StagingCleanup {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
-    }
 }
 
 fn verify_descriptor(path: &Path, manifest: &PluginManifest) -> Result<(), PluginError> {
@@ -1027,6 +1288,99 @@ pub extern "C" fn tarpi_plugin_v1() -> *const PluginDescriptor {{ &DESC }}
             },
             &mut |_| {},
         )
+    }
+
+    #[test]
+    fn source_specs_support_github_shorthand_and_normalize_identically() {
+        assert_eq!(
+            resolve_repo_spec("qxb3/tarpi-plugins").unwrap(),
+            "https://github.com/qxb3/tarpi-plugins"
+        );
+        assert_eq!(
+            resolve_repo_spec("qxb3/tarpi-plugins.git").unwrap(),
+            "https://github.com/qxb3/tarpi-plugins"
+        );
+        assert_eq!(
+            resolve_repo_spec("https://github.com/qxb3/tarpi-plugins").unwrap(),
+            "https://github.com/qxb3/tarpi-plugins"
+        );
+        assert_eq!(resolve_repo_spec("file:///tmp/plugin").unwrap(), "file:///tmp/plugin");
+        assert_eq!(
+            normalize_source("qxb3/tarpi-plugins"),
+            normalize_source("https://github.com/qxb3/tarpi-plugins.git/")
+        );
+        assert_eq!(
+            display_source("https://github.com/qxb3/tarpi-plugins", None),
+            "qxb3/tarpi-plugins"
+        );
+        assert_eq!(
+            display_source("https://github.com/qxb3/tarpi-plugins", Some("plugin1")),
+            "qxb3/tarpi-plugins/plugin1"
+        );
+        assert_eq!(
+            display_source("file:///tmp/tarpi-plugins", Some("plugin1")),
+            "file:///tmp/tarpi-plugins#plugin1"
+        );
+    }
+
+    #[test]
+    fn grouped_repository_selects_member_plugins() {
+        let base = unique_dir("group");
+        let plugins = base.join("plugins");
+        let repo = base.join("group-repo");
+        fs::create_dir_all(&repo).unwrap();
+        for (name, id) in [("one", "org.example.groupone"), ("two", "org.example.grouptwo")] {
+            write_plugin_repo(
+                &repo.join(name),
+                id,
+                "0.1.0",
+                id,
+                "0.1.0",
+                1,
+                "cdylib",
+                &raw_lib(id, "0.1.0", 1),
+                &[],
+            );
+        }
+        fs::write(
+            repo.join("tarpi-plugin.toml"),
+            format!(
+                "[group]\nname = \"Group Test\"\npaths = [\"one\", \"two\"]\n"
+            ),
+        )
+        .unwrap();
+        init_commit(&repo);
+        let opts = InstallOptions {
+            repo: repo_url(&repo),
+            rev: None,
+            disabled: false,
+            replace: false,
+        };
+        // The plain single-plugin API refuses groups with guidance.
+        let err = install_plugin(&plugins, &opts, &mut |_| {}).unwrap_err();
+        assert!(err.message.contains("grouped plugin repository"), "{err}");
+        let cloned = clone_plugin_repo(&plugins, &opts, &mut |_| {}).unwrap();
+        let members = match cloned.manifest() {
+            RepoManifestInfo::Group { name, members, .. } => {
+                assert_eq!(name.as_deref(), Some("Group Test"));
+                members.clone()
+            }
+            RepoManifestInfo::Plugin(_) => panic!("expected group"),
+        };
+        assert_eq!(members.len(), 2);
+        assert_eq!(members[0].path, "one");
+        assert_eq!(members[1].path, "two");
+        let one = install_cloned_plugin(&cloned, Some("one"), &members[0].manifest, &opts, &mut |_| {})
+            .unwrap();
+        assert_eq!(one.source_path.as_deref(), Some("one"));
+        assert!(load_registry(&plugins).unwrap().plugins.contains_key("org.example.groupone"));
+        assert!(!load_registry(&plugins).unwrap().plugins.contains_key("org.example.grouptwo"));
+        // No backwards-compatible id selector: callers resolve by source identity.
+        let two = install_cloned_plugin(&cloned, Some("two"), &members[1].manifest, &opts, &mut |_| {})
+            .unwrap();
+        assert_eq!(two.source_path.as_deref(), Some("two"));
+        assert!(load_registry(&plugins).unwrap().plugins.contains_key("org.example.grouptwo"));
+        let _ = fs::remove_dir_all(&base);
     }
 
     #[test]

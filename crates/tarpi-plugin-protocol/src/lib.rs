@@ -342,6 +342,83 @@ pub fn validate_relative_path(path: &str) -> Result<(), PluginError> {
     Ok(())
 }
 
+/// Repository-level marker for a repository containing several plugins.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PluginGroupManifest {
+    #[serde(default)]
+    pub name: Option<String>,
+    #[serde(default)]
+    pub description: String,
+    pub paths: Vec<String>,
+}
+
+impl PluginGroupManifest {
+    pub fn validate(&self) -> Result<(), PluginError> {
+        let bad = |msg: String| Err(PluginError::new(error_code::INVALID_MANIFEST, msg));
+        if self.name.as_deref().is_some_and(|n| n.trim().is_empty()) {
+            return bad("group name must not be empty".into());
+        }
+        if self.paths.is_empty() {
+            return bad("group manifest needs at least one plugin path".into());
+        }
+        if self.paths.len() > 128 {
+            return bad("group manifest has too many plugin paths".into());
+        }
+        let mut seen = std::collections::BTreeSet::new();
+        for path in &self.paths {
+            validate_relative_path(path)?;
+            let normalized = path.replace('\\', "/");
+            let trimmed = normalized.trim_end_matches('/');
+            if trimmed.is_empty()
+                || trimmed == "."
+                || trimmed
+                    .split('/')
+                    .any(|part| part.is_empty() || part == "." || part == "..")
+            {
+                return bad(format!("invalid group member path `{path}`"));
+            }
+            if !seen.insert(trimmed.to_string()) {
+                return bad(format!("duplicate group member path `{path}`"));
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Root `tarpi-plugin.toml`: either one plugin or a group of plugins.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum RepoManifest {
+    Plugin(PluginManifest),
+    Group(PluginGroupManifest),
+}
+
+impl RepoManifest {
+    pub fn parse_toml(text: &str) -> Result<Self, PluginError> {
+        let text = text.replace("r#crate", "crate");
+        let mut sections = parse_toml_sections(&text)?;
+        if sections.len() != 1 {
+            let names = sections.keys().cloned().collect::<Vec<_>>().join(", ");
+            return Err(PluginError::new(
+                error_code::INVALID_MANIFEST,
+                format!("manifest must contain exactly one [plugin] or [group] section (found: {names})"),
+            ));
+        }
+        if let Some(section) = sections.remove("plugin") {
+            return Ok(RepoManifest::Plugin(parse_plugin_section(section)?));
+        }
+        if let Some(section) = sections.remove("group") {
+            let group = parse_group_section(section)?;
+            group.validate()?;
+            return Ok(RepoManifest::Group(group));
+        }
+        let name = sections.keys().next().cloned().unwrap_or_default();
+        Err(PluginError::new(
+            error_code::INVALID_MANIFEST,
+            format!("unknown manifest section `[{name}]`"),
+        ))
+    }
+}
+
 impl PluginManifest {
     pub fn validate(&self) -> Result<(), PluginError> {
         validate_plugin_id(&self.id)?;
@@ -402,16 +479,35 @@ impl PluginManifest {
 
     pub fn parse_toml(text: &str) -> Result<PluginManifest, PluginError> {
         let text = text.replace("r#crate", "crate");
-        let file: ManifestFile = toml_lite(&text)?;
-        file.plugin.validate()?;
-        Ok(file.plugin)
+        let mut sections = parse_toml_sections(&text)?;
+        if sections.len() == 1 {
+            if let Some(section) = sections.remove("plugin") {
+                return parse_plugin_section(section);
+            }
+        }
+        if sections.len() == 1 {
+            let name = sections.keys().next().cloned().unwrap_or_default();
+            return Err(PluginError::new(
+                error_code::INVALID_MANIFEST,
+                format!("unknown manifest section `[{name}]`"),
+            ));
+        }
+        if sections.is_empty() {
+            return Err(PluginError::new(
+                error_code::INVALID_MANIFEST,
+                "manifest is missing the [plugin] section",
+            ));
+        }
+        Err(PluginError::new(
+            error_code::INVALID_MANIFEST,
+            "manifest must contain exactly one [plugin] section",
+        ))
     }
 }
 
-/// Minimal TOML parser for the manifest subset. Keeping this dependency-free
-/// makes the host crate independently buildable and testable; it supports
-/// `[section]`, `key = "string"`, `key = 1`, and string arrays.
-fn toml_lite(text: &str) -> Result<ManifestFile, PluginError> {
+fn parse_toml_sections(
+    text: &str,
+) -> Result<BTreeMap<String, BTreeMap<String, Value>>, PluginError> {
     let mut current = String::new();
     let mut map: BTreeMap<String, BTreeMap<String, Value>> = BTreeMap::new();
     let mut lines = text.lines().peekable();
@@ -428,12 +524,19 @@ fn toml_lite(text: &str) -> Result<ManifestFile, PluginError> {
                 ));
             }
             current = line[1..line.len() - 1].trim().to_string();
-            if current != "plugin" {
+            if current.is_empty() {
                 return Err(PluginError::new(
                     error_code::INVALID_MANIFEST,
-                    format!("unknown manifest section `[{current}]`"),
+                    "empty manifest section",
                 ));
             }
+            if map.contains_key(&current) {
+                return Err(PluginError::new(
+                    error_code::INVALID_MANIFEST,
+                    format!("duplicate manifest section `[{current}]`"),
+                ));
+            }
+            map.insert(current.clone(), BTreeMap::new());
             continue;
         }
         let Some((k, v)) = line.split_once('=') else {
@@ -445,12 +548,11 @@ fn toml_lite(text: &str) -> Result<ManifestFile, PluginError> {
         if current.is_empty() {
             return Err(PluginError::new(
                 error_code::INVALID_MANIFEST,
-                "manifest keys must appear under [plugin]",
+                "manifest keys must appear under a section",
             ));
         }
         let key = k.trim().to_string();
         let mut val = v.trim().to_string();
-        // Multi-line arrays: accumulate until brackets balance.
         while val.starts_with('[') && !val.ends_with(']') {
             let Some(next) = lines.next() else {
                 return Err(PluginError::new(
@@ -467,24 +569,67 @@ fn toml_lite(text: &str) -> Result<ManifestFile, PluginError> {
                 format!("invalid value for `{key}`: {e}"),
             )
         })?;
-        map.entry(current.clone()).or_default().insert(key, parsed);
-    }
-    let section = map.remove("plugin").ok_or_else(|| {
-        PluginError::new(
-            error_code::INVALID_MANIFEST,
-            "manifest is missing the [plugin] section",
-        )
-    })?;
-    let get_str = |k: &str| -> Result<Option<String>, PluginError> {
-        match section.get(k) {
-            None => Ok(None),
-            Some(Value::String(s)) => Ok(Some(s.clone())),
-            Some(_) => Err(PluginError::new(
+        if map
+            .entry(current.clone())
+            .or_default()
+            .insert(key.clone(), parsed)
+            .is_some()
+        {
+            return Err(PluginError::new(
                 error_code::INVALID_MANIFEST,
-                format!("manifest field `{k}` must be a string"),
-            )),
+                format!("duplicate manifest field `{key}` in `[{current}]`"),
+            ));
         }
-    };
+    }
+    Ok(map)
+}
+
+fn toml_get_str(
+    section: &BTreeMap<String, Value>,
+    key: &str,
+) -> Result<Option<String>, PluginError> {
+    match section.get(key) {
+        None => Ok(None),
+        Some(Value::String(s)) => Ok(Some(s.clone())),
+        Some(_) => Err(PluginError::new(
+            error_code::INVALID_MANIFEST,
+            format!("manifest field `{key}` must be a string"),
+        )),
+    }
+}
+
+fn toml_get_arr(
+    section: &BTreeMap<String, Value>,
+    key: &str,
+) -> Result<Vec<String>, PluginError> {
+    match section.get(key) {
+        None => Ok(Vec::new()),
+        Some(Value::Array(a)) => {
+            let mut out = Vec::new();
+            for v in a {
+                match v {
+                    Value::String(s) => out.push(s.clone()),
+                    _ => {
+                        return Err(PluginError::new(
+                            error_code::INVALID_MANIFEST,
+                            format!("manifest field `{key}` must be an array of strings"),
+                        ))
+                    }
+                }
+            }
+            Ok(out)
+        }
+        Some(_) => Err(PluginError::new(
+            error_code::INVALID_MANIFEST,
+            format!("manifest field `{key}` must be an array"),
+        )),
+    }
+}
+
+fn parse_plugin_section(
+    section: BTreeMap<String, Value>,
+) -> Result<PluginManifest, PluginError> {
+    let get_str = |k: &str| toml_get_str(&section, k);
     let required = |k: &str| -> Result<String, PluginError> {
         get_str(k)?.ok_or_else(|| {
             PluginError::new(
@@ -510,30 +655,6 @@ fn toml_lite(text: &str) -> Result<ManifestFile, PluginError> {
             ))
         }
     };
-    let get_arr = |k: &str| -> Result<Vec<String>, PluginError> {
-        match section.get(k) {
-            None => Ok(Vec::new()),
-            Some(Value::Array(a)) => {
-                let mut out = Vec::new();
-                for v in a {
-                    match v {
-                        Value::String(s) => out.push(s.clone()),
-                        _ => {
-                            return Err(PluginError::new(
-                                error_code::INVALID_MANIFEST,
-                                format!("manifest field `{k}` must be an array of strings"),
-                            ))
-                        }
-                    }
-                }
-                Ok(out)
-            }
-            Some(_) => Err(PluginError::new(
-                error_code::INVALID_MANIFEST,
-                format!("manifest field `{k}` must be an array"),
-            )),
-        }
-    };
     for k in section.keys() {
         if !matches!(
             k.as_str(),
@@ -545,17 +666,53 @@ fn toml_lite(text: &str) -> Result<ManifestFile, PluginError> {
             ));
         }
     }
-    Ok(ManifestFile {
-        plugin: PluginManifest {
-            id: required("id")?,
-            name: required("name")?,
-            version: required("version")?,
-            abi,
-            description: get_str("description")?.unwrap_or_default(),
-            crate_name: get_str("crate")?,
-            requires: get_arr("requires")?,
-            assets: get_arr("assets")?,
-        },
+    let manifest = PluginManifest {
+        id: required("id")?,
+        name: required("name")?,
+        version: required("version")?,
+        abi,
+        description: get_str("description")?.unwrap_or_default(),
+        crate_name: get_str("crate")?,
+        requires: toml_get_arr(&section, "requires")?,
+        assets: toml_get_arr(&section, "assets")?,
+    };
+    manifest.validate()?;
+    Ok(manifest)
+}
+
+fn parse_group_section(
+    section: BTreeMap<String, Value>,
+) -> Result<PluginGroupManifest, PluginError> {
+    for k in section.keys() {
+        if !matches!(
+            k.as_str(),
+            "name" | "description" | "paths" | "plugins" | "members"
+        ) {
+            return Err(PluginError::new(
+                error_code::INVALID_MANIFEST,
+                format!("unknown group manifest field `{k}`"),
+            ));
+        }
+    }
+    let name = toml_get_str(&section, "name")?;
+    let description = toml_get_str(&section, "description")?.unwrap_or_default();
+    let candidates = ["paths", "plugins", "members"];
+    let present: Vec<&str> = candidates
+        .iter()
+        .copied()
+        .filter(|k| section.contains_key(*k))
+        .collect();
+    if present.len() != 1 {
+        return Err(PluginError::new(
+            error_code::INVALID_MANIFEST,
+            "group manifest requires exactly one of `paths`, `plugins` or `members`".to_string(),
+        ));
+    }
+    let paths = toml_get_arr(&section, present[0])?;
+    Ok(PluginGroupManifest {
+        name,
+        description,
+        paths,
     })
 }
 
@@ -594,7 +751,11 @@ fn parse_toml_value(v: &str) -> Result<Value, String> {
         let mut out = Vec::new();
         if !inner.is_empty() {
             for part in split_array(inner) {
-                out.push(parse_toml_value(part.trim())?);
+                let part = part.trim();
+                if part.is_empty() {
+                    continue;
+                }
+                out.push(parse_toml_value(part)?);
             }
         }
         return Ok(Value::Array(out));
@@ -677,6 +838,9 @@ pub struct InstalledPlugin {
     #[serde(default)]
     pub description: String,
     pub source: String,
+    /// Optional plugin directory inside a grouped repository.
+    #[serde(default)]
+    pub source_path: Option<String>,
     #[serde(default)]
     pub requested_ref: Option<String>,
     pub commit: String,
@@ -2450,6 +2614,51 @@ abi = 1
 permissions = ["fs"]
 "#;
         assert!(PluginManifest::parse_toml(toml).is_err());
+    }
+
+    #[test]
+    fn repo_manifest_supports_plugin_and_group() {
+        let plugin = RepoManifest::parse_toml(r#"
+[plugin]
+id = "org.example.one"
+name = "One"
+version = "0.1.0"
+abi = 1
+"#)
+        .unwrap();
+        assert!(matches!(plugin, RepoManifest::Plugin(_)));
+
+        for key in ["paths", "plugins", "members"] {
+            let group = RepoManifest::parse_toml(&format!(r#"
+[group]
+name = "Collection"
+description = "Several plugins"
+{key} = ["one", "nested/two"]
+"#))
+            .unwrap();
+            match group {
+                RepoManifest::Group(g) => {
+                    assert_eq!(g.name.as_deref(), Some("Collection"));
+                    assert_eq!(g.description, "Several plugins");
+                    assert_eq!(g.paths, vec!["one", "nested/two"]);
+                }
+                RepoManifest::Plugin(_) => panic!("expected group"),
+            }
+        }
+        assert!(RepoManifest::parse_toml("[group]\npaths = []\n").is_err());
+        assert!(RepoManifest::parse_toml("[group]\npaths = [\"a\", \"a\"]\n").is_err());
+        assert!(RepoManifest::parse_toml("[group]\npaths = [\"../escape\"]\n").is_err());
+        let multiline = RepoManifest::parse_toml(
+            "[group]\npaths = [\n  \"one\",\n  \"two\",\n]\n",
+        )
+        .unwrap();
+        match multiline {
+            RepoManifest::Group(g) => assert_eq!(g.paths, vec!["one", "two"]),
+            RepoManifest::Plugin(_) => panic!("expected group"),
+        }
+        assert!(RepoManifest::parse_toml("[group]\npaths = [\"a\"]\nplugins = [\"b\"]\n").is_err());
+        assert!(RepoManifest::parse_toml("[group]\npaths = [\"a\"]\nextra = 1\n").is_err());
+        assert!(RepoManifest::parse_toml("[plugin]\nid = \"x\"\nname = \"X\"\nversion = \"0.1.0\"\nabi = 1\n[group]\npaths = [\"a\"]\n").is_err());
     }
 
     #[test]

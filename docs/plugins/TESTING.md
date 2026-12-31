@@ -74,11 +74,11 @@ Additional automated Rust suites:
 
 Each plugin repository documents its own test suite and hardware smoke evidence:
 
-- [tarpi-tool-call](https://github.com/qxb3/tarpi-tool-call/blob/main/docs/TESTING.md)
-- [tarpi-tract-embed](https://github.com/qxb3/tarpi-tract-embed/blob/main/docs/TESTING.md)
-- [tarpi-onnx-embed](https://github.com/qxb3/tarpi-onnx-embed/blob/main/docs/TESTING.md)
-- [tarpi-m2v-embed](https://github.com/qxb3/tarpi-m2v-embed/blob/main/docs/TESTING.md)
-- [tarpi-git-sync](https://github.com/qxb3/tarpi-git-sync/blob/main/docs/TESTING.md)
+- [tarpi-tool-call](https://github.com/qxb3/tarpi-plugins/blob/main/tarpi-tool-call/docs/TESTING.md)
+- [tarpi-tract-embed](https://github.com/qxb3/tarpi-plugins/blob/main/tarpi-tract-embed/docs/TESTING.md)
+- [tarpi-onnx-embed](https://github.com/qxb3/tarpi-plugins/blob/main/tarpi-onnx-embed/docs/TESTING.md)
+- [tarpi-m2v-embed](https://github.com/qxb3/tarpi-plugins/blob/main/tarpi-m2v-embed/docs/TESTING.md)
+- [tarpi-git-sync](https://github.com/qxb3/tarpi-plugins/blob/main/tarpi-git-sync/docs/TESTING.md)
 
 ## Performance budget and benchmarks (Phase 10)
 

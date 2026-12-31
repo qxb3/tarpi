@@ -8,9 +8,9 @@ Generated for SDK `plugin-sdk-v1.0.0`. Do not edit by hand. All types live in `t
 
 ## Manifest and registry
 
-`ManifestFile { plugin }` -> `PluginManifest { id, name, version, abi, description, crate, requires, assets }`.
+`ManifestFile { plugin }` -> `PluginManifest { id, name, version, abi, description, crate, requires, assets }`. A repository root may instead declare `[group]` with `PluginGroupManifest { name, description, paths }`.
 
-`PluginRegistry { enabled, plugins }` -> `InstalledPlugin { id, version, abi, name, description, source, requested_ref, commit, artifact, artifact_sha256, assets, install_dir, installed_at, manifest, build, enabled }`.
+`PluginRegistry { enabled, plugins }` -> `InstalledPlugin { id, version, abi, name, description, source, source_path, requested_ref, commit, artifact, artifact_sha256, assets, install_dir, installed_at, manifest, build, enabled }`.
 
 `AssetRecord { path, sha256, size }`; `BuildMeta { target, profile, cargo_version, rustc_version, built_at, log_path, cargo_lock }`; `Health`.
 

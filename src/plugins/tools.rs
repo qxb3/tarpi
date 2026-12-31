@@ -465,7 +465,9 @@ mod host_plugin_tests {
     use super::*;
     use crate::conn::Connection;
     use crate::prompt::ChatMsg;
-    use tarpi_plugin_host::{install_plugin, InstallOptions};
+    use tarpi_plugin_host::{
+        clone_plugin_repo, install_cloned_plugin, InstallOptions, RepoManifestInfo,
+    };
 
     fn plugin_worker(services: &Arc<crate::services::Services>, call: &ToolCall, args: &Value, context: &Value) -> Value {
         let rt = services.plugin_runtime().expect("plugin runtime");
@@ -505,16 +507,29 @@ mod host_plugin_tests {
         let local = std::env::var("TARPI_TOOLCALL_REPO").ok().or_else(|| {
             std::env::var("HOME")
                 .ok()
-                .map(|h| format!("{h}/Dev/projects/tarpi-tool-call"))
+                .map(|h| format!("{h}/Dev/projects/tarpi-plugins"))
                 .filter(|p| std::path::Path::new(p).exists())
         });
         let repo = match local {
             Some(path) => format!("file://{path}"),
-            None => "https://github.com/qxb3/tarpi-tool-call".to_string(),
+            None => "https://github.com/qxb3/tarpi-plugins".to_string(),
         };
-        let outcome = install_plugin(
-            &plugins_dir,
-            &InstallOptions { repo, rev: None, disabled: false, replace: false },
+        let opts = InstallOptions { repo, rev: None, disabled: false, replace: false };
+        let cloned = clone_plugin_repo(&plugins_dir, &opts, &mut |_| {})
+            .expect("clone tarpi-plugins collection");
+        let members = match cloned.manifest() {
+            RepoManifestInfo::Group { members, .. } => members.clone(),
+            RepoManifestInfo::Plugin(_) => panic!("expected grouped repository"),
+        };
+        let member = members
+            .iter()
+            .find(|m| m.path == "tarpi-tool-call")
+            .expect("tarpi-tool-call member");
+        let outcome = install_cloned_plugin(
+            &cloned,
+            Some(&member.path),
+            &member.manifest,
+            &opts,
             &mut |_| {},
         )
         .expect("install real tarpi-tool-call plugin");

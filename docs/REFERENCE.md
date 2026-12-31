@@ -733,12 +733,12 @@ when its metadata changes. The base build exposes only `Api`; saved local connec
 stay in `embeddings.yaml` and report unavailable with guidance until their runtime plugin
 is installed and enabled.
 
-- **LocalM2v:** [tarpi-m2v-embed](https://github.com/qxb3/tarpi-m2v-embed) — [usage,
-  model format, recommended models and migration](https://github.com/qxb3/tarpi-m2v-embed/blob/main/docs/USAGE.md).
-- **LocalOnnx / Tract:** [tarpi-tract-embed](https://github.com/qxb3/tarpi-tract-embed) —
-  [usage, model layout, runtime/device notes and migration](https://github.com/qxb3/tarpi-tract-embed/blob/main/docs/USAGE.md).
-- **LocalOnnx / ONNX Runtime:** [tarpi-onnx-embed](https://github.com/qxb3/tarpi-onnx-embed) —
-  [usage, model layout, runtime/device notes, bundled libraries and migration](https://github.com/qxb3/tarpi-onnx-embed/blob/main/docs/USAGE.md).
+- **LocalM2v:** [tarpi-m2v-embed](https://github.com/qxb3/tarpi-plugins/tree/main/tarpi-m2v-embed) — [usage,
+  model format, recommended models and migration](https://github.com/qxb3/tarpi-plugins/blob/main/tarpi-m2v-embed/docs/USAGE.md).
+- **LocalOnnx / Tract:** [tarpi-tract-embed](https://github.com/qxb3/tarpi-plugins/tree/main/tarpi-tract-embed) —
+  [usage, model layout, runtime/device notes and migration](https://github.com/qxb3/tarpi-plugins/blob/main/tarpi-tract-embed/docs/USAGE.md).
+- **LocalOnnx / ONNX Runtime:** [tarpi-onnx-embed](https://github.com/qxb3/tarpi-plugins/tree/main/tarpi-onnx-embed) —
+  [usage, model layout, runtime/device notes, bundled libraries and migration](https://github.com/qxb3/tarpi-plugins/blob/main/tarpi-onnx-embed/docs/USAGE.md).
 
 ### Vector memory
 
@@ -811,12 +811,12 @@ Details:
 ## Model tools
 
 Model tools are supplied by the optional
-[tarpi-tool-call](https://github.com/qxb3/tarpi-tool-call) plugin. The base build offers
+[tarpi-tool-call](https://github.com/qxb3/tarpi-plugins/tree/main/tarpi-tool-call) plugin. The base build offers
 no model tools; install the plugin to restore the eight legacy tools
 (`roll_dice`, `random_choice`, `tarot_draw`, `search_chat`, `search_lorebook`,
 `character_info`, `get_time`, and `ask`). Tool calling works on chat-completion
 connections: generic chat, OpenAI Chat, Anthropic and Gemini. See the plugin's
-[TOOLS.md](https://github.com/qxb3/tarpi-tool-call/blob/main/docs/TOOLS.md) for the tool
+[TOOLS.md](https://github.com/qxb3/tarpi-plugins/blob/main/tarpi-tool-call/docs/TOOLS.md) for the tool
 list and behavior.
 
 Tools are **off by default**. Turn them on for one chat with `/tools on`, or set
@@ -841,12 +841,14 @@ tarpi supports native in-process Rust plugins (trusted `cdylib` code, no sandbox
 ### Plugin management
 
 ```
-tarpi plugin add <repo> [--rev <rev>] [--disabled] [--replace]
-tarpi plugin remove <id> [--purge]
+tarpi plugin add <repo> [--rev <rev>] [--disabled] [--replace] [--all]
+tarpi plugin remove <repo> [--purge]
 tarpi plugin list [--json]          # alias: ls
-tarpi plugin enable <id>            # or --all
-tarpi plugin disable <id>           # or --all
+tarpi plugin enable <repo>          # or --all
+tarpi plugin disable <repo>         # or --all
 ```
+
+Plugins are identified by repository: full URL, GitHub `owner/repo`, or local path/`file://` URL. A grouped repository declares `[group]` with `paths = [...]` in its `tarpi-plugin.toml`; `add` shows a CLI checklist (Space toggle, Enter install, Esc cancel), or pass `--all`. Select individual group members with `<repo>#<member>` or `owner/repo/<member>`.
 
 Inside a chat, `/plugins` opens the host-only manager (list, details, toggle, add form with background build, filter, remove/purge confirmation, settings forms, keybinding capture, logs). `/plugins`, the management CLI, the loader, and safety gates cannot be hooked or drawn over by plugins.
 
@@ -856,16 +858,16 @@ Plugins live in `$XDG_CONFIG_HOME/tarpi/plugins` (or the platform local config r
 
 ### Plugin-provided features
 
-Plugin-specific docs live in their repositories:
+Plugin-specific docs live in the [tarpi-plugins collection](https://github.com/qxb3/tarpi-plugins):
 
-- **Tools:** [tarpi-tool-call](https://github.com/qxb3/tarpi-tool-call) —
-  [docs/TOOLS.md](https://github.com/qxb3/tarpi-tool-call/blob/main/docs/TOOLS.md)
-- **Embeddings:** [tarpi-m2v-embed](https://github.com/qxb3/tarpi-m2v-embed) ·
-  [tarpi-tract-embed](https://github.com/qxb3/tarpi-tract-embed) ·
-  [tarpi-onnx-embed](https://github.com/qxb3/tarpi-onnx-embed)
-- **Sync:** [tarpi-git-sync](https://github.com/qxb3/tarpi-git-sync) —
-  [docs/USAGE.md](https://github.com/qxb3/tarpi-git-sync/blob/main/docs/USAGE.md),
-  [docs/PROVIDER.md](https://github.com/qxb3/tarpi-git-sync/blob/main/docs/PROVIDER.md)
+- **Tools:** [tarpi-tool-call](https://github.com/qxb3/tarpi-plugins/tree/main/tarpi-tool-call) —
+  [docs/TOOLS.md](https://github.com/qxb3/tarpi-plugins/blob/main/tarpi-tool-call/docs/TOOLS.md)
+- **Embeddings:** [tarpi-m2v-embed](https://github.com/qxb3/tarpi-plugins/tree/main/tarpi-m2v-embed) ·
+  [tarpi-tract-embed](https://github.com/qxb3/tarpi-plugins/tree/main/tarpi-tract-embed) ·
+  [tarpi-onnx-embed](https://github.com/qxb3/tarpi-plugins/tree/main/tarpi-onnx-embed)
+- **Sync:** [tarpi-git-sync](https://github.com/qxb3/tarpi-plugins/tree/main/tarpi-git-sync) —
+  [docs/USAGE.md](https://github.com/qxb3/tarpi-plugins/blob/main/tarpi-git-sync/docs/USAGE.md),
+  [docs/PROVIDER.md](https://github.com/qxb3/tarpi-plugins/blob/main/tarpi-git-sync/docs/PROVIDER.md)
 
 ## Sync
 
@@ -953,8 +955,8 @@ tarpi connect --local-api    # keep this device's own API connection
 ### Git provider
 
 Git sync is provided by the optional
-[tarpi-git-sync](https://github.com/qxb3/tarpi-git-sync) plugin (provider `git`).
-Install it with `tarpi plugin add https://github.com/qxb3/tarpi-git-sync`. The base
+[tarpi-git-sync](https://github.com/qxb3/tarpi-plugins/tree/main/tarpi-git-sync) plugin (provider `git`).
+Install it with `tarpi plugin add qxb3/tarpi-plugins` and select `tarpi-git-sync`. The base
 build keeps `tarpi serve` / server `connect` built in and works with
 `--disable-plugins`; explicit Git requests without the plugin fail with install guidance
 and background Git sync skips with a warning.
@@ -963,7 +965,7 @@ Git sync stores the shared files in any Git repository over `file://`, SSH or HT
 keeps a bare cache, reads the remote tree, transfers only changed files, and makes one
 commit/push per round. `sync.git` configuration is preserved unchanged. See the plugin
 docs for [commands, configuration, auth/token setup, sync flow, conflicts, key cleaning
-and `max_git_history`](https://github.com/qxb3/tarpi-git-sync/blob/main/docs/USAGE.md).
+and `max_git_history`](https://github.com/qxb3/tarpi-plugins/blob/main/tarpi-git-sync/docs/USAGE.md).
 
 ### Security
 

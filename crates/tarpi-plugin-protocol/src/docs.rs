@@ -99,8 +99,9 @@ pub fn types_md() -> String {
 `PluginDescriptor {{ abi_major, abi_minor, id, version, create, dispatch, release, destroy }}`; \
 `HostApi {{ context, abi_minor, call, release, post_event }}`; `PluginBuffer {{ ptr, len }}`.\n\n\
 ## Manifest and registry\n\n\
-`ManifestFile {{ plugin }}` -> `PluginManifest {{ id, name, version, abi, description, crate, requires, assets }}`.\n\n\
-`PluginRegistry {{ enabled, plugins }}` -> `InstalledPlugin {{ id, version, abi, name, description, source, requested_ref, commit, artifact, artifact_sha256, assets, install_dir, installed_at, manifest, build, enabled }}`.\n\n\
+`ManifestFile {{ plugin }}` -> `PluginManifest {{ id, name, version, abi, description, crate, requires, assets }}`. \
+A repository root may instead declare `[group]` with `PluginGroupManifest {{ name, description, paths }}`.\n\n\
+`PluginRegistry {{ enabled, plugins }}` -> `InstalledPlugin {{ id, version, abi, name, description, source, source_path, requested_ref, commit, artifact, artifact_sha256, assets, install_dir, installed_at, manifest, build, enabled }}`.\n\n\
 `AssetRecord {{ path, sha256, size }}`; `BuildMeta {{ target, profile, cargo_version, rustc_version, built_at, log_path, cargo_lock }}`; `Health`.\n\n\
 ## Dispatch and replies\n\n\
 `CallContext {{ plugin_id, mode, surface, headless }}`; `InitRequest {{ plugin_id, plugin_dir, host_abi_minor }}`; \

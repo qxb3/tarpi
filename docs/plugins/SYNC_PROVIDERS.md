@@ -15,9 +15,9 @@ Raw `sync.<provider-id>` sections in `config.yaml` are preserved verbatim for pl
 ## Provider plugin implementations
 
 The built-in `server` provider stays in tarpi. The `git` provider is implemented by
-[tarpi-git-sync](https://github.com/qxb3/tarpi-git-sync); install, configuration, auth,
+[tarpi-git-sync](https://github.com/qxb3/tarpi-plugins/tree/main/tarpi-git-sync); install, configuration, auth,
 conflict and history docs live in that repository's
-[docs/USAGE.md](https://github.com/qxb3/tarpi-git-sync/blob/main/docs/USAGE.md).
+[docs/USAGE.md](https://github.com/qxb3/tarpi-plugins/blob/main/tarpi-git-sync/docs/USAGE.md).
 
 ## Provider worker contract
 

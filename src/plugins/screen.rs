@@ -12,7 +12,9 @@ use ratatui::widgets::{Block, Borders, Paragraph, Wrap};
 use ratatui::Frame;
 use serde_json::{json, Value};
 use std::sync::Arc;
-use tarpi_plugin_host::{set_master_enabled, set_plugin_enabled, InstallOptions, ToggleOutcome};
+use tarpi_plugin_host::{
+    display_source, set_master_enabled, set_plugin_enabled, InstallOptions, ToggleOutcome,
+};
 use tarpi_plugin_protocol::{Health, InstalledPlugin};
 
 use crate::app::App;
@@ -139,6 +141,9 @@ impl PluginsScreen {
                 && !entry.id.to_ascii_lowercase().contains(&f)
                 && !entry.name.to_ascii_lowercase().contains(&f)
                 && !entry.source.to_ascii_lowercase().contains(&f)
+                && !display_source(&entry.source, entry.source_path.as_deref())
+                    .to_ascii_lowercase()
+                    .contains(&f)
             {
                 continue;
             }
@@ -223,7 +228,7 @@ impl PluginsScreen {
         self.status = msg.into();
     }
 
-    fn set_plugin_enabled(&mut self, id: &str, enabled: bool, app: &mut App) {
+    fn set_plugin_enabled(&mut self, id: &str, label: &str, enabled: bool, app: &mut App) {
         match set_plugin_enabled(self.services.plugins.dir(), id, enabled) {
             Ok(_) => {
                 let outcome = if let Some(rt) = self.services.plugin_runtime() {
@@ -233,11 +238,11 @@ impl PluginsScreen {
                     ToggleOutcome::NeedsRestart
                 };
                 let msg = match (enabled, outcome) {
-                    (true, ToggleOutcome::Active) => format!("{id} enabled (active now)"),
-                    (true, ToggleOutcome::Faulted) => format!("{id} enabled · starts next run (faulted)"),
-                    (true, _) => format!("{id} enabled · starts next run"),
-                    (false, ToggleOutcome::Disabled) => format!("{id} disabled (inactive now)"),
-                    (false, _) => format!("{id} disabled · starts next run"),
+                    (true, ToggleOutcome::Active) => format!("{label} enabled (active now)"),
+                    (true, ToggleOutcome::Faulted) => format!("{label} enabled · starts next run (faulted)"),
+                    (true, _) => format!("{label} enabled · starts next run"),
+                    (false, ToggleOutcome::Disabled) => format!("{label} disabled (inactive now)"),
+                    (false, _) => format!("{label} disabled · starts next run"),
                 };
                 self.say(msg.clone());
                 app.show_status(msg, false);
@@ -255,7 +260,8 @@ impl PluginsScreen {
             return;
         };
         let new = !entry.enabled;
-        self.set_plugin_enabled(&entry.id, new, app);
+        let label = display_source(&entry.source, entry.source_path.as_deref());
+        self.set_plugin_enabled(&entry.id, &label, new, app);
     }
 
     fn toggle_master(&mut self, app: &mut App) {
@@ -304,17 +310,18 @@ impl PluginsScreen {
                 } else {
                     false
                 };
+                let label = display_source(&entry.source, entry.source_path.as_deref());
                 let msg = if loaded {
                     format!(
                         "removed {} {} · restart to unload (data {})",
-                        entry.id,
+                        label,
                         entry.version,
                         if self.confirm_purge { "purged" } else { "kept" }
                     )
                 } else {
                     format!(
                         "removed {} {} (data {})",
-                        entry.id,
+                        label,
                         entry.version,
                         if self.confirm_purge { "purged" } else { "kept" }
                     )
@@ -374,10 +381,16 @@ impl PluginsScreen {
         self.build_running = false;
         match result {
             Ok(o) => {
-                self.build_progress
-                    .push(format!("{} {} {} commit {}", o.kind.label(), o.id, o.version, o.commit));
+                let label = display_source(&o.source, o.source_path.as_deref());
+                self.build_progress.push(format!(
+                    "{} {} {} commit {}",
+                    o.kind.label(),
+                    label,
+                    o.version,
+                    o.commit
+                ));
                 self.build_error = None;
-                self.say(format!("{} {} {}", o.kind.label(), o.id, o.version));
+                self.say(format!("{} {} {}", o.kind.label(), label, o.version));
             }
             Err(e) => {
                 self.build_error = Some(e.clone());
@@ -915,9 +928,10 @@ impl PluginsScreen {
             {
                 let marker = if i == self.selected { "▸" } else { " " };
                 let en = if row.entry.enabled { "✓" } else { " " };
+                let label = display_source(&row.entry.source, row.entry.source_path.as_deref());
                 lines.push(Line::from(vec![
                     Span::raw(format!("{marker}{en} ")),
-                    Span::raw(format!("{:<34}", row.entry.id)),
+                    Span::raw(format!("{:<34}", label)),
                     Span::raw(format!(" {:<8}", row.entry.version)),
                     Span::raw(format!(" {}", row.badge)),
                 ]));
@@ -931,10 +945,14 @@ impl PluginsScreen {
         let mut lines: Vec<Line> = Vec::new();
         if let Some(row) = self.rows.get(self.selected) {
             let e = &row.entry;
-            lines.push(Line::from(format!("{} — {} {}", e.id, e.name, e.version)));
+            let label = display_source(&e.source, e.source_path.as_deref());
+            lines.push(Line::from(format!("{} — {} {}", label, e.name, e.version)));
             lines.push(Line::from(e.description.clone()));
             lines.push(Line::from(format!("state: {}", row.badge)));
             lines.push(Line::from(format!("source: {}", e.source)));
+            if let Some(path) = &e.source_path {
+                lines.push(Line::from(format!("plugin path: {path}")));
+            }
             lines.push(Line::from(format!(
                 "ref: {}  commit: {}",
                 e.requested_ref.as_deref().unwrap_or("HEAD"),
@@ -1114,7 +1132,7 @@ impl PluginsScreen {
             Mode::KeyActions => "Key actions · Up/Down · Enter capture · x reset · Esc back",
             Mode::CaptureKey => "Press key to bind · Esc cancels",
             Mode::Filter => "Type to filter · Enter/Esc done",
-            Mode::Add => "URL / ref / enabled (Tab) · Enter submit · Esc cancel",
+            Mode::Add => "Repo URL / owner/repo / ref / enabled (Tab) · Enter submit · Esc cancel",
             Mode::ConfirmRemove => "Enter/y confirm · p toggle purge data · Esc/n cancel",
         };
         let line = match self.mode {
@@ -1127,9 +1145,12 @@ impl PluginsScreen {
                 Line::from(vec![Span::raw(cur), Span::raw("   "), Span::raw(hint)])
             }
             Mode::ConfirmRemove => {
-                let id = self.confirm_id.as_deref().unwrap_or("");
+                let label = self
+                    .current_entry()
+                    .map(|e| display_source(&e.source, e.source_path.as_deref()))
+                    .unwrap_or_default();
                 Line::from(format!(
-                    "Remove {id}? purge data: {} · {hint}",
+                    "Remove {label}? purge data: {} · {hint}",
                     if self.confirm_purge { "yes" } else { "no" }
                 ))
             }
@@ -1181,6 +1202,7 @@ mod tests {
             name: "X".into(),
             description: String::new(),
             source: "file:///tmp/x".into(),
+            source_path: None,
             requested_ref: None,
             commit: "a".repeat(40),
             artifact: "store/org.example.x/0.1.0-aaaaaaaaaaaa/plugin.so".into(),
@@ -1237,6 +1259,7 @@ mod tests {
             name: "Toggle".into(),
             description: "toggle test".into(),
             source: "file:///tmp/toggle".into(),
+            source_path: None,
             requested_ref: None,
             commit: "a".repeat(40),
             artifact: "store/org.example.toggle/0.1.0-aaaaaaaaaaaa/plugin.so".into(),

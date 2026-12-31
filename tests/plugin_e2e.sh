@@ -24,8 +24,86 @@ git -C "$TMP/fixture-src" -c user.email=t@e -c user.name=T commit -qm init
 export XDG_CONFIG_HOME="$TMP/xdg"
 mkdir -p "$XDG_CONFIG_HOME/tarpi"
 "$BIN" plugin add "file://$TMP/fixture-src" >/dev/null
-"$BIN" plugin list | grep -q org.example.fixture || fail "fixture not listed"
+"$BIN" plugin list | grep -q "$TMP/fixture-src" || fail "fixture not listed"
 pass "fixture install/list"
+
+# --- grouped plugin repository: --all, source selectors, interactive checklist ---
+mkdir -p "$TMP/group-src"
+for n in 1 2; do
+  cp -r tests/fixtures/malformed-plugin "$TMP/group-src/plugin$n"
+  rm -rf "$TMP/group-src/plugin$n/target" "$TMP/group-src/plugin$n/.git"
+  sed -i "s#path = \"../../../crates/tarpi-plugin-protocol\"#path = \"$ROOT/crates/tarpi-plugin-protocol\"#" "$TMP/group-src/plugin$n/Cargo.toml"
+  sed -i "s/name = \"malformed-plugin\"/name = \"group-plugin$n\"/" "$TMP/group-src/plugin$n/Cargo.toml"
+  sed -i "s/org\.example\.malformed/org.example.group$n/g" "$TMP/group-src/plugin$n/tarpi-plugin.toml" "$TMP/group-src/plugin$n/src/lib.rs"
+done
+cat > "$TMP/group-src/tarpi-plugin.toml" <<'TOML'
+[group]
+name = "Group Test"
+paths = ["plugin1", "plugin2"]
+TOML
+git -C "$TMP/group-src" init -q -b main
+git -C "$TMP/group-src" -c user.email=t@e -c user.name=T add -A
+git -C "$TMP/group-src" -c user.email=t@e -c user.name=T commit -qm init
+GROUP_XDG="$TMP/group-xdg"
+mkdir -p "$GROUP_XDG/tarpi"
+XDG_CONFIG_HOME="$GROUP_XDG" "$BIN" plugin add "file://$TMP/group-src" --all >/dev/null
+XDG_CONFIG_HOME="$GROUP_XDG" "$BIN" plugin list | grep -q "group-src#plugin1" || fail "group member 1 missing"
+XDG_CONFIG_HOME="$GROUP_XDG" "$BIN" plugin list | grep -q "group-src#plugin2" || fail "group member 2 missing"
+XDG_CONFIG_HOME="$GROUP_XDG" "$BIN" plugin remove "file://$TMP/group-src#plugin1" >/dev/null
+XDG_CONFIG_HOME="$GROUP_XDG" "$BIN" plugin list | grep -q "group-src#plugin1" && fail "group member 1 not removed"
+XDG_CONFIG_HOME="$GROUP_XDG" "$BIN" plugin list | grep -q "group-src#plugin2" || fail "group member 2 removed unexpectedly"
+XDG_CONFIG_HOME="$GROUP_XDG" "$BIN" plugin remove "file://$TMP/group-src" >/dev/null
+XDG_CONFIG_HOME="$GROUP_XDG" "$BIN" plugin list | grep -q "group-src" && fail "group members not removed by repo selector"
+python3 - "$BIN" "$GROUP_XDG" "$TMP/group-src" <<'PYGT'
+import os, pty, select, sys, time
+binp, xdg, repo = sys.argv[1], sys.argv[2], sys.argv[3]
+env = {**os.environ, "XDG_CONFIG_HOME": xdg, "TERM": "xterm-256color"}
+pid, fd = pty.fork()
+if pid == 0:
+    os.execve(binp, [binp, "plugin", "add", "file://" + repo], env)
+out = b""
+deadline = time.time() + 30.0
+seen = False
+while time.time() < deadline:
+    r, _, _ = select.select([fd], [], [], 0.1)
+    if r:
+        try:
+            data = os.read(fd, 65536)
+        except OSError:
+            break
+        if not data:
+            break
+        out += data
+        if b"[x] plugin1" in out and b"[x] plugin2" in out:
+            seen = True
+            break
+if not seen:
+    os.kill(pid, 9); raise SystemExit(f"checklist did not render: {out!r}")
+os.write(fd, b" ")
+time.sleep(0.1)
+os.write(fd, b"\r")
+status = None
+deadline = time.time() + 120.0
+while time.time() < deadline:
+    r, _, _ = select.select([fd], [], [], 0.1)
+    if r:
+        try:
+            data = os.read(fd, 65536)
+            out += data
+        except OSError:
+            pass
+    p, st = os.waitpid(pid, os.WNOHANG)
+    if p:
+        status = os.waitstatus_to_exitcode(st)
+        break
+if status is None:
+    os.kill(pid, 9); raise SystemExit("group add did not exit")
+if status != 0:
+    raise SystemExit(f"group add exit {status}: {out!r}")
+PYGT
+XDG_CONFIG_HOME="$GROUP_XDG" "$BIN" plugin list | grep -q "group-src#plugin2" || fail "interactive group selection did not install plugin2"
+XDG_CONFIG_HOME="$GROUP_XDG" "$BIN" plugin list | grep -q "group-src#plugin1" && fail "interactive group selection installed toggled-off plugin1"
+pass "grouped repository CLI selection/source selectors"
 
 # --- malformed wire-protocol responses ---
 cp -r tests/fixtures/malformed-plugin "$TMP/malformed-src"
@@ -43,7 +121,7 @@ log="$XDG_CONFIG_HOME/tarpi/plugins/cache/logs/plugin-org.example.malformed.log"
 # A malformed init response must fail that plugin's load while the host continues.
 MALFORMED_INIT=1 "$BIN" fixture-cli echo >/dev/null || fail "malformed init response broke host"
 grep -Eqi "load failed.*malformed JSON|malformed init response" "$log" || fail "malformed init response not logged"
-"$BIN" plugin remove org.example.malformed >/dev/null
+"$BIN" plugin remove "file://$TMP/malformed-src" >/dev/null
 pass "malformed hook/init wire-protocol responses contained"
 
 # CLI command help/args/passthrough/exit code
@@ -180,13 +258,13 @@ set -e
 [[ ! -e "$TMP/disabled-marker" ]] || fail "disabled plugin init ran"
 FIXTURE_MARKER="$TMP/marker" "$BIN" fixture-cli echo >/dev/null
 [[ -e "$TMP/marker" ]] || fail "enabled plugin did not init"
-TARPI_DISABLE_PLUGINS=1 "$BIN" plugin list | grep -q "org.example.fixture" || fail "management under gate"
+TARPI_DISABLE_PLUGINS=1 "$BIN" plugin list | grep -q "$TMP/fixture-src" || fail "management under gate"
 pass "disable gates and management"
 
 # Persisted switch / per-plugin toggle
-"$BIN" plugin disable org.example.fixture >/dev/null
-"$BIN" plugin list | grep -q "org.example.fixture" || fail "disabled plugin still listed"
-"$BIN" plugin enable org.example.fixture >/dev/null
+"$BIN" plugin disable "file://$TMP/fixture-src" >/dev/null
+"$BIN" plugin list | grep -q "$TMP/fixture-src" || fail "disabled plugin still listed"
+"$BIN" plugin enable "file://$TMP/fixture-src" >/dev/null
 "$BIN" plugin disable --all >/dev/null
 "$BIN" plugin list | grep -q "master switch: disabled" || fail "master switch"
 "$BIN" plugin enable --all >/dev/null

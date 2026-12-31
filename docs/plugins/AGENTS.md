@@ -41,9 +41,11 @@ This is the canonical playbook for agents working on tarpi plugins.
   treat settings file atomically; no global statics across reload assumptions.
 - **Async:** worker ops idempotent/cancellable; discard superseded results; emit events
   with request ids; bound output sizes; handle timeout/fault.
-- **Build/debug/recovery:** `tarpi plugin add ...`; logs at
-  `plugins/cache/logs/plugin-<id>.log` and build log path; recovery via `/plugins`,
-  `tarpi plugin disable/enable/remove [--purge]`, `--disable-plugins`.
+- **Build/debug/recovery:** `tarpi plugin add <repo>` (URL, GitHub `owner/repo`, or local
+  path); logs at `plugins/cache/logs/plugin-<id>.log` and build log path; recovery via
+  `/plugins`, `tarpi plugin disable/enable/remove <repo> [--purge]`, `--disable-plugins`.
+- **Grouped repo:** root `[group]` manifest lists relative `paths`; members have their
+  own `tarpi-plugin.toml`; `plugin add` presents the CLI checklist (or `--all`).
 - **Compatibility:** additive JSON fields, ignore unknown fields, keep ABI minor/minor
   negotiation; never rename existing hook/operation/provider ids without migration docs.
 - **Completion:** tests (headless), docs updated, generated references regenerated,
