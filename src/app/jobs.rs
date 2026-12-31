@@ -295,7 +295,7 @@ mod tests {
                 conn_rev: 1,
                 job_id: 1,
             },
-            conn: crate::conn::Connection::new("llamacpp", "test").unwrap(),
+            conn: crate::conn::Connection::new("llamacpp_server", "test").unwrap(),
             replace_last: false,
             reset: false,
             continue_from: None,

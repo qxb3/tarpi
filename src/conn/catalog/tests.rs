@@ -143,21 +143,16 @@ fn catalog_has_54_unique_profiles_with_at_least_40_documented_hosted() {
 }
 
 #[test]
-fn generic_kinds_sit_in_front_of_the_catalog_and_legacy_adapters_are_hidden() {
+fn generic_kinds_sit_in_front_of_the_catalog() {
     let all = super::super::providers();
     let kinds: Vec<&str> = all.iter().take(2).map(|p| p.kind()).collect();
     assert_eq!(kinds, ["openai", "chat"]);
     assert_eq!(all.len(), 2 + PROFILES.len());
     assert_eq!(all[0].label(), "Generic text completion");
     assert_eq!(all[1].label(), "Generic chat completion");
-    // Provider-specific legacy kinds are no longer selectable from the
-    // picker, but old configs still resolve while their migration runs.
     for gone in ["llamacpp", "openrouter", "ollama"] {
         assert!(!all.iter().any(|p| p.kind() == gone), "{gone} still listed");
-        assert!(
-            super::super::provider(gone).is_some(),
-            "legacy {gone} still resolves for old configs"
-        );
+        assert!(super::super::provider(gone).is_none(), "{gone} must not resolve");
     }
     for k in ["openai", "chat"] {
         assert!(super::super::provider(k).is_some(), "generic {k}");
@@ -460,7 +455,7 @@ fn only_placeholder_profiles_carry_unusable_default_urls() {
     // Azure (resource), Cloudflare (account), Databricks (workspace) and
     // Vertex (project/location) need a user-edited address; their
     // placeholders must be detected everywhere placeholder logic lives
-    // (address locking, URL migration, live probes).
+    // (address locking, live probes).
     let placeholders: Vec<&str> = PROFILES
         .iter()
         .filter(|p| base_url_has_placeholder(p.base_url))
@@ -469,52 +464,8 @@ fn only_placeholder_profiles_carry_unusable_default_urls() {
     assert_eq!(
         placeholders,
         ["azure", "vertex", "databricks", "cloudflare"],
-        "placeholder profiles changed; update the lock/migrate/probe handling"
+        "placeholder profiles changed; update the lock/probe handling"
     );
-    // The placeholder URLs themselves never become migration targets.
-    assert_eq!(
-        migrate_chat_kind_for_url("https://YOUR-RESOURCE.openai.azure.com/openai/v1"),
-        None
-    );
-    assert_eq!(
-        migrate_chat_kind_for_url(
-            "https://api.cloudflare.com/client/v4/accounts/YOUR_ACCOUNT/ai/v1"
-        ),
-        None
-    );
-
-    // merged: legacy_chat_urls_map_to_unique_catalog_profiles
-
-    assert_eq!(
-        super::migrate_chat_kind_for_url("https://net.beaverai.org/v1"),
-        Some("beavernet")
-    );
-    assert_eq!(
-        super::migrate_chat_kind_for_url("https://net.beaverai.org/v1/"),
-        Some("beavernet")
-    );
-    assert_eq!(
-        super::migrate_chat_kind_for_url("https://api.nano-gpt.com/api/v1"),
-        Some("nanogpt")
-    );
-    assert_eq!(
-        super::migrate_chat_kind_for_url("https://api.sandbase.ai/v1"),
-        Some("sandbase")
-    );
-    assert_eq!(
-        super::migrate_chat_kind_for_url("https://api.refuseless.com/v1"),
-        Some("refuseless")
-    );
-    assert_eq!(
-        super::migrate_chat_kind_for_url("https://custom.example.test/v1"),
-        None
-    );
-    // Ambiguous localhost profiles are left alone rather than guessed.
-    assert_eq!(
-        super::migrate_chat_kind_for_url("http://127.0.0.1:8080"),
-        None
-    );
-    assert_eq!(super::migrate_chat_kind_for_url(""), None);
 }
 
 #[test]
@@ -2183,13 +2134,8 @@ async fn a_backend_that_rejects_tools_surfaces_error_without_silent_retry() {
 #[test]
 fn tools_are_rejected_before_sending_on_unsupported_connections() {
     let tools = crate::tools::specs();
-    let mut legacy_or = Connection::new("openrouter", "or").unwrap();
-    legacy_or.url = "http://127.0.0.1:9".into();
     let mut cases: Vec<Connection> = vec![
         Connection::new("openai", "text").unwrap(),
-        legacy_or,
-        Connection::new("ollama", "ollama").unwrap(),
-        Connection::new("llamacpp", "llama").unwrap(),
         conn("cohere"),
     ];
     for c in &mut cases {

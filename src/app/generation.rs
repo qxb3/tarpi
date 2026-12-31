@@ -3,7 +3,6 @@
 
 use super::chat;
 use super::conn;
-use super::prose;
 use super::textgen;
 use super::App;
 use super::GenEvent;
@@ -943,19 +942,6 @@ impl App {
             );
             return;
         }
-        // Closers are display-only now, so a stored reply ends as the
-        // model left it (open markers and all) and needs no unwinding.
-        // Legacy chats saved by older builds carry a closer tarpi itself
-        // appended at finish: take that off so the continuation carries
-        // on inside the prose instead of after a synthetic closer the
-        // model never wrote.
-        if let Some(m) = self.chat_session.chat.last_message_mut() {
-            let text = chat::mes(m).to_string();
-            let stripped = prose::strip_added_closer(&text).to_string();
-            if stripped.len() != text.len() {
-                chat::set_text(m, &stripped);
-            }
-        }
         self.start_generation_mode(false, true, false).await;
     }
 
@@ -1803,7 +1789,7 @@ mod tests {
         assert_eq!(
             chat::mes(&a.chat_session.chat.messages()[0]),
             "*I'll wait*",
-            "the legacy closer is not stripped while editing"
+            "the message is not changed while editing"
         );
         let status = &a.ui.status.as_ref().expect("status").0;
         assert!(status.contains("finish editing"), "{status}");

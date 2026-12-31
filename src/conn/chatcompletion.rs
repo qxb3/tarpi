@@ -355,7 +355,7 @@ mod tests {
         c.set("vision", json!(false));
         assert!(!c.supports_image_input());
         // Text-completion kinds never carry image content parts.
-        let l = crate::conn::Connection::new("llamacpp", "l").unwrap();
+        let l = crate::conn::Connection::new("llamacpp_server", "l").unwrap();
         assert!(!l.supports_image_input());
     }
 

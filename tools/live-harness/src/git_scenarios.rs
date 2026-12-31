@@ -1,6 +1,6 @@
 //! Live scenarios for the Git-backed storage provider (`sync.git:`):
-//! CLI push/pull/migrate/status, `sync: use:`/`connect --use`, conflict
-//! copies, `clean_api_keys` gating, and background sync in a live chat.
+//! CLI push/pull/status, `sync: use:`/`connect --use`, conflict copies,
+//! `clean_api_keys` gating, and background sync in a live chat.
 
 use crate::ctx::check;
 use crate::fixture;
@@ -344,29 +344,7 @@ pub fn sc_git_sync_cli_storage() {
         ),
     );
 
-    // Migrate on a fresh device: downloads files, exits, no chat screen.
-    let (xm, cm) = fixture::make_xdg("gitcli-m", 4, None::<fn(&Path)>);
-    write_config(
-        &cm,
-        &git_config(
-            "server",
-            &remote,
-            "chat, system, config",
-            "  server:\n    serve_url: 127.0.0.1:1\n",
-        ),
-    );
-    let (rc, out, err) = run_cli(&["connect", "--use", "git", "--migrate"], &xm);
-    check(
-        rc == 0 && out.contains("migrated:"),
-        &format!(
-            "connect --use git --migrate downloads and exits ({})",
-            output_text(rc, &out, &err)
-        ),
-    );
-    check(
-        cm.join("characters/GitOnly.json").exists(),
-        "migrate wrote remote shared files",
-    );
+
 }
 
 /// `command_hist` sync item: command_history travels through Git only when
@@ -814,6 +792,7 @@ fn start_server(xdg: &Path, port: u16) -> std::process::Child {
 /// the shared round lock serializes them and edits propagate to both.
 pub fn sc_git_sync_alongside_server() {
     let remote = make_remote("gitalong");
+    ensure_repo_item_settings(&remote, "chat");
     let (server_xdg, server_cfg) = fixture::make_xdg("gitalong-server", 4, None::<fn(&Path)>);
     std::fs::write(
         server_cfg.join("config.yaml"),
@@ -1457,6 +1436,7 @@ pub fn sc_git_conflict_delete_rules() {
 
 pub fn sc_git_connect_seeds_empty_repo() {
     let remote = make_remote("gitseed");
+    ensure_repo_item_settings(&remote, "chat\nsystem");
     let mock = MockServer::start("llamacpp", 10);
     mock.set_scripted(vec!["Seeded git reply.".into()]);
     let (xa, ca) = fixture::make_xdg("gitseed-a", 4, None::<fn(&Path)>);
@@ -1469,8 +1449,8 @@ pub fn sc_git_connect_seeds_empty_repo() {
         ),
     );
     check(
-        git_branches(&remote).is_empty(),
-        "the repository starts with no branches or files",
+        git_names(&remote).trim() == ".item-settings",
+        "the repository starts with only .item-settings and no shared files",
     );
     let s = Sess::start(&xa, &["connect", "--use", "git"], (100, 30));
     check(

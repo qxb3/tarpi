@@ -33,7 +33,7 @@
 //! [`PromptConfig`] directly from domain types via [`PromptConfig::from_domain`]
 //! and never builds an overlay blob to read back. `raw_mut` is test-only.
 
-use crate::jv::{jbool, ji64, jlenient_bool, jstr, set_i64, set_str};
+use crate::jv::{jbool, ji64, jstr, set_i64, set_str};
 use serde_json::{json, Value};
 
 /// The in-memory settings blob, behind one named type.
@@ -172,7 +172,7 @@ pub struct PowerUser {
     pub pin_examples: bool,
     pub strip_examples: bool,
     /// How HTML/Markdown markup is shown in the chat: `render` (default),
-    /// `strip` or `raw`. Legacy `hide_markup: true` reads as `strip`.
+    /// `strip` or `raw`.
     pub markup_render: crate::markup::MarkupMode,
     /// How embedded images are shown: `render` (default), `text` (`[Image]`)
     /// or `hide`. Applies when `markup_render` is `render`.
@@ -232,8 +232,6 @@ impl PowerUser {
                 let v = jstr(pu, "markup_render");
                 if !v.is_empty() {
                     crate::markup::MarkupMode::from_setting(&v)
-                } else if jlenient_bool(pu, "hide_markup", false) {
-                    crate::markup::MarkupMode::Strip
                 } else {
                     crate::markup::MarkupMode::Render
                 }
@@ -705,7 +703,7 @@ mod tests {
     }
 
     #[test]
-    fn markup_render_reads_modes_and_the_legacy_hide_toggle() {
+    fn markup_render_reads_modes() {
         use crate::markup::MarkupMode;
         assert_eq!(
             power_user(&json!({"power_user": {"markup_render": "strip"}})).markup_render,
@@ -719,24 +717,9 @@ mod tests {
             power_user(&json!({"power_user": {"markup_render": "render"}})).markup_render,
             MarkupMode::Render
         );
-        // Legacy boolean/string forms still mean strip (or render when off).
-        assert_eq!(
-            power_user(&json!({"power_user": {"hide_markup": "on"}})).markup_render,
-            MarkupMode::Strip
-        );
         assert_eq!(
             power_user(&json!({"power_user": {"hide_markup": true}})).markup_render,
-            MarkupMode::Strip
-        );
-        assert_eq!(
-            power_user(&json!({"power_user": {"hide_markup": "off"}})).markup_render,
             MarkupMode::Render
-        );
-        // The new key wins when both are present.
-        assert_eq!(
-            power_user(&json!({"power_user": {"hide_markup": true, "markup_render": "raw"}}))
-                .markup_render,
-            MarkupMode::Raw
         );
     }
 

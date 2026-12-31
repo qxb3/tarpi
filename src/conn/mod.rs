@@ -7,8 +7,8 @@
 //!
 //! ## Adding a new kind of connection
 //!
-//! 1. Write a type that implements [`Provider`] (copy `llamacpp.rs` or
-//!    `openai.rs`, the OpenAI-compatible `/v1/completions` one): it lists
+//! 1. Write a type that implements [`Provider`] (copy `openai.rs`, the
+//!    OpenAI-compatible `/v1/completions` one): it lists
 //!    its settings as [`ParamDef`]s (the `api` TUI draws them as sliders,
 //!    toggles and text fields on its own), builds the request body and reads
 //!    the reply stream.
@@ -19,11 +19,8 @@
 
 pub mod catalog;
 pub mod chatcompletion;
-pub mod llamacpp;
-pub mod ollama;
 pub mod openai;
 mod openai_compat;
-pub mod openrouter;
 
 use crate::api::short;
 use crate::gen::{GenEvent, GenMsg};
@@ -641,7 +638,7 @@ pub trait Provider: Send + Sync {
         self.usage_in(body)
     }
 
-    /// Profile-specific preflight count request. `None` keeps the legacy
+    /// Profile-specific preflight count request. `None` uses the default
     /// `tokenize_request(text)` route (or no counting when `tokenizes` is
     /// false).
     fn count_request(
@@ -1037,11 +1034,8 @@ pub fn efforts_for_model(_model: &str, entry: Option<&ModelEntry>) -> Vec<String
     entry.map(|e| e.efforts.clone()).unwrap_or_default()
 }
 
-static LLAMACPP: llamacpp::LlamaCpp = llamacpp::LlamaCpp;
 static OPENAI: openai::OpenAi = openai::OpenAi;
 static CHAT: chatcompletion::Chat = chatcompletion::Chat;
-static OPENROUTER: openrouter::OpenRouter = openrouter::OpenRouter;
-static OLLAMA: ollama::Ollama = ollama::Ollama;
 
 /// Every selectable connection kind: the two generic transports (text
 /// completion and chat completion) followed by the 54-profile catalog.
@@ -1054,19 +1048,9 @@ pub fn providers() -> Vec<&'static dyn Provider> {
     out
 }
 
-/// Resolve a connection kind id. The legacy `llamacpp` / `openrouter` /
-/// `ollama` adapters remain resolvable only for old configs still awaiting
-/// migration and internal harness fixtures; they are no longer selectable.
+/// Resolve a connection kind id.
 pub fn provider(kind: &str) -> Option<&'static dyn Provider> {
-    providers()
-        .into_iter()
-        .find(|p| p.kind() == kind)
-        .or(match kind {
-            "llamacpp" => Some(&LLAMACPP as &'static dyn Provider),
-            "openrouter" => Some(&OPENROUTER as &'static dyn Provider),
-            "ollama" => Some(&OLLAMA as &'static dyn Provider),
-            _ => None,
-        })
+    providers().into_iter().find(|p| p.kind() == kind)
 }
 
 // ------------------------------------------------------------ connections
@@ -1160,11 +1144,6 @@ impl Connection {
     }
 }
 
-/// Current `api.yaml` schema. Version 3 marks legacy provider-specific
-/// connections as migrated (`llamacpp`, `ollama`, `openrouter`, known `chat`
-/// URLs) so only the generic text/chat completion kinds remain selectable.
-pub const API_SCHEMA: u32 = 3;
-
 /// `~/.config/tarpi/api.yaml`
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Store {
@@ -1173,9 +1152,6 @@ pub struct Store {
     pub active: String,
     #[serde(default)]
     pub connections: Vec<Connection>,
-    /// Migration marker, absent in old files (reads as 0).
-    #[serde(default)]
-    pub schema: u32,
 }
 
 impl Default for Store {
@@ -1183,70 +1159,19 @@ impl Default for Store {
         Store {
             active: String::new(),
             connections: Vec::new(),
-            schema: API_SCHEMA,
         }
     }
 }
 
 impl Store {
-    /// Read the file for an explicit storage root. Old schema files have
-    /// legacy provider-specific connections migrated once (and saved back);
-    /// new files (schema 2) never re-migrate deliberate legacy choices.
+    /// Read the file for an explicit storage root.
     pub fn load_in(root: &crate::config::StorageRoot) -> Result<Store> {
         let Some(path) = root.api_path() else {
             return Ok(Store::default());
         };
-        let mut store = crate::store::SingleFileStore::<Store>::new(path)
+        Ok(crate::store::SingleFileStore::<Store>::new(path)
             .load()?
-            .unwrap_or_default();
-        if store.schema < API_SCHEMA {
-            let changed = store.migrate_legacy();
-            store.schema = API_SCHEMA;
-            if changed {
-                let _ = store.save_in(root);
-            }
-        }
-        Ok(store)
-    }
-
-    /// Upgrade old saved connections to catalog/native replacements:
-    /// `llamacpp` → `llamacpp_server`, `ollama` → `ollama_chat`, legacy
-    /// `openrouter` → `openrouter_chat`, and legacy `chat` URLs matching a
-    /// unique OpenAI-Chat catalog profile (BeaverNet, NanoGPT, ...).
-    /// Generic text completion (`openai`), generic custom-URL `chat`
-    /// connections stay as they are.
-    pub fn migrate_legacy(&mut self) -> bool {
-        let mut changed = false;
-        for c in &mut self.connections {
-            let target = match c.kind.as_str() {
-                "llamacpp" => Some("llamacpp_server"),
-                "ollama" => Some("ollama_chat"),
-                "openrouter" => Some("openrouter_chat"),
-                "chat" => catalog::migrate_chat_kind_for_url(&c.url),
-                _ => None,
-            };
-            if let Some(kind) = target {
-                if kind != c.kind && provider(kind).is_some() {
-                    let old = c.kind.clone();
-                    c.kind = kind.to_string();
-                    // Map the few legacy parameter names that changed for
-                    // the catalog OpenAI-compatible profiles.
-                    if matches!(old.as_str(), "llamacpp" | "ollama") {
-                        for (from, to) in [
-                            ("n_predict", "max_tokens"),
-                            ("num_predict", "max_tokens"),
-                            ("repeat_penalty", "repetition_penalty"),
-                        ] {
-                            if let Some(v) = c.params.remove(from) {
-                                c.params.entry(to.to_string()).or_insert(v);
-                            }
-                        }
-                    }
-                    changed = true;
-                }
-            }
-        }
-        changed
+            .unwrap_or_default())
     }
 
     /// Read the file; a missing or empty file is an empty store.
@@ -1279,7 +1204,7 @@ impl Store {
         let Some(path) = services.root().api_path() else {
             return Ok(Store::default());
         };
-        let mut store: Store = match services.writer_for(&path).read().await {
+        let store: Store = match services.writer_for(&path).read().await {
             Ok(Some(bytes)) => {
                 if bytes.iter().all(|b| b.is_ascii_whitespace()) {
                     return Ok(Store::default());
@@ -1290,13 +1215,6 @@ impl Store {
             Ok(None) => return Ok(Store::default()),
             Err(e) => return Err(anyhow!(e)),
         };
-        if store.schema < API_SCHEMA {
-            let changed = store.migrate_legacy();
-            store.schema = API_SCHEMA;
-            if changed {
-                let _ = store.save_async(services).await;
-            }
-        }
         Ok(store)
     }
 
@@ -1359,35 +1277,6 @@ impl crate::store::SingleFileStored for Store {
     }
 }
 
-// ---------------------------------------------------------- settings glue
-
-/// Legacy SillyTavern settings adapter (test/compatibility only): write a
-/// connection into a raw settings value. Runtime code uses
-/// [`crate::settings::ApiSettings::from_connection`] directly.
-#[cfg(test)]
-pub fn overlay(settings: &mut Value, c: &Connection) {
-    let Some(p) = c.provider() else { return };
-    let params = c.resolved();
-    let (ctx, gen) = p.limits(&params);
-    let ty = p.textgen_type();
-    let Some(root) = settings.as_object_mut() else {
-        return;
-    };
-    root.insert("main_api".to_string(), json!("textgenerationwebui"));
-    root.insert("max_context".to_string(), json!(ctx));
-    root.insert("amount_gen".to_string(), json!(gen));
-    let mut urls = Map::new();
-    urls.insert(ty.to_string(), json!(c.base()));
-    root.insert(
-        "textgenerationwebui_settings".to_string(),
-        json!({
-            "type": ty,
-            "server_urls": Value::Object(urls),
-            "streaming": p.streaming(&params),
-        }),
-    );
-}
-
 /// A copy of `c` set up for writing a summary (`/summarize`): the reply may be
 /// `max_tokens` long and the sampling sticks to the facts (low temperature,
 /// nothing that adds variety or punishes names being repeated). The saved
@@ -1401,11 +1290,8 @@ pub fn for_summary(c: &Connection, max_tokens: usize) -> Connection {
     };
     let has = |k: &str| keys.contains(&k);
     let mut set: Vec<(&str, Value)> = vec![
-        ("n_predict", json!(max_tokens as i64)),
         ("max_tokens", json!(max_tokens as i64)),
-        ("num_predict", json!(max_tokens as i64)),
         ("temperature", json!(0.5)),
-        ("repeat_penalty", json!(1.0)),
         ("repetition_penalty", json!(1.0)),
         ("frequency_penalty", json!(0.0)),
         ("presence_penalty", json!(0.0)),
@@ -2703,7 +2589,7 @@ async fn send_count_request(
 
 /// Exact token count for a prompt. Prefers a profile's structured count
 /// request (messages rendered with the provider's chat template), then falls
-/// back to the legacy text `/tokenize` route, then to the serving machine's
+/// back to the text `/tokenize` route, then to the serving machine's
 /// tokenizer under `tarpi connect`.
 pub async fn count_tokens_for(
     http: &reqwest::Client,
@@ -2838,18 +2724,10 @@ mod usage_line_tests {
     use super::*;
 
     #[test]
-    fn usage_is_read_from_sse_lines_and_from_bare_json_lines() {
+    fn usage_is_read_from_sse_lines() {
         let sse = "data: {\"usage\":{\"prompt_tokens\":10,\"completion_tokens\":2}}";
         let u = usage_delta_of_line(&openai::OpenAi, sse).unwrap();
         assert_eq!((u.prompt_tokens, u.completion_tokens), (10, 2));
-        // a server that streams one JSON object per line (Ollama)
-        let bare = "{\"response\":\"\",\"done\":true,\"prompt_eval_count\":812,\"eval_count\":40}";
-        let u = usage_delta_of_line(&ollama::Ollama, bare).unwrap();
-        assert_eq!((u.prompt_tokens, u.completion_tokens), (812, 40));
-        // lines with no report
-        assert!(
-            usage_delta_of_line(&ollama::Ollama, "{\"response\":\"Hi\",\"done\":false}").is_none()
-        );
         assert!(usage_delta_of_line(&openai::OpenAi, "data: [DONE]").is_none());
         assert!(usage_delta_of_line(&openai::OpenAi, ": keep-alive").is_none());
         assert!(usage_delta_of_line(&openai::OpenAi, "").is_none());
@@ -2860,9 +2738,8 @@ mod usage_line_tests {
         for k in ["openai", "chat"] {
             assert_eq!(provider(k).map(|p| p.kind()), Some(k));
         }
-        // Hidden legacy adapters still resolve for old configs/tests.
         for k in ["llamacpp", "openrouter", "ollama"] {
-            assert_eq!(provider(k).map(|p| p.kind()), Some(k));
+            assert!(provider(k).is_none(), "removed kind {k} must not resolve");
         }
         assert_eq!(providers()[0].kind(), "openai");
         assert_eq!(providers()[1].kind(), "chat");
@@ -2922,21 +2799,7 @@ mod usage_line_tests {
         assert_eq!((t.as_str(), r.as_str()), ("midend", "onetwo"));
     }
 
-    #[test]
-    fn legacy_overlay_matches_from_connection() {
-        let mut c = Connection::new("llamacpp", "local").unwrap();
-        c.url = "http://127.0.0.1:8080/v1".to_string();
-        c.set("n_predict", json!(256));
-        c.set("max_context", json!(4096));
-        let mut settings = json!({});
-        overlay(&mut settings, &c);
-        let from_json = crate::settings::ApiSettings::from_settings(&settings);
-        let typed = crate::settings::ApiSettings::from_connection(Some(&c));
-        assert_eq!(from_json.max_context, typed.max_context);
-        assert_eq!(from_json.amount_gen, typed.amount_gen);
-        assert_eq!(from_json.textgen_type, typed.textgen_type);
-        assert_eq!(from_json.main_api, typed.main_api);
-    }
+
 }
 
 #[cfg(test)]
@@ -2946,136 +2809,12 @@ mod single_file_contract_tests {
     #[test]
     fn api_store_meets_the_single_file_contract() {
         let dir = std::env::temp_dir().join(format!("tarpi-contract-api-{}", uuid::Uuid::new_v4()));
-        let mut c = Connection::new("llamacpp", "local").unwrap();
+        let mut c = Connection::new("llamacpp_server", "local").unwrap();
         c.url = "http://127.0.0.1:8080/v1".to_string();
         let sample = Store {
             active: "local".into(),
             connections: vec![c],
-            schema: API_SCHEMA,
         };
         crate::store::contract::single_file_contract(&dir.join("api.yaml"), sample);
-    }
-}
-
-#[cfg(test)]
-mod migration_tests {
-    use super::*;
-
-    #[test]
-    fn legacy_chat_and_openrouter_urls_migrate_once_to_catalog_profiles() {
-        let dir =
-            std::env::temp_dir().join(format!("tarpi-create-migrate-{}", uuid::Uuid::new_v4()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let root = crate::config::StorageRoot::for_root(dir.clone());
-        let legacy = "active: nanogpt
-connections:
-- name: beaverai
-  kind: chat
-  url: https://net.beaverai.org/v1
-  api_key: k-beaver
-  params:
-    model: iamroot/vllm8002-vision/Qwen4-35B-A3B-Heavy-Deckard
-    reasoning_effort: low
-- name: nanogpt
-  kind: chat
-  url: https://api.nano-gpt.com/api/v1
-  api_key: k-nano
-  params:
-    model: dealignai/qwen4-35b-a3b-abliterated
-    reasoning_effort: off
-- name: custom
-  kind: chat
-  url: https://custom.example.test/v1
-  api_key: k-sand
-- name: openrouter
-  kind: openrouter
-  url: https://openrouter.ai/api
-  api_key: k-or
-- name: generic_text
-  kind: openai
-  url: https://api.openai.com/v1
-  api_key: k-text
-- name: local
-  kind: llamacpp
-  url: http://127.0.0.1:8888
-  params:
-    n_predict: 16384
-    repeat_penalty: 1.05
-- name: old-ollama
-  kind: ollama
-  url: http://127.0.0.1:11434
-  params:
-    num_predict: 512
-";
-        std::fs::write(dir.join("api.yaml"), legacy).unwrap();
-        let store = Store::load_in(&root).unwrap();
-        assert_eq!(store.schema, API_SCHEMA);
-        assert_eq!(store.active, "nanogpt");
-        let kinds: Vec<(&str, &str)> = store
-            .connections
-            .iter()
-            .map(|c| (c.name.as_str(), c.kind.as_str()))
-            .collect();
-        assert_eq!(
-            kinds,
-            [
-                ("beaverai", "beavernet"),
-                ("nanogpt", "nanogpt"),
-                ("custom", "chat"),
-                ("openrouter", "openrouter_chat"),
-                ("generic_text", "openai"),
-                ("local", "llamacpp_server"),
-                ("old-ollama", "ollama_chat"),
-            ]
-        );
-        assert_eq!(
-            store.connections[0].params.get("model"),
-            Some(&Value::String(
-                "iamroot/vllm8002-vision/Qwen4-35B-A3B-Heavy-Deckard".into()
-            ))
-        );
-        assert_eq!(
-            store.connections[0].params.get("reasoning_effort"),
-            Some(&Value::String("low".into()))
-        );
-        assert_eq!(store.connections[0].api_key, "k-beaver");
-        let llama = store
-            .connections
-            .iter()
-            .find(|c| c.name == "local")
-            .unwrap();
-        assert_eq!(llama.params.get("max_tokens"), Some(&json!(16384)));
-        assert!(llama.params.get("n_predict").is_none());
-        assert_eq!(llama.params.get("repetition_penalty"), Some(&json!(1.05)));
-        let ollama = store
-            .connections
-            .iter()
-            .find(|c| c.name == "old-ollama")
-            .unwrap();
-        assert_eq!(ollama.params.get("max_tokens"), Some(&json!(512)));
-        let saved = std::fs::read_to_string(dir.join("api.yaml")).unwrap();
-        assert!(saved.contains("schema: 3"), "{saved}");
-        assert!(saved.contains("kind: beavernet"), "{saved}");
-        assert!(saved.contains("kind: openrouter_chat"), "{saved}");
-        assert!(saved.contains("kind: llamacpp_server"), "{saved}");
-        assert!(saved.contains("kind: ollama_chat"), "{saved}");
-        assert!(saved.contains("kind: chat"), "{saved}");
-
-        // A schema-2 file keeps deliberate legacy choices (generic chat/text
-        // completion still works for a catalog-known URL too).
-        let mut intentional = Store::default();
-        let mut c = Connection::new("chat", "deliberate").unwrap();
-        c.url = "https://net.beaverai.org/v1".into();
-        intentional.active = c.name.clone();
-        intentional.connections.push(c);
-        let mut or = Connection::new("openrouter", "old-style").unwrap();
-        or.url = "https://openrouter.ai/api".into();
-        intentional.connections.push(or);
-        intentional.save_in(&root).unwrap();
-        let loaded = Store::load_in(&root).unwrap();
-        assert_eq!(loaded.schema, API_SCHEMA);
-        assert_eq!(loaded.connections[0].kind, "chat");
-        assert_eq!(loaded.connections[1].kind, "openrouter");
-        let _ = std::fs::remove_dir_all(&dir);
     }
 }

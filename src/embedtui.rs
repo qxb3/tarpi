@@ -289,7 +289,7 @@ impl Tui {
             "Match, Results, Skip, Depth, Role and Template stay in /memory.".to_string(),
         ));
         rows.push(Row::Note(
-            "LocalM2v models are user-supplied .m2v files; make one with: tarpi m2v convert <model-dir> <out.m2v>".to_string(),
+            "LocalM2v models are user-supplied .m2v files; tarpi does not download models.".to_string(),
         ));
         if onnx_available() {
             rows.push(Row::Note(
@@ -520,10 +520,16 @@ impl Tui {
         Ok(())
     }
 
-    fn apply(&mut self, next: EmbeddingConfig) {
+    fn apply(&mut self, next: EmbeddingConfig) -> bool {
         match self.save(next) {
-            Ok(()) => self.say("embedding settings saved", false),
-            Err(e) => self.say(format!("could not save embeddings: {e}"), true),
+            Ok(()) => {
+                self.say("embedding settings saved", false);
+                true
+            }
+            Err(e) => {
+                self.say(format!("could not save embeddings: {e}"), true);
+                false
+            }
         }
     }
 
@@ -547,12 +553,13 @@ impl Tui {
         }
     }
 
-    fn add_connection(&mut self, kind: ConnectionKind) {
+    fn add_connection(&mut self, kind: ConnectionKind) -> bool {
         let base = match kind {
             ConnectionKind::Api => "API",
             ConnectionKind::LocalM2v => "LocalM2v",
             ConnectionKind::LocalOnnx => "LocalOnnx",
         };
+        let was_empty = self.emb.connections.is_empty();
         let c = EmbeddingConnection {
             id: EmbeddingConnection::new_id(),
             name: self.unique_name(base),
@@ -563,34 +570,30 @@ impl Tui {
         let id = c.id.clone();
         let mut next = self.emb.clone();
         next.connections.push(c);
-        if next.lorebooks.connection.is_empty()
-            || (!next
-                .lorebooks
-                .connection
-                .trim()
-                .eq_ignore_ascii_case(embeddings::CONNECTION_OFF)
-                && !next
-                    .connections
-                    .iter()
-                    .any(|x| x.id == next.lorebooks.connection))
+        // Select the first connection. Later additions leave valid, empty
+        // (first-connection fallback) or explicit off selectors alone, only
+        // repairing stale ids.
+        let stale = |current: &str, connections: &[EmbeddingConnection]| {
+            !current.trim().is_empty()
+                && !current
+                    .trim()
+                    .eq_ignore_ascii_case(embeddings::CONNECTION_OFF)
+                && !connections.iter().any(|x| x.id == current)
+        };
+        if next.lorebooks.connection.is_empty() && was_empty
+            || stale(&next.lorebooks.connection, &next.connections)
         {
             next.lorebooks.connection = id.clone();
         }
-        if next.memory.connection.is_empty()
-            || (!next
-                .memory
-                .connection
-                .trim()
-                .eq_ignore_ascii_case(embeddings::CONNECTION_OFF)
-                && !next
-                    .connections
-                    .iter()
-                    .any(|x| x.id == next.memory.connection))
+        if next.memory.connection.is_empty() && was_empty
+            || stale(&next.memory.connection, &next.connections)
         {
             next.memory.connection = id;
         }
-        self.cur = next.connections.len() - 1;
-        self.apply(next);
+        if !self.apply(next) {
+            return false;
+        }
+        self.cur = self.emb.connections.len() - 1;
         self.status = Some(("new connection added".to_string(), false));
         self.refresh_local_status();
         self.focus_list = true;
@@ -598,6 +601,7 @@ impl Tui {
         self.sel = self
             .connection_row(self.cur)
             .unwrap_or_else(|| self.first_selectable());
+        true
     }
 
     fn delete_connection(&mut self) {
@@ -617,8 +621,10 @@ impl Tui {
         if next.memory.connection == gone.id {
             next.memory.connection = fallback;
         }
-        self.cur = self.cur.min(next.connections.len().saturating_sub(1));
-        self.apply(next);
+        if !self.apply(next) {
+            return;
+        }
+        self.cur = self.cur.min(self.emb.connections.len().saturating_sub(1));
         self.status = Some((format!("deleted '{}'", gone.name), false));
         self.refresh_local_status();
         self.focus_list = true;
@@ -738,7 +744,13 @@ impl Tui {
     fn field_locked(&self, f: Field) -> bool {
         match f {
             Field::ModelStatus => true,
-            Field::InputType | Field::TimeoutMs => self
+            Field::InputType => {
+                let lore = self.scope_connection(Scope::Lorebooks);
+                let memory = self.scope_connection(Scope::Memory);
+                (lore.is_some() || memory.is_some())
+                    && lore.into_iter().chain(memory).all(|c| c.kind.is_local())
+            }
+            Field::TimeoutMs => self
                 .scope_connection(Scope::Lorebooks)
                 .is_some_and(|c| c.kind.is_local()),
             Field::MemTimeoutMs => self
@@ -1294,12 +1306,21 @@ impl Tui {
                 };
                 match self.updated(field, &text) {
                     Ok(next) => {
-                        self.apply(next);
-                        if field == Field::ModelPath {
-                            self.refresh_local_status();
-                        }
-                        if matches!(self.modal, Modal::EditConnection { .. }) {
-                            self.rebuild_rows();
+                        if self.apply(next) {
+                            if field == Field::ModelPath {
+                                self.refresh_local_status();
+                            }
+                            if matches!(self.modal, Modal::EditConnection { .. }) {
+                                self.rebuild_rows();
+                            }
+                        } else {
+                            let note = self
+                                .status
+                                .as_ref()
+                                .map(|(msg, _)| msg.clone())
+                                .unwrap_or_else(|| "could not save embedding settings".to_string());
+                            m.note = Some((note, true));
+                            self.edit = Some((Box::new(m), field));
                         }
                     }
                     Err(e) => {
@@ -1537,7 +1558,7 @@ impl Tui {
                 _ => return,
             }
         }
-        self.apply(next);
+        let _ = self.apply(next);
         self.refresh_local_status();
     }
 
@@ -1559,8 +1580,9 @@ impl Tui {
                     KeyCode::Enter => {
                         let kind = KINDS[sel];
                         self.modal = Modal::None;
-                        self.add_connection(kind);
-                        self.modal = Modal::EditConnection { sel: 0 };
+                        if self.add_connection(kind) {
+                            self.modal = Modal::EditConnection { sel: 0 };
+                        }
                     }
                     KeyCode::Esc | KeyCode::Char('q') => {
                         self.modal = Modal::None;
@@ -3325,6 +3347,82 @@ mod tests {
         let saved = std::fs::read_to_string(dir.join("embeddings.yaml")).unwrap();
         assert!(saved.contains("enabled: true"), "{saved}");
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn failed_save_keeps_the_typed_editor_value_open() {
+        let blocked =
+            std::env::temp_dir().join(format!("tarpi-embedtui-edit-{}", uuid::Uuid::new_v4()));
+        std::fs::write(&blocked, b"not a directory").unwrap();
+        let root = crate::config::StorageRoot::for_root(blocked.clone());
+        let mut emb = EmbeddingConfig::default();
+        emb.connections = vec![conn("c1", "API", ConnectionKind::Api)];
+        emb.lorebooks.connection = "c1".into();
+        emb.memory.connection = "c1".into();
+        let mut t = Tui::build(&Input::default(), emb, Some(root));
+        t.cur = 0;
+        t.begin_edit_field(Field::Url);
+        {
+            let (edit, _) = t.edit.as_mut().expect("url editor");
+            edit.input.text = "http://127.0.0.1:9090/v1".into();
+            edit.input.cursor = edit.input.text.chars().count();
+        }
+        t.on_key(key(KeyCode::Enter));
+        let (edit, field) = t
+            .edit
+            .as_ref()
+            .expect("editor stays open after save failure");
+        assert_eq!(*field, Field::Url);
+        assert_eq!(edit.input.text, "http://127.0.0.1:9090/v1");
+        assert!(edit
+            .note
+            .as_ref()
+            .is_some_and(|(note, err)| { *err && note.contains("could not save embeddings") }));
+        assert_eq!(
+            t.emb.connections[0].url, "https://example.test/v1",
+            "failed save leaves config unchanged"
+        );
+        let _ = std::fs::remove_file(blocked);
+    }
+
+    #[test]
+    fn input_type_unlocks_when_an_api_scope_uses_it() {
+        let mut t = open_with(vec![
+            conn("c1", "Local", ConnectionKind::LocalM2v),
+            conn("c2", "API", ConnectionKind::Api),
+        ]);
+        t.emb.lorebooks.connection = "c1".into();
+        t.emb.memory.connection = "c1".into();
+        assert!(t.field_locked(Field::InputType));
+        t.emb.memory.connection = "c2".into();
+        assert!(
+            !t.field_locked(Field::InputType),
+            "memory's API connection still uses input_type"
+        );
+        t.emb.lorebooks.connection = "c2".into();
+        t.emb.memory.connection = "c1".into();
+        assert!(!t.field_locked(Field::InputType));
+    }
+
+    #[test]
+    fn failed_save_does_not_add_or_delete_connections() {
+        let blocked =
+            std::env::temp_dir().join(format!("tarpi-embedtui-blocked-{}", uuid::Uuid::new_v4()));
+        std::fs::write(&blocked, b"not a directory").unwrap();
+        let root = crate::config::StorageRoot::for_root(blocked.clone());
+        let mut t = Tui::new(&Input::default(), &root);
+        t.on_key(key(KeyCode::Char('n')));
+        t.on_key(key(KeyCode::Enter));
+        assert!(t.emb.connections.is_empty());
+        assert_eq!(t.modal, Modal::None);
+        assert!(
+            t.status
+                .as_ref()
+                .is_some_and(|(m, err)| *err && m.contains("could not save embeddings")),
+            "{:?}",
+            t.status
+        );
+        let _ = std::fs::remove_file(blocked);
     }
 
     fn calibration_result() -> embeddings::EmbeddingTestResult {

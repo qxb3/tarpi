@@ -95,9 +95,9 @@ them verified live without one.
 | 2026-12-21 | `beavernet` | `iamroot/vllm8002-vision/Qwen4-35B-A3B-Heavy-Deckard` | ok (HTTP 200) | `reasoning_effort=low/high` accepted (content+reasoning); `reasoning_effort=none` accepted (content only) | `reasoning` + `reasoning_content` when thinking; none with `none` | prompt_tokens, completion_tokens, total_tokens, completion_tokens_details.reasoning_tokens, prompt_tokens_details.cached_tokens/created_cache_tokens | usage-only chunk (empty choices) | not supported | live request + `/v1/models` check; model list has no reasoning metadata (capabilities only) |
 | 2026-12-21 | `nanogpt` | `dealignai/qwen4-35b-a3b-abliterated` | ok (HTTP 200) | `reasoning_effort=low/high` accepted (content+reasoning); `off`/`none` accepted (content only) | `reasoning` when enabled; none when disabled | prompt_tokens, completion_tokens, total_tokens, input_tokens, output_tokens, reasoning_tokens, cached/cache_creation_input_tokens, cost, currency, citation_tokens, search_queries, details.* | final chunk | not supported | live request + `/v1/models` check; model list exposes only id/object/created/owned_by (no reasoning metadata) |
 
-Model-list checks on the same local setup also showed: a legacy Refuseless
+Model-list checks on the same local setup also showed: a Refuseless
 `chat` connection advertises `reasoning_efforts` (`low/medium/high/xhigh/max`),
-which tarpi parses into the selector; legacy OpenRouter's model entry has
+which tarpi parses into the selector; OpenRouter's model entry has
 `supported_parameters` naming `reasoning` and `reasoning: {mandatory:false}`
 but no effort ladder; SandBase and NanoGPT custom `chat` model lists expose no
 reasoning metadata. All hardcoded model-family level guesses (including the

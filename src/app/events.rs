@@ -1465,7 +1465,7 @@ mod tests {
             .jobs
             .set_pending_prompt(crate::app::types::PendingGen {
                 stamp: newer,
-                conn: crate::conn::Connection::new("llamacpp", "t").unwrap(),
+                conn: crate::conn::Connection::new("llamacpp_server", "t").unwrap(),
                 replace_last: false,
                 reset: false,
                 continue_from: None,

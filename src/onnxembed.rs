@@ -357,13 +357,6 @@ fn pooling_plan(paths: &Paths) -> Result<PoolingPlan, String> {
     if let Some(pooling) = &paths.pooling {
         return PoolingPlan::from_json(&read_json(pooling)?);
     }
-    if let Some(config) = &paths.config {
-        let value = read_json(config)?;
-        let plan = PoolingPlan::from_json(&value)?;
-        if !plan.is_empty() {
-            return Ok(plan);
-        }
-    }
     Ok(PoolingPlan {
         mean: true,
         ..Default::default()
@@ -401,34 +394,50 @@ enum InputSlot {
 
 fn input_slots_from_names(names: &[String]) -> Result<Vec<InputSlot>, String> {
     let lower: Vec<String> = names.iter().map(|n| n.to_lowercase()).collect();
-    let mut slots = Vec::with_capacity(lower.len());
-    let mut unknown = false;
-    for name in &lower {
-        match name.as_str() {
-            "input_ids" => slots.push(InputSlot::InputIds),
-            "attention_mask" => slots.push(InputSlot::AttentionMask),
-            "token_type_ids" => slots.push(InputSlot::TokenTypeIds),
-            _ => unknown = true,
+    let parsed: Option<Vec<InputSlot>> = lower
+        .iter()
+        .map(|name| match name.as_str() {
+            "input_ids" => Some(InputSlot::InputIds),
+            "attention_mask" => Some(InputSlot::AttentionMask),
+            "token_type_ids" => Some(InputSlot::TokenTypeIds),
+            _ => None,
+        })
+        .collect();
+    let slots = match parsed {
+        Some(slots) => slots,
+        None if lower.iter().all(|name| {
+            !matches!(
+                name.as_str(),
+                "input_ids" | "attention_mask" | "token_type_ids"
+            )
+        }) =>
+        {
+            // Some traced exports rename every input to `input.1`, `input.2`, ...
+            // Hugging Face exports use this standard order. Only use the
+            // positional fallback when no known input name is present; mixed
+            // known/unknown names would otherwise misbind semantics.
+            match lower.len() {
+                2 => vec![InputSlot::InputIds, InputSlot::AttentionMask],
+                3 => vec![
+                    InputSlot::InputIds,
+                    InputSlot::AttentionMask,
+                    InputSlot::TokenTypeIds,
+                ],
+                _ => {
+                    return Err(format!(
+                        "unsupported ONNX inputs ({:?}); expected input_ids, attention_mask, optional token_type_ids",
+                        names
+                    ))
+                }
+            }
         }
-    }
-    if unknown {
-        // Some traced exports rename inputs to `input.1`, `input.2`, ...
-        // Hugging Face exports use this standard order.
-        if lower.len() == 2 {
-            slots = vec![InputSlot::InputIds, InputSlot::AttentionMask];
-        } else if lower.len() == 3 {
-            slots = vec![
-                InputSlot::InputIds,
-                InputSlot::AttentionMask,
-                InputSlot::TokenTypeIds,
-            ];
-        } else {
+        None => {
             return Err(format!(
                 "unsupported ONNX inputs ({:?}); expected input_ids, attention_mask, optional token_type_ids",
                 names
-            ));
+            ))
         }
-    }
+    };
     if !slots.contains(&InputSlot::InputIds) {
         return Err(format!(
             "ONNX model has no input_ids input (found {:?})",
@@ -1077,39 +1086,39 @@ impl ModelHandle {
                 .checked_mul(plan.mode_count())
                 .ok_or_else(|| format!("unexpected onnx output shape {shape:?}"))?,
         );
+        // SentenceTransformers concatenates active pooling modes in this
+        // order: cls, max, mean, mean_sqrt_len, last_token.
         if plan.cls {
             out.extend_from_slice(&data[..hidden]);
         }
-        if plan.mean || plan.mean_sqrt_len || plan.max {
-            // Vector-major accumulation keeps each output row in cache instead
-            // of striding through every token row for each hidden unit.
-            let mut acc = vec![0.0f32; hidden];
-            if plan.mean || plan.mean_sqrt_len {
-                for &t in &active {
-                    let row = &data[t * hidden..(t + 1) * hidden];
-                    for (a, v) in acc.iter_mut().zip(row) {
-                        *a += *v;
-                    }
-                }
-                if plan.mean {
-                    let n = active.len() as f32;
-                    out.extend(acc.iter().map(|v| *v / n));
-                }
-                if plan.mean_sqrt_len {
-                    let n = (active.len() as f32).sqrt();
-                    out.extend(acc.iter().map(|v| *v / n));
+        if plan.max {
+            let first = &data[active[0] * hidden..(active[0] + 1) * hidden];
+            let mut max = first.to_vec();
+            for &t in active.iter().skip(1) {
+                let row = &data[t * hidden..(t + 1) * hidden];
+                for (a, v) in max.iter_mut().zip(row) {
+                    *a = a.max(*v);
                 }
             }
-            if plan.max {
-                let first = &data[active[0] * hidden..(active[0] + 1) * hidden];
-                acc.copy_from_slice(first);
-                for &t in active.iter().skip(1) {
-                    let row = &data[t * hidden..(t + 1) * hidden];
-                    for (a, v) in acc.iter_mut().zip(row) {
-                        *a = a.max(*v);
-                    }
+            out.extend_from_slice(&max);
+        }
+        if plan.mean || plan.mean_sqrt_len {
+            // Vector-major accumulation keeps each output row in cache instead
+            // of striding through every token row for each hidden unit.
+            let mut sum = vec![0.0f32; hidden];
+            for &t in &active {
+                let row = &data[t * hidden..(t + 1) * hidden];
+                for (a, v) in sum.iter_mut().zip(row) {
+                    *a += *v;
                 }
-                out.extend_from_slice(&acc);
+            }
+            if plan.mean {
+                let n = active.len() as f32;
+                out.extend(sum.iter().map(|v| *v / n));
+            }
+            if plan.mean_sqrt_len {
+                let n = (active.len() as f32).sqrt();
+                out.extend(sum.iter().map(|v| *v / n));
             }
         }
         if plan.last_token {
@@ -1188,6 +1197,20 @@ impl ModelHandle {
         }
     }
 
+    fn max_batch_size(slots: &[(String, InputSlot)]) -> usize {
+        // Without an attention_mask input, padded tokens cannot be masked out
+        // of self-attention. Run such models one input at a time so a batch
+        // never changes another input's embedding.
+        if slots
+            .iter()
+            .any(|(_, slot)| *slot == InputSlot::AttentionMask)
+        {
+            MAX_BATCH_TEXTS
+        } else {
+            1
+        }
+    }
+
     pub fn embed_vecs(&self, texts: &[&str]) -> Result<Vec<Vec<f32>>, String> {
         if texts.is_empty() {
             return Ok(Vec::new());
@@ -1226,11 +1249,12 @@ impl ModelHandle {
             Backend::Tract(_) => None,
         };
 
+        let max_batch = Self::max_batch_size(&self.inner.loaded.slots);
         let mut pos = 0usize;
         while pos < order.len() {
-            let mut picked: Vec<usize> = Vec::with_capacity(MAX_BATCH_TEXTS);
+            let mut picked: Vec<usize> = Vec::with_capacity(max_batch);
             let mut max_len = 0usize;
-            while pos < order.len() && picked.len() < MAX_BATCH_TEXTS {
+            while pos < order.len() && picked.len() < max_batch {
                 let idx = order[pos];
                 let len = encoded[idx].len();
                 let new_max = max_len.max(len);
@@ -1350,10 +1374,21 @@ fn non_finite_error() -> String {
 }
 
 fn normalize(v: &mut [f32]) {
-    let norm = v.iter().map(|x| x * x).sum::<f32>().sqrt();
-    if norm > 0.0 {
+    let max_abs = v.iter().fold(0.0f32, |acc, x| acc.max(x.abs()));
+    if !max_abs.is_finite() || max_abs == 0.0 {
+        return;
+    }
+    let scaled_norm = v
+        .iter()
+        .map(|x| {
+            let y = *x / max_abs;
+            y * y
+        })
+        .sum::<f32>()
+        .sqrt();
+    if scaled_norm > 0.0 && scaled_norm.is_finite() {
         for x in v {
-            *x /= norm;
+            *x = (*x / max_abs) / scaled_norm;
         }
     }
 }
@@ -1973,6 +2008,70 @@ mod tests {
         assert!(err.contains("non-finite"), "{err}");
         let err = ModelHandle::pool(&[f32::NAN, 1.0], &[1, 2], &[], plan).unwrap_err();
         assert!(err.contains("Device"), "{err}");
+    }
+
+    #[test]
+    fn input_slots_preserve_known_order_and_reject_mixed_unknown_names() {
+        let names = |items: &[&str]| items.iter().map(|s| s.to_string()).collect::<Vec<String>>();
+        assert_eq!(
+            input_slots_from_names(&names(&["attention_mask", "input_ids"])).unwrap(),
+            vec![InputSlot::AttentionMask, InputSlot::InputIds]
+        );
+        assert_eq!(
+            input_slots_from_names(&names(&["input.1", "input.2"])).unwrap(),
+            vec![InputSlot::InputIds, InputSlot::AttentionMask]
+        );
+        assert!(input_slots_from_names(&names(&["input_ids", "position_ids"])).is_err());
+        assert!(input_slots_from_names(&names(&["attention_mask", "extra"])).is_err());
+    }
+
+    #[test]
+    fn batch_size_falls_back_to_one_without_attention_mask() {
+        let slots = |names: &[InputSlot]| {
+            names
+                .iter()
+                .map(|slot| (String::new(), *slot))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            ModelHandle::max_batch_size(&slots(&[InputSlot::InputIds, InputSlot::AttentionMask])),
+            MAX_BATCH_TEXTS
+        );
+        assert_eq!(
+            ModelHandle::max_batch_size(&slots(&[InputSlot::InputIds])),
+            1
+        );
+    }
+
+    #[test]
+    fn multi_mode_pooling_matches_sentence_transformers_concatenation_order() {
+        let plan = PoolingPlan {
+            cls: true,
+            max: true,
+            mean: true,
+            mean_sqrt_len: true,
+            last_token: true,
+        };
+        // shape [1, 2, 2]: token rows [1, 2] and [3, 4].
+        let out = ModelHandle::pool(&[1.0, 2.0, 3.0, 4.0], &[1, 2, 2], &[1, 1], plan).unwrap();
+        let sqrt2 = 2.0f32.sqrt();
+        let mut expected = vec![
+            1.0,
+            2.0, // cls
+            3.0,
+            4.0, // max
+            2.0,
+            3.0, // mean
+            4.0 / sqrt2,
+            6.0 / sqrt2, // mean_sqrt_len = sum / sqrt(len)
+            3.0,
+            4.0, // last_token
+        ];
+        normalize(&mut expected);
+        assert_eq!(out.len(), expected.len());
+        for (got, want) in out.iter().zip(&expected) {
+            assert!((got - want).abs() < 1e-5, "{got} != {want} in {out:?}");
+        }
     }
 
     #[test]

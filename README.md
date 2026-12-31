@@ -224,7 +224,6 @@ tarpi import-st <url>    # copy characters, chats, personas, prompts and presets
 tarpi serve              # share your data with other devices (short: s)
 tarpi connect [token]    # use another machine's data (short: c)
 tarpi git-sync           # sync with a Git repository
-tarpi m2v convert <dir> <out.m2v>   # pack a Model2Vec model for LocalM2v embeddings
 ```
 
 Each command is explained in the [starting tarpi](docs/REFERENCE.md#starting-tarpi) and [syncing](docs/REFERENCE.md#sync) sections of the manual.

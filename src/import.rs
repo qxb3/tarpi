@@ -3,7 +3,7 @@
 //! inside the chat screen (or the character menu shown before it).
 //!
 //! The card is stored as it came: a PNG with an embedded card stays a PNG, a
-//! JSON card (V1, V2, V3, Pygmalion) stays JSON. chub.ai / characterhub.org and
+//! JSON card (V2 or V3) stays JSON. chub.ai / characterhub.org and
 //! pygmalion.chat links are downloaded directly from those sites. This module
 //! checks the input first so that a wrong file fails with a clear message.
 //!
@@ -571,7 +571,7 @@ fn check_pygmalion_url(url: &str) -> Result<Site> {
 
 /// Detect and sanity-check a card:
 /// a PNG with an embedded `chara` / `ccv3` text chunk, or JSON that is a V2/V3
-/// card (`spec`), a V1 card (`name`) or a Pygmalion card (`char_name`).
+/// card (`spec`).
 fn validate(bytes: &[u8]) -> Result<Kind> {
     if bytes.starts_with(&PNG_SIG) {
         charstore::check_png_card(bytes).context(
@@ -594,19 +594,15 @@ fn check_card_json(v: &Value) -> Result<()> {
     }
     if let Some(spec) = v.get("spec") {
         let s = spec.as_str().unwrap_or("");
-        if !s.starts_with("chara_card_v") {
-            bail!("unknown card spec {} (expected chara_card_v2 or v3)", spec);
+        if s == "chara_card_v2" || s == "chara_card_v3" {
+            return Ok(());
         }
-        return Ok(());
-    }
-    let has_name = |o: &Value, k: &str| o.get(k).and_then(|x| x.as_str()).is_some();
-    if has_name(v, "name") || has_name(v, "char_name") {
-        return Ok(());
+        bail!("unknown card spec {} (expected chara_card_v2 or v3)", spec);
     }
     if v.get("entries").is_some() {
         bail!("this looks like a lorebook / World Info file, not a character card");
     }
-    bail!("no `spec`, `name` or `char_name` field: not a V1, V2/V3 or Pygmalion card");
+    bail!("no `spec` field: not a chara_card_v2 or chara_card_v3 card");
 }
 
 const PNG_SIG: [u8; 8] = [0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A];
@@ -672,9 +668,9 @@ mod tests {
 
     #[test]
     fn local_cards_are_recognised() {
-        // `{"name":"A"}` in base64
+        // `{"spec":"chara_card_v2","data":{"name":"A"}}` in base64
         assert_eq!(
-            validate(&tiny_card_png("eyJuYW1lIjoiQSJ9")).unwrap(),
+            validate(&tiny_card_png("eyJzcGVjIjoiY2hhcmFfY2FyZF92MiIsImRhdGEiOnsibmFtZSI6IkEifX0=")).unwrap(),
             Kind::Png
         );
         assert!(validate(&tiny_card_png("not base64!")).is_err());
@@ -683,11 +679,8 @@ mod tests {
         plain.extend_from_slice(b"IEND");
         plain.extend_from_slice(&[0, 0, 0, 0]);
         assert!(validate(&plain).is_err());
-        assert_eq!(validate(br#"{"name":"A"}"#).unwrap(), Kind::Json);
-        assert_eq!(
-            validate("\u{feff}{\"name\":\"A\"}".as_bytes()).unwrap(),
-            Kind::Json
-        );
+        assert!(validate(br#"{"name":"A"}"#).is_err());
+        assert!(validate("\u{feff}{\"name\":\"A\"}".as_bytes()).is_err());
         assert_eq!(
             validate(br#"{"spec":"chara_card_v2","data":{"name":"A"}}"#).unwrap(),
             Kind::Json
@@ -698,13 +691,21 @@ mod tests {
 
     #[test]
     fn fetched_bytes_classify_as_card_lorebook_or_preset() {
-        // Character card (V1 name shape and PNG).
+        // Character card (V2 JSON and PNG).
         assert!(matches!(
-            classify_bytes(br#"{"name":"A"}"#.to_vec(), "a.json".into()).unwrap(),
+            classify_bytes(
+                br#"{"spec":"chara_card_v2","data":{"name":"A"}}"#.to_vec(),
+                "a.json".into()
+            )
+            .unwrap(),
             Prepared::Card(_)
         ));
         assert!(matches!(
-            classify_bytes(tiny_card_png("eyJuYW1lIjoiQSJ9"), "a.png".into()).unwrap(),
+            classify_bytes(
+                tiny_card_png("eyJzcGVjIjoiY2hhcmFfY2FyZF92MiIsImRhdGEiOnsibmFtZSI6IkEifX0="),
+                "a.png".into()
+            )
+            .unwrap(),
             Prepared::Card(_)
         ));
         // Standalone lorebooks: ST World Info (entries object) and a

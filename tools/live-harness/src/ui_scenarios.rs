@@ -1521,12 +1521,7 @@ pub fn sc_ui_note_persona_interval() {
         ui_wait(&s, "Note reply one.", "first note reply"),
         "the first reply lands",
     );
-    let p1 = mock
-        .last_body()
-        .get("prompt")
-        .and_then(|v| v.as_str())
-        .unwrap_or("")
-        .to_string();
+    let p1 = crate::fixture::wire_text(&mock.last_body());
     check(
         p1.contains("PERSONA_TOP_MARKER"),
         "the persona placed at the top of the note reaches the prompt",
@@ -1587,12 +1582,7 @@ pub fn sc_ui_note_persona_interval() {
         ui_wait(&s, "Note reply two.", "second note reply"),
         "the second reply lands",
     );
-    let p2 = mock
-        .last_body()
-        .get("prompt")
-        .and_then(|v| v.as_str())
-        .unwrap_or("")
-        .to_string();
+    let p2 = crate::fixture::wire_text(&mock.last_body());
     check(
         p2.contains("PERSONA_TOP_MARKER"),
         "the top-of-note persona is still sent when the interval skips the note",

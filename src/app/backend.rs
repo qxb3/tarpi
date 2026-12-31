@@ -150,7 +150,7 @@ mod tests {
         assert_eq!(b.rev(), 0);
         b.apply_labels(&crate::settings::ApiSettings::default());
         assert_eq!(b.model_label(), "no API connection");
-        let c = conn::Connection::new("llamacpp", "local").unwrap();
+        let c = conn::Connection::new("llamacpp_server", "local").unwrap();
         b.replace(Some(c));
         assert!(b.has_connection());
         assert_eq!(b.rev(), 1);
@@ -163,7 +163,7 @@ mod tests {
     fn removing_the_connection_clears_the_server_label() {
         let services = Services::new().unwrap();
         let mut b = Backend::new(&services);
-        let c = conn::Connection::new("llamacpp", "local").unwrap();
+        let c = conn::Connection::new("llamacpp_server", "local").unwrap();
         b.replace(Some(c));
         assert!(b.model_label().contains('@'));
         b.replace(None);
@@ -181,12 +181,12 @@ mod tests {
     fn labels_follow_the_connection() {
         let services = Services::new().unwrap();
         let mut b = Backend::new(&services);
-        let c = conn::Connection::new("llamacpp", "local").unwrap();
+        let c = conn::Connection::new("llamacpp_server", "local").unwrap();
         b.replace(Some(c));
         let api = crate::settings::ApiSettings::from_connection(b.connection());
         b.apply_labels(&api);
         assert_eq!(b.model(), "");
-        assert!(b.model_label().starts_with("llamacpp@"));
+        assert!(b.model_label().starts_with("chat@"));
         assert!(!b.is_down(), "fresh health is not down after reset");
 
         // merged: title_label_shows_the_model_name_for_any_api_type
@@ -201,7 +201,7 @@ mod tests {
         assert_eq!(b.model(), "gpt-4o-mini");
         assert_eq!(b.label(), "gpt-4o-mini");
 
-        let mut c = conn::Connection::new("openrouter", "online").unwrap();
+        let mut c = conn::Connection::new("openrouter_chat", "online").unwrap();
         c.set(
             "model",
             serde_json::json!("meta-llama/llama-3.3-70b-instruct"),

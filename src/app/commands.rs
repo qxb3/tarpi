@@ -62,7 +62,7 @@ impl App {
         }
 
         // Anything but a second `/one-shot` withdraws the first one.
-        if !matches!(text.to_lowercase().as_str(), "/one-shot" | "/oneshot") {
+        if !matches!(text.to_lowercase().as_str(), "/one-shot") {
             self.chat_session.one_shot_armed = false;
         }
 
@@ -74,11 +74,11 @@ impl App {
             // Commands that were understood go in the history (see `history_key`).
             let mut known = true;
             match head.as_str() {
-                "help" | "h" | "?" => {
+                "help" | "h" => {
                     self.chat_session.input.clear();
                     self.ui.windows.set_show_help(true);
                 }
-                "image" | "attach" | "img" => {
+                "image" | "attach" => {
                     let rest = args.to_string();
                     if rest.is_empty() {
                         self.chat_session.input.clear();
@@ -93,23 +93,23 @@ impl App {
                         self.set_status("image attached to the draft", false);
                     }
                 }
-                "quit" | "q" | "exit" => {
+                "quit" | "q" => {
                     self.chat_session.input.clear();
                     self.quit().await;
                 }
-                "chats" | "chat" | "open" => {
+                "chats" => {
                     self.chat_session.input.clear();
                     self.open_chats_picker().await;
                 }
-                "character" | "char" => {
+                "char" => {
                     self.chat_session.input.clear();
                     self.runtime.open_char = true;
                 }
-                "char-img" | "charimg" => {
+                "char-img" => {
                     self.chat_session.input.clear();
                     self.open_image_modal().await;
                 }
-                "characters" | "chars" | "switch" => {
+                "chars" => {
                     self.chat_session.input.clear();
                     self.open_characters_picker().await;
                 }
@@ -126,7 +126,7 @@ impl App {
                         self.start_import(arg).await;
                     }
                 }
-                "persona" | "personas" | "me" => {
+                "persona" => {
                     self.chat_session.input.clear();
                     self.runtime.open_persona = true;
                 }
@@ -139,7 +139,7 @@ impl App {
                     self.chat_session.input.clear();
                     self.open_search(query);
                 }
-                "system" | "sys" | "sysprompt" | "system-prompt" => {
+                "system" => {
                     self.chat_session.input.clear();
                     // An active RP preset owns the system prompt (its
                     // `main` block, with `/system` only filling an empty
@@ -174,7 +174,7 @@ impl App {
                     self.chat_session.input.clear();
                     self.start_impersonate().await;
                 }
-                "note" | "an" | "authors-note" | "author" => {
+                "note" | "an" => {
                     self.chat_session.input.clear();
                     self.runtime.open_note = true;
                 }
@@ -182,15 +182,15 @@ impl App {
                     self.chat_session.input.clear();
                     self.runtime.open_memory = true;
                 }
-                "config" | "settings" => {
+                "config" => {
                     self.chat_session.input.clear();
                     self.runtime.open_config = true;
                 }
-                "one-shot" | "oneshot" => {
+                "one-shot" => {
                     self.chat_session.input.clear();
                     self.one_shot().await;
                 }
-                "api" | "connection" | "conn" => {
+                "api" => {
                     self.chat_session.input.clear();
                     self.runtime.open_api = true;
                 }
@@ -198,15 +198,15 @@ impl App {
                     self.chat_session.input.clear();
                     self.runtime.open_models = true;
                 }
-                "formatting" | "format" => {
+                "formatting" => {
                     self.chat_session.input.clear();
                     self.runtime.open_formatting = true;
                 }
-                "lore" | "lorebook" | "lorebooks" | "world-info" | "worldinfo" => {
+                "lore" => {
                     self.chat_session.input.clear();
                     self.runtime.open_lore = true;
                 }
-                "embedding" | "embeddings" | "embed" => {
+                "embedding" | "embed" => {
                     self.chat_session.input.clear();
                     self.runtime.open_embeddings = true;
                 }
@@ -244,7 +244,7 @@ impl App {
                         false,
                     );
                 }
-                "regen" | "regenerate" | "reroll" => {
+                "regen" => {
                     // Anything after the command is a nudge for this reply.
                     let nudge = args.to_string();
                     if self.still_generating() {
@@ -278,14 +278,14 @@ impl App {
                     self.chat_session.next_empty_send = true;
                     self.start_generation(false).await;
                 }
-                "continue" | "cont" | "c" => {
+                "continue" | "c" => {
                     if self.still_generating() {
                         return;
                     }
                     self.chat_session.input.clear();
                     self.continue_message().await;
                 }
-                "undo" | "u" | "delete" | "del" => {
+                "undo" | "u" => {
                     // An optional count: `/undo 3` deletes the last three messages.
                     let arg = args;
                     let count = if arg.is_empty() {
@@ -315,7 +315,7 @@ impl App {
                     self.chat_session.input.clear();
                     self.delete_chat().await;
                 }
-                "deletebranch" | "deletebrach" | "db" => {
+                "deletebranch" | "db" => {
                     self.chat_session.input.clear();
                     self.delete_branch().await;
                 }
@@ -327,7 +327,7 @@ impl App {
                     self.chat_session.input.clear();
                     self.delete_greeting().await;
                 }
-                "summarize" | "summarise" | "summary" | "summ" => {
+                "summarize" | "summ" => {
                     self.chat_session.input.clear();
                     self.summarize().await;
                 }

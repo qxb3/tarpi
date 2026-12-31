@@ -148,7 +148,7 @@ pub fn swipe_zone(
 
 /// Render one chat message: the wrapped body, and the row that separates
 /// it from the next message: a faint line of `sep` (config
-/// `msg_seperator`), or an empty row when that is `None`. Every message
+/// `msg_separator`), or an empty row when that is `None`. Every message
 /// heads with its speaker's name badge (branch/swipe counters beside
 /// the character's when it has any), a blank line under the header.
 /// Nothing marks a stream in progress: the reply grows.

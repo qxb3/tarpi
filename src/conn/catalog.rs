@@ -1040,34 +1040,6 @@ pub fn base_url_has_placeholder(base_url: &str) -> bool {
     base_url.contains("YOUR_") || base_url.contains("YOUR-")
 }
 
-/// The unique OpenAI-Chat catalog profile whose default base URL matches
-/// `url` (used to migrate old generic `chat` connections once). Ambiguous
-/// local URLs return `None` instead of guessing.
-pub fn migrate_chat_kind_for_url(url: &str) -> Option<&'static str> {
-    fn norm(u: &str) -> String {
-        let b = u.trim().trim_end_matches('/');
-        let b = b.strip_suffix("/v1").unwrap_or(b).trim_end_matches('/');
-        b.to_ascii_lowercase()
-    }
-    let target = norm(url);
-    if target.is_empty() {
-        return None;
-    }
-    let mut hit: Option<&'static str> = None;
-    for p in PROFILES
-        .iter()
-        .filter(|p| p.protocol == Protocol::OpenAiChat && !base_url_has_placeholder(p.base_url))
-    {
-        if norm(p.base_url) == target {
-            if hit.is_some() {
-                return None;
-            }
-            hit = Some(p.id);
-        }
-    }
-    hit
-}
-
 /// All catalog providers as trait objects (one leaked `CatalogProvider` per
 /// profile; the table is static and small).
 pub fn providers() -> &'static [&'static dyn Provider] {

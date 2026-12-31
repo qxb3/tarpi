@@ -7,7 +7,6 @@
 //! that builder and the rest of the app share:
 //!
 //! - `{{macro}}` substitution (`subst`, `subst_card`, `subst_display`),
-//!   including the old `<USER>` / `<BOT>` placeholders many cards still use;
 //! - the stateful variant (`subst_s` with a `MacroState`) that evaluates
 //!   SillyTavern preset variables (`{{ .setting_x = 1 }}`, `{{if .x}}…`)
 //!   for the preset builder only — plain `subst` is unchanged;
@@ -20,7 +19,6 @@
 
 use crate::cardedit::comment_ranges;
 use crate::character::Character;
-use crate::textgen::replace_ci;
 use chrono::Local;
 use serde::ser::{Serialize, Serializer};
 use std::collections::HashMap;
@@ -506,7 +504,7 @@ fn subst_depth(text: &str, c: &Ctx, post: &dyn Fn(&str) -> String, depth: usize)
         }
     }
     out.push_str(rest);
-    apply_trim(legacy_tags(out, &c.user, &c.char_name))
+    apply_trim(out)
 }
 
 /// Is a preset variable's value "on" for `{{if .name}}`? Undefined, empty,
@@ -1518,7 +1516,7 @@ fn subst_s_apply(
         state.warn("unclosed {{if}} (runs to the end of the block)");
     }
     state.depth -= 1;
-    apply_trim(legacy_tags(out, &c.user, &c.char_name))
+    apply_trim(out)
 }
 
 /// Where an assignment to `var` sits in `content`: byte range of the whole
@@ -1621,25 +1619,6 @@ pub fn only_assignments(content: &str) -> bool {
     }
 }
 
-/// The old `<USER>`, `<BOT>`, `<CHAR>` and `<GROUP>` placeholders that many
-/// cards still use. They are replaced like `{{user}}` / `{{char}}`, which is
-/// how other card front-ends treat them.
-fn legacy_tags(text: String, user: &str, char_name: &str) -> String {
-    if !text.contains('<') {
-        return text;
-    }
-    let mut out = text;
-    if !user.is_empty() {
-        out = replace_ci(&out, "<user>", user);
-    }
-    if !char_name.is_empty() {
-        for tag in ["<bot>", "<char>", "<group>"] {
-            out = replace_ci(&out, tag, char_name);
-        }
-    }
-    out
-}
-
 /// Remove any leftover `{{...}}` macro syntax (used by the RP preset builder
 /// on live prompt text after macro expansion, so an unknown macro never
 /// reaches the model literally).
@@ -1679,11 +1658,11 @@ pub fn strip_unknown_macros(text: &str) -> String {
     out
 }
 
-/// Replace only the name placeholders (`{{user}}`, `{{char}}`, `<USER>`, ...).
+/// Replace only the name placeholders (`{{user}}`, `{{char}}`, ...).
 /// Unlike `subst` it is deterministic (no dice, no clock), so it is safe to
 /// run on every redraw of the chat.
 pub fn subst_display(text: &str, user: &str, char_name: &str) -> String {
-    if !text.contains("{{") && !text.contains('<') {
+    if !text.contains("{{") {
         return text.to_string();
     }
     let mut out = String::with_capacity(text.len());
@@ -1713,7 +1692,7 @@ pub fn subst_display(text: &str, user: &str, char_name: &str) -> String {
         }
     }
     out.push_str(rest);
-    legacy_tags(out, user, char_name)
+    out
 }
 
 /// Full macro substitution for text typed by the user or taken from the card
@@ -2003,7 +1982,7 @@ mod tests {
 
     #[test]
     fn subst_without_state_is_untouched() {
-        // The legacy path must not suddenly learn variables.
+        // The stateless path must not suddenly learn variables.
         let c = ctx();
         assert_eq!(
             subst("{{ .setting_x = 1 }}{{if .setting_x}}Y{{/if}}", &c),

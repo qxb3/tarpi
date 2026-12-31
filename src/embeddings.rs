@@ -101,7 +101,7 @@ pub enum ConnectionKind {
     #[default]
     Api,
     /// A local Model2Vec `.m2v` file supplied by the user.
-    #[serde(rename = "local_m2v", alias = "local")]
+    #[serde(rename = "local_m2v")]
     LocalM2v,
     /// A local ONNX transformer model supplied by the user.
     #[serde(rename = "local_onnx")]
@@ -227,7 +227,7 @@ impl Default for EmbeddingConnection {
             model: String::new(),
             model_path: String::new(),
             onnx_device: OnnxDevice::Cpu,
-            runtime: OnnxRuntime::Tract,
+            runtime: OnnxRuntime::default(),
         }
     }
 }
@@ -400,127 +400,6 @@ impl EmbeddingConfig {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(default)]
-struct LegacyEmbeddingConfig {
-    enabled: bool,
-    memory_enabled: bool,
-    memory_use_lorebook: bool,
-    memory_url: String,
-    memory_api_key: String,
-    memory_model: String,
-    memory_timeout_ms: u64,
-    url: String,
-    api_key: String,
-    model: String,
-    query_mode: QueryMode,
-    prefix_mode: PrefixMode,
-    query_prefix: String,
-    entry_prefix: String,
-    input_type: InputTypeMode,
-    min_score: usize,
-    margin: usize,
-    results: usize,
-    timeout_ms: u64,
-}
-
-impl Default for LegacyEmbeddingConfig {
-    fn default() -> Self {
-        LegacyEmbeddingConfig {
-            enabled: false,
-            memory_enabled: true,
-            memory_use_lorebook: true,
-            memory_url: String::new(),
-            memory_api_key: String::new(),
-            memory_model: String::new(),
-            memory_timeout_ms: 5000,
-            url: String::new(),
-            api_key: String::new(),
-            model: String::new(),
-            query_mode: QueryMode::Latest,
-            prefix_mode: PrefixMode::Auto,
-            query_prefix: String::new(),
-            entry_prefix: String::new(),
-            input_type: InputTypeMode::Auto,
-            min_score: 35,
-            margin: 0,
-            results: 3,
-            timeout_ms: 5000,
-        }
-    }
-}
-
-impl LegacyEmbeddingConfig {
-    fn migrate(self) -> EmbeddingConfig {
-        let mut connections = Vec::new();
-        let has_lore = !self.url.trim().is_empty() || !self.model.trim().is_empty();
-        if has_lore {
-            connections.push(EmbeddingConnection {
-                id: "c1".to_string(),
-                name: "API".to_string(),
-                kind: ConnectionKind::Api,
-                url: self.url.clone(),
-                api_key: self.api_key.clone(),
-                model: self.model.clone(),
-                model_path: String::new(),
-                onnx_device: OnnxDevice::Cpu,
-                runtime: OnnxRuntime::Tract,
-            });
-        }
-        let lore_id = connections
-            .first()
-            .map(|c| c.id.clone())
-            .unwrap_or_default();
-        let mut memory_id = lore_id.clone();
-        if !self.memory_use_lorebook {
-            let has_memory = !self.memory_url.trim().is_empty()
-                || !self.memory_model.trim().is_empty()
-                || !self.memory_api_key.trim().is_empty();
-            if has_memory {
-                let differs = self.memory_url != self.url
-                    || self.memory_model != self.model
-                    || self.memory_api_key != self.api_key
-                    || connections.is_empty();
-                if differs {
-                    connections.push(EmbeddingConnection {
-                        id: "c2".to_string(),
-                        name: "API 2".to_string(),
-                        kind: ConnectionKind::Api,
-                        url: self.memory_url,
-                        api_key: self.memory_api_key,
-                        model: self.memory_model,
-                        model_path: String::new(),
-                        onnx_device: OnnxDevice::Cpu,
-                        runtime: OnnxRuntime::Tract,
-                    });
-                    memory_id = "c2".to_string();
-                }
-            }
-        }
-        EmbeddingConfig {
-            connections,
-            lorebooks: LorebooksConfig {
-                enabled: self.enabled,
-                connection: lore_id,
-                query_mode: self.query_mode,
-                prefix_mode: self.prefix_mode,
-                query_prefix: self.query_prefix,
-                entry_prefix: self.entry_prefix,
-                input_type: self.input_type,
-                min_score: self.min_score,
-                margin: self.margin,
-                results: self.results,
-                timeout_ms: self.timeout_ms,
-            },
-            memory: MemoryEmbeddingConfig {
-                enabled: self.memory_enabled,
-                connection: memory_id,
-                timeout_ms: self.memory_timeout_ms,
-            },
-        }
-    }
-}
-
 /// Resolve a configured base URL or full embedding endpoint.
 pub fn endpoint_url(raw: &str) -> String {
     let u = raw.trim().trim_end_matches('/');
@@ -540,20 +419,7 @@ fn parse_config(text: &str) -> EmbeddingConfig {
     {
         return EmbeddingConfig::default();
     }
-    let value: serde_yaml::Value = match serde_yaml::from_str(text) {
-        Ok(v) => v,
-        Err(_) => return EmbeddingConfig::default(),
-    };
-    let has_connections = value
-        .as_mapping()
-        .is_some_and(|m| m.contains_key(serde_yaml::Value::String("connections".into())));
-    if has_connections {
-        serde_yaml::from_value::<EmbeddingConfig>(value).unwrap_or_default()
-    } else {
-        serde_yaml::from_value::<LegacyEmbeddingConfig>(value)
-            .unwrap_or_default()
-            .migrate()
-    }
+    serde_yaml::from_str::<EmbeddingConfig>(text).unwrap_or_default()
 }
 
 pub fn load_config_in(root: &StorageRoot) -> EmbeddingConfig {
@@ -1241,24 +1107,26 @@ fn entry_embed_chunks(
     persona: &str,
 ) -> Vec<String> {
     let content = resolve_entry_macros(&entry.content, user, char_name, persona);
+    if content.trim().is_empty() {
+        return Vec::new();
+    }
     let header = entry_header(&entry.title, &entry.keys);
     let whole_limit = MAX_EMBED_CHARS.saturating_sub(header.chars().count());
-    if content.chars().count() <= whole_limit {
-        let mut out = String::with_capacity(header.len() + content.len());
-        out.push_str(&header);
-        out.push_str(content.as_ref());
-        vec![out]
+    let chunks = if content.chars().count() <= whole_limit {
+        vec![content.into_owned()]
     } else {
         chunk_text_with_limit(content.as_ref(), whole_limit)
-            .into_iter()
-            .map(|chunk| {
-                let mut out = String::with_capacity(header.len() + chunk.len());
-                out.push_str(&header);
-                out.push_str(&chunk);
-                out
-            })
-            .collect()
-    }
+    };
+    chunks
+        .into_iter()
+        .map(|chunk| {
+            let mut out = String::with_capacity(header.len() + chunk.len());
+            out.push_str(&header);
+            out.push_str(&chunk);
+            out
+        })
+        .filter(|chunk| !chunk.trim().is_empty())
+        .collect()
 }
 
 fn split_lines_keep(text: &str) -> Vec<String> {
@@ -1831,9 +1699,6 @@ fn build_query(
     match mode {
         QueryMode::Recent => {
             let depth = max_scan_depth?;
-            if depth == 0 {
-                return None;
-            }
             let mut messages: Vec<&str> = non_system().map(chat::mes).collect();
             if let Some(text) = continue_text.filter(|t| !t.trim().is_empty()) {
                 messages.push(text);
@@ -1841,7 +1706,13 @@ fn build_query(
             if messages.is_empty() {
                 return None;
             }
-            let take = depth.min(MAX_QUERY_MESSAGES);
+            // scan_depth 0 disables keyword scanning, not semantic matching:
+            // a zero scan window still embeds the latest message.
+            let take = if depth == 0 {
+                1
+            } else {
+                depth.min(MAX_QUERY_MESSAGES)
+            };
             let from = messages.len().saturating_sub(take);
             let query = messages[from..].join("\n");
             (!query.trim().is_empty()).then_some(query)
@@ -1891,7 +1762,7 @@ fn collect_request(probe: EmbeddingProbe, query_mode: QueryMode, labels: bool) -
         }
     }
     books.extend(standalone.iter());
-    let max_depth = books.iter().map(|b| b.scan_depth).filter(|d| *d > 0).max();
+    let max_depth = books.iter().map(|b| b.scan_depth).max();
     let query = build_query(
         &probe.history,
         probe.continue_text.as_deref(),
@@ -2161,11 +2032,16 @@ pub fn parse_embeddings_response(body: &Value, expected: usize) -> Result<Vec<Ve
     }
     let mut items: Vec<(usize, Vec<f32>)> = Vec::with_capacity(expected);
     for (pos, item) in data.iter().enumerate() {
-        let idx = item
-            .get("index")
-            .and_then(Value::as_u64)
-            .map(|i| i as usize)
-            .unwrap_or(pos);
+        let idx = match item.get("index") {
+            Some(value) => {
+                let index = value
+                    .as_u64()
+                    .ok_or_else(|| "embedding entry has an invalid index".to_string())?;
+                usize::try_from(index)
+                    .map_err(|_| "embedding entry index is too large".to_string())?
+            }
+            None => pos,
+        };
         let raw = item
             .get("embedding")
             .and_then(Value::as_array)
@@ -2178,7 +2054,11 @@ pub fn parse_embeddings_response(body: &Value, expected: usize) -> Result<Vec<Ve
             if !value.is_finite() {
                 return Err("embedding vector contains a non-finite number".to_string());
             }
-            vec.push(value as f32);
+            let value = value as f32;
+            if !value.is_finite() {
+                return Err("embedding vector contains a non-finite number".to_string());
+            }
+            vec.push(value);
         }
         if vec.is_empty() {
             return Err("embedding vector is empty".to_string());
@@ -2202,10 +2082,23 @@ pub fn parse_embeddings_response(body: &Value, expected: usize) -> Result<Vec<Ve
 }
 
 fn normalize(v: &mut [f32]) {
-    let norm = v.iter().map(|x| x * x).sum::<f32>().sqrt();
-    if norm > 0.0 {
+    // Scale by the largest component first so finite vectors near f32::MAX
+    // do not overflow x*x to infinity and collapse to all zeros.
+    let max_abs = v.iter().fold(0.0f32, |acc, x| acc.max(x.abs()));
+    if !max_abs.is_finite() || max_abs == 0.0 {
+        return;
+    }
+    let scaled_norm = v
+        .iter()
+        .map(|x| {
+            let y = *x / max_abs;
+            y * y
+        })
+        .sum::<f32>()
+        .sqrt();
+    if scaled_norm > 0.0 && scaled_norm.is_finite() {
         for x in v {
-            *x /= norm;
+            *x = (*x / max_abs) / scaled_norm;
         }
     }
 }
@@ -2348,28 +2241,6 @@ mod tests {
         assert!(yaml.contains("connections:"));
         assert!(yaml.contains("model_path: /models/blink.m2v"));
         let _ = std::fs::remove_dir_all(dir);
-    }
-
-    #[test]
-    fn old_config_defaults_new_fields() {
-        let cfg = parse_config(
-            "enabled: true\nurl: http://127.0.0.1:8081/v1\nmodel: nomic-embed-text\nmin_score: 20\nresults: 2\ntimeout_ms: 1000\n",
-        );
-        assert_eq!(cfg.lorebooks.query_mode, QueryMode::Latest);
-        assert_eq!(cfg.lorebooks.prefix_mode, PrefixMode::Auto);
-        assert_eq!(cfg.lorebooks.query_prefix, "");
-        assert_eq!(cfg.lorebooks.entry_prefix, "");
-        assert_eq!(cfg.lorebooks.input_type, InputTypeMode::Auto);
-        assert_eq!(cfg.lorebooks.margin, 0);
-        assert_eq!(cfg.lorebooks.min_score, 20);
-        assert_eq!(cfg.lorebooks.results, 2);
-        assert!(cfg.memory.enabled);
-        assert_eq!(cfg.connections.len(), 1);
-        assert_eq!(cfg.connections[0].url, "http://127.0.0.1:8081/v1");
-        assert_eq!(cfg.connections[0].model, "nomic-embed-text");
-        assert_eq!(cfg.lorebooks.connection, "c1");
-        assert_eq!(cfg.memory.connection, "c1");
-        assert_eq!(cfg.memory.timeout_ms, 5000);
     }
 
     #[test]
@@ -2559,8 +2430,13 @@ mod tests {
             build_query(&only_user, None, true, QueryMode::Latest, Some(4)).as_deref(),
             Some("sister")
         );
-        // Recent window needs a positive scan depth.
+        // Recent window needs a known scan depth; zero falls back to the
+        // latest message so semantic matching still works with keyword scans off.
         assert_eq!(build_query(&h, None, false, QueryMode::Recent, None), None);
+        assert_eq!(
+            build_query(&h, None, false, QueryMode::Recent, Some(0)).as_deref(),
+            Some("sister")
+        );
         assert_eq!(build_query(&[], None, false, QueryMode::Latest, None), None);
     }
 
@@ -2908,6 +2784,45 @@ mod tests {
         assert!((out[1][1] - 0.6).abs() < 1e-5);
         assert!((out[1][2] - 0.8).abs() < 1e-5);
         assert!(parse_embeddings_response(&json!({"data": []}), 1).is_err());
+
+        // Malformed indexes are rejected rather than silently becoming the
+        // positional index.
+        let bad_index = json!({
+            "data": [{"index": "0", "embedding": [1.0, 0.0]}]
+        });
+        assert!(parse_embeddings_response(&bad_index, 1).is_err());
+        let negative = json!({
+            "data": [{"index": -1, "embedding": [1.0, 0.0]}]
+        });
+        assert!(parse_embeddings_response(&negative, 1).is_err());
+
+        // Values that overflow f32 must fail instead of producing NaN.
+        let overflow = json!({
+            "data": [{"index": 0, "embedding": [1e300, 0.0]}]
+        });
+        let err = parse_embeddings_response(&overflow, 1).unwrap_err();
+        assert!(err.contains("non-finite"), "{err}");
+
+        // Large but finite f32 components must normalize without x*x
+        // overflowing to infinity.
+        let large = json!({
+            "data": [{"index": 0, "embedding": [3.0e38, 3.0e38]}]
+        });
+        let out = parse_embeddings_response(&large, 1).unwrap();
+        assert!((out[0][0] - std::f32::consts::FRAC_1_SQRT_2).abs() < 1e-5);
+        assert!((out[0][1] - std::f32::consts::FRAC_1_SQRT_2).abs() < 1e-5);
+    }
+
+    #[test]
+    fn macro_only_entries_have_no_embedding_chunks() {
+        let book = Lorebook::from_card_data(&json!({
+            "character_book": { "entries": [{
+                "comment": "", "keys": [], "content": "{{unknown}}"
+            }] }
+        }))
+        .unwrap();
+        let chunks = entry_embed_chunks(&book.entries[0], "Boo", "Mirei", "");
+        assert!(chunks.is_empty(), "{chunks:?}");
     }
 
     #[test]
@@ -3396,28 +3311,6 @@ mod tests {
             "duplicate miss texts are sent once: {body}"
         );
     }
-    #[test]
-    fn legacy_config_migrates_separate_memory_connection() {
-        let cfg = parse_config(
-            "enabled: true\nurl: http://lore.test/v1\napi_key: lb\nmodel: lb-model\nmemory_enabled: true\nmemory_use_lorebook: false\nmemory_url: http://mem.test/v1\nmemory_api_key: mem\nmemory_model: mem-model\nmemory_timeout_ms: 1234\ntimeout_ms: 4321\n",
-        );
-        assert_eq!(cfg.connections.len(), 2);
-        assert_eq!(cfg.connections[0].id, "c1");
-        assert_eq!(cfg.connections[0].url, "http://lore.test/v1");
-        assert_eq!(cfg.connections[1].id, "c2");
-        assert_eq!(cfg.connections[1].url, "http://mem.test/v1");
-        assert_eq!(cfg.connections[1].model, "mem-model");
-        assert_eq!(cfg.lorebooks.connection, "c1");
-        assert_eq!(cfg.memory.connection, "c2");
-        assert_eq!(cfg.lorebooks.timeout_ms, 4321);
-        assert_eq!(cfg.memory.timeout_ms, 1234);
-        let lore = RoleSpec::new(&cfg, EmbedTarget::Lorebooks, EmbedRole::Query);
-        assert_eq!(lore.endpoint, "http://lore.test/v1/embeddings");
-        let mem = RoleSpec::new(&cfg, EmbedTarget::Memory, EmbedRole::Query);
-        assert_eq!(mem.endpoint, "http://mem.test/v1/embeddings");
-        assert_eq!(mem.api_key, "mem");
-    }
-
     #[tokio::test]
     async fn local_connection_calibrates_and_embeds_without_network() {
         use crate::localm2v::write_test_model;
@@ -3544,12 +3437,15 @@ mod tests {
     }
 
     #[test]
-    fn connection_kind_serialization_keeps_old_local_alias_and_names_new_kinds() {
-        let old: EmbeddingConnection =
-            serde_yaml::from_str("id: c1\nname: Old\nkind: local\nmodel_path: /tmp/m.m2v\n")
-                .unwrap();
-        assert_eq!(old.kind, ConnectionKind::LocalM2v);
-        assert_eq!(old.onnx_device, OnnxDevice::Cpu);
+    fn connection_kind_serialization_names_known_kinds_only() {
+        let old = serde_yaml::from_str::<EmbeddingConnection>(
+            "id: c1\nname: Old\nkind: local\nmodel_path: /tmp/m.m2v\n",
+        );
+        assert!(old.is_err(), "old kind alias is rejected");
+        assert_eq!(
+            EmbeddingConnection::default().runtime,
+            OnnxRuntime::default()
+        );
 
         let mut cfg = EmbeddingConfig::default();
         let mut onnx = onnx_conn("c2", "ONNX", "/tmp/onnx-model");

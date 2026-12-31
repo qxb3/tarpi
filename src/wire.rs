@@ -3,7 +3,7 @@
 //! the log lines, the "a file changed" notes and the liveness beat).
 //!
 //! **Greeting.** Both sides send a magic line first: [`MAGIC`] for a plain link,
-//! [`MAGIC_SECURE`] for an encrypted one (`sync: encrypted: true`, the default).
+//! [`MAGIC_SECURE`] for an encrypted one (`sync.server.encrypted: true`, the default).
 //! A peer that answers with anything else (a browser, an older tarpi that
 //! still spoke HTTP) is refused, and says so in words. Two tarpis that are set
 //! differently (one encrypted, one not) tell each other so instead of failing
@@ -347,7 +347,7 @@ impl Opener {
 
 // ---------------------------------------------------------------- greeting
 
-/// The two ends of a link disagree about `sync: encrypted` (one has it on, the
+/// The two ends of a link disagree about `sync.server.encrypted` (one has it on, the
 /// other off). It is the error of the device's greeting in that case, so
 /// `tarpi connect` can say what to change instead of a vague "did not answer
 /// like tarpi serve" (see [`EncryptionMismatch::explain`]).
@@ -365,22 +365,22 @@ impl EncryptionMismatch {
         if self.client_encrypted {
             format!(
                 "encryption settings do not match: this device has `encrypted: true` (the default) under \
-                 `sync:`, but the tarpi serve at {} runs with `encrypted: false`.\n\
+                 `sync.server:`, but the tarpi serve at {} runs with `encrypted: false`.\n\
                  Make both the same, either:\n  \
-                 - set `encrypted: true` (or leave the line out) under `sync:` in the config.yaml of the \
+                 - set `encrypted: true` (or leave the line out) under `sync.server:` in the config.yaml of the \
                  machine that runs `tarpi serve`, and restart it (recommended), or\n  \
-                 - set `encrypted: false` under `sync:` in this device's config.yaml (then the link is NOT \
+                 - set `encrypted: false` under `sync.server:` in this device's config.yaml (then the link is NOT \
                  encrypted: only do that on a network you trust).",
                 server
             )
         } else {
             format!(
-                "encryption settings do not match: this device has `encrypted: false` under `sync:`, but \
+                "encryption settings do not match: this device has `encrypted: false` under `sync.server:`, but \
                  the tarpi serve at {} runs with `encrypted: true` (the default).\n\
                  Make both the same, either:\n  \
-                 - set `encrypted: true` (or remove the line) under `sync:` in this device's config.yaml \
+                 - set `encrypted: true` (or remove the line) under `sync.server:` in this device's config.yaml \
                  (recommended), or\n  \
-                 - set `encrypted: false` under `sync:` in the config.yaml of the machine that runs \
+                 - set `encrypted: false` under `sync.server:` in the config.yaml of the machine that runs \
                  `tarpi serve`, and restart it (then the link is NOT encrypted: only do that on a network \
                  you trust).",
                 server
@@ -403,7 +403,7 @@ pub enum Refusal {
     /// The peer sent something that is not the tarpi greeting (a browser, a
     /// scanner, an older tarpi that spoke HTTP).
     NotTarpi,
-    /// A tarpi that is set the other way round about `sync: encrypted`.
+    /// A tarpi that is set the other way round about `sync.server.encrypted`.
     Mismatch {
         /// The device wanted an encrypted link (this server does not run one).
         client_encrypted: bool,
@@ -425,13 +425,13 @@ impl Refusal {
             ),
             Refusal::Mismatch { client_encrypted: true } => Some(
                 "refused: encryption mismatch: the device asked for an encrypted link, but this server \
-                 runs with `sync: encrypted: false`. Set the same on both sides: `encrypted: true` here \
+                 runs with `sync.server.encrypted: false`. Set the same on both sides: `encrypted: true` here \
                  (then restart tarpi serve, recommended) or `encrypted: false` on the device"
                     .to_string(),
             ),
             Refusal::Mismatch { client_encrypted: false } => Some(
                 "refused: encryption mismatch: the device asked for an unencrypted link, but this server \
-                 runs with `sync: encrypted: true`. Set the same on both sides: `encrypted: true` on the \
+                 runs with `sync.server.encrypted: true`. Set the same on both sides: `encrypted: true` on the \
                  device (recommended) or `encrypted: false` here (then restart tarpi serve)"
                     .to_string(),
             ),
@@ -1157,11 +1157,11 @@ mod tests {
         let a = said(Refusal::Mismatch {
             client_encrypted: true,
         });
-        assert!(a.contains("encryption mismatch") && a.contains("`sync: encrypted: false`"));
+        assert!(a.contains("encryption mismatch") && a.contains("`sync.server.encrypted: false`"));
         let b = said(Refusal::Mismatch {
             client_encrypted: false,
         });
-        assert!(b.contains("encryption mismatch") && b.contains("`sync: encrypted: true`"));
+        assert!(b.contains("encryption mismatch") && b.contains("`sync.server.encrypted: true`"));
         assert!(said(Refusal::NotTarpi).contains("not a tarpi"));
         // A peer that connects and leaves (a port check) is not worth a line.
         assert!(Refusal::Failed.describe().is_none());

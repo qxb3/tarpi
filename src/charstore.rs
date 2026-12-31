@@ -3,7 +3,7 @@
 //! A card is a file there, either
 //! - `<name>.png`: a card PNG with the card embedded (a base64 `chara` and/or
 //!   `ccv3` text chunk, the format SillyTavern, chub.ai and friends use), or
-//! - `<name>.json`: a card that is only JSON (V1, V2, V3 or Pygmalion).
+//! - `<name>.json`: a card that is only JSON (V2 or V3).
 //!
 //! A character is addressed by its *avatar*, `<name>.png`, whichever of the two
 //! it is stored as. That is also the key SillyTavern files the character's
@@ -209,9 +209,8 @@ fn rewrite_png(bytes: &[u8], card: &Value, with_v3: bool) -> Result<Vec<u8>> {
 
 fn looks_like_card(v: &Value) -> bool {
     v.is_object()
-        && (v.get("spec").is_some()
-            || v.get("name").and_then(|x| x.as_str()).is_some()
-            || v.get("char_name").and_then(|x| x.as_str()).is_some())
+        && (v.get("spec").and_then(Value::as_str).is_some_and(|s| s.starts_with("chara_card_v"))
+            || v.get("data").is_some_and(Value::is_object))
 }
 
 // ---- the folder ------------------------------------------------------------
@@ -393,8 +392,8 @@ pub fn image_in(root: &StorageRoot, avatar: &str) -> Result<Vec<u8>> {
     std::fs::read(&path).with_context(|| format!("reading {}", path.display()))
 }
 
-/// Set one field of a card for good (a PNG keeps its picture; a V1 or
-/// Pygmalion `.json` card is saved as V2).
+/// Set one field of a card for good (a PNG keeps its picture; a JSON card is
+/// saved as V2).
 pub fn set_field_in(root: &StorageRoot, avatar: &str, field: &str, value: &Value) -> Result<()> {
     let (path, png) = path_for_in(root, avatar)?;
     let (raw, had_v3, bytes) = read_card(&path, png)?;
@@ -704,6 +703,7 @@ mod tests {
             "spec": "chara_card_v2",
             "spec_version": "2.0",
             "name": name,
+            "data": { "name": name },
         }))
         .unwrap()
     }

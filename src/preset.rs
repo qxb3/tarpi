@@ -387,8 +387,8 @@ pub struct RegexScript {
     pub find_regex: String,
     pub replace_string: String,
     pub trim_strings: Vec<String>,
-    /// ST placements: 1 user messages, 2 AI messages, 5 world info
-    /// (4 is legacy `sendAs`, 6 reasoning).
+    /// ST placements: 1 user messages, 2 AI messages, 5 world info,
+    /// 6 reasoning.
     pub placement: Vec<i64>,
     pub disabled: bool,
     pub markdown_only: bool,
@@ -814,9 +814,6 @@ impl Preset {
         };
         let mut extra = extras_of(v, KNOWN_TOP);
         extra.remove("extensions");
-        // Retired preset-local reasoning toggle: reasoning is now stored and
-        // shown per `/formatting`'s Thinking blocks setting for every preset.
-        extra.remove("show_thoughts");
         Preset {
             id: String::new(),
             name,
@@ -2975,15 +2972,13 @@ mod tests {
         assert_eq!(get(&m, "seed"), Some(json!(-1)));
         assert!(m.dropped.is_empty(), "{:?}", m.dropped);
         assert!(m.clamped.is_empty(), "{:?}", m.clamped);
-        // llama.cpp: its own spellings.
-        let m = sampler_map(&p, &crate::conn::llamacpp::LlamaCpp);
-        assert_eq!(get(&m, "repeat_penalty"), Some(json!(1.0)));
-        assert_eq!(get(&m, "n_predict"), Some(json!(16384)));
-        assert!(get(&m, "repetition_penalty").is_none());
-        // Ollama: num_predict + repeat_penalty.
-        let m = sampler_map(&p, &crate::conn::ollama::Ollama);
-        assert_eq!(get(&m, "num_predict"), Some(json!(16384)));
-        assert_eq!(get(&m, "repeat_penalty"), Some(json!(1.0)));
+        // Catalog chat profiles share the OpenAI table.
+        let llama = crate::conn::provider("llamacpp_server").unwrap();
+        let m = sampler_map(&p, llama);
+        assert_eq!(get(&m, "max_tokens"), Some(json!(16384)));
+        let ollama = crate::conn::provider("ollama_chat").unwrap();
+        let m = sampler_map(&p, ollama);
+        assert_eq!(get(&m, "max_tokens"), Some(json!(16384)));
         // Chat completions share the OpenAI table.
         let m = sampler_map(&p, &crate::conn::chatcompletion::Chat);
         assert_eq!(get(&m, "max_tokens"), Some(json!(16384)));

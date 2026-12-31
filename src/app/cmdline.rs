@@ -185,8 +185,7 @@ impl App {
             .to_lowercase();
         let complete = cmds::COMMANDS
             .iter()
-            .any(|c| c.name == word || (!c.alias.is_empty() && c.alias == word))
-            || cmds::is_legacy_alias(&word);
+            .any(|c| c.name == word || (!c.alias.is_empty() && c.alias == word));
         if complete {
             return false;
         }

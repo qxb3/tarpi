@@ -177,6 +177,35 @@ fn gen_bodies(srv: &MockServer, path: &str) -> Vec<Value> {
     srv.gen_bodies(path)
 }
 
+/// All prompt text in a wire request: the prompt field for text completion,
+/// or every chat message's text for chat completions.
+pub fn wire_text(body: &Value) -> String {
+    if let Some(p) = body.get("prompt").and_then(Value::as_str) {
+        return p.to_string();
+    }
+    let mut out = String::new();
+    if let Some(msgs) = body.get("messages").and_then(Value::as_array) {
+        for m in msgs {
+            if let Some(name) = m.get("name").and_then(Value::as_str) {
+                out.push_str(name);
+                out.push_str(": ");
+            }
+            let content = match m.get("content") {
+                Some(Value::String(s)) => s.clone(),
+                Some(Value::Array(parts)) => parts
+                    .iter()
+                    .filter_map(|p| p.get("text").and_then(Value::as_str))
+                    .collect::<Vec<_>>()
+                    .join("\n"),
+                _ => String::new(),
+            };
+            out.push_str(&content);
+            out.push('\n');
+        }
+    }
+    out
+}
+
 fn jstr(v: &Value, key: &str) -> String {
     v.get(key)
         .and_then(|x| x.as_str())
@@ -353,38 +382,24 @@ pub fn sc_backend_llama() {
     );
     let ps = paths(&mock);
     check(
-        ps.contains(&"/completion".to_string()),
-        &format!("POST /completion called ({ps:?})"),
+        ps.contains(&"/v1/chat/completions".to_string()),
+        &format!("POST /v1/chat/completions called ({ps:?})"),
     );
     check(
-        ps.contains(&"/props".to_string()),
-        &format!("health probe hit /props ({ps:?})"),
+        ps.contains(&"/v1/models".to_string()),
+        &format!("health probe hit /v1/models ({ps:?})"),
     );
     check(
         ps.contains(&"/tokenize".to_string()),
         &format!("token counter asked /tokenize ({ps:?})"),
     );
-    let bodies = gen_bodies(&mock, "/completion");
+    let bodies = gen_bodies(&mock, "/v1/chat/completions");
     check(
-        !bodies.is_empty()
-            && bodies
-                .last()
-                .unwrap()
-                .get("prompt")
-                .and_then(|v| v.as_str())
-                .unwrap_or("")
-                .contains("hello llama"),
+        !bodies.is_empty() && wire_text(bodies.last().unwrap()).contains("hello llama"),
         "user text in wire prompt",
     );
     check(
-        !bodies.is_empty()
-            && bodies
-                .last()
-                .unwrap()
-                .get("prompt")
-                .and_then(|v| v.as_str())
-                .unwrap_or("")
-                .contains("noodle stall"),
+        !bodies.is_empty() && wire_text(bodies.last().unwrap()).contains("noodle stall"),
         "story string in wire prompt",
     );
     let last = last_assistant(&cfg, "Tarpi", "Tarpi01");
@@ -552,16 +567,16 @@ pub fn sc_backend_openrouter() {
     );
     check(
         wait_until(Duration::from_secs(5), || {
-            paths(&mock).contains(&"/v1/key".to_string())
+            paths(&mock).contains(&"/v1/models".to_string())
         }),
-        "openrouter probe hits /v1/key",
+        "openrouter probe hits /v1/models",
     );
     let ps = paths(&mock);
     check(
-        ps.contains(&"/v1/completions".to_string()),
-        &format!("openrouter completion path ({ps:?})"),
+        ps.contains(&"/v1/chat/completions".to_string()),
+        &format!("openrouter chat completion path ({ps:?})"),
     );
-    let bodies = gen_bodies(&mock, "/v1/completions");
+    let bodies = gen_bodies(&mock, "/v1/chat/completions");
     check(
         !bodies.is_empty()
             && bodies.last().unwrap().get("model").and_then(|v| v.as_str())
@@ -569,8 +584,8 @@ pub fn sc_backend_openrouter() {
         "openrouter model sent",
     );
     check(
-        ps.contains(&"/v1/key".to_string()),
-        &format!("connection test/probe hit /v1/key ({ps:?})"),
+        ps.contains(&"/v1/models".to_string()),
+        &format!("connection test/probe hit /v1/models ({ps:?})"),
     );
     s.stop();
 }
@@ -582,7 +597,7 @@ pub fn sc_backend_ollama() {
     type_line(&s, "hello ollama");
     check(
         s.wait_for("Ollama local reply", "ollama reply"),
-        "ollama NDJSON reply lands",
+        "ollama chat-completions reply lands",
     );
     check(
         wait_until(Duration::from_secs(5), || {
@@ -593,7 +608,7 @@ pub fn sc_backend_ollama() {
         }),
         "ollama reply persisted",
     );
-    let bodies = gen_bodies(&mock, "/api/generate");
+    let bodies = gen_bodies(&mock, "/v1/chat/completions");
     check(
         !bodies.is_empty(),
         &format!("POST /api/generate called ({:?})", paths(&mock)),
@@ -604,7 +619,7 @@ pub fn sc_backend_ollama() {
             "ollama model sent",
         );
         check(
-            jstr(last, "prompt").contains("hello ollama"),
+            wire_text(last).contains("hello ollama"),
             "raw prompt sent to ollama",
         );
     }
@@ -616,8 +631,7 @@ pub fn sc_backend_ollama() {
     // /api/show thinking levels.
     type_line(&s, "/api");
     check(
-        s.wait_for_any(&["Ollama", "mock-ollama"], "/api opens for ollama")
-            .is_some(),
+        s.wait_for("Sampling", "/api opens for ollama"),
         "/api opens on the Ollama connection",
     );
     check(
@@ -1032,13 +1046,7 @@ pub fn sc_advanced_lorebook() {
         &["Tarpi", "Tarpi01"],
         "",
     );
-    let prompt = |mock: &Arc<MockServer>| -> String {
-        mock.last_body()
-            .get("prompt")
-            .and_then(Value::as_str)
-            .unwrap_or("")
-            .to_string()
-    };
+    let prompt = |mock: &Arc<MockServer>| -> String { wire_text(&mock.last_body()) };
 
     type_line(&s, "Dragon");
     check(
@@ -2183,7 +2191,7 @@ pub fn sc_api_provider_picker() {
     check(
         s.wait_for_any(&["llama.cpp", "local"], "/api opens")
             .is_some(),
-        "/api manager opens on the legacy connection",
+        "/api manager opens on the configured connection",
     );
     s.send_settle("n", Duration::from_millis(80));
     check(
@@ -2282,7 +2290,7 @@ pub fn sc_api_provider_picker() {
             })
             .unwrap_or(false)
     });
-    check(saved, "api.yaml saves the catalog profile and keeps legacy");
+    check(saved, "api.yaml saves the catalog profile and keeps the connection");
     // The two newest gateway profiles are in the picker too.
     s.send_settle("n", Duration::from_millis(80));
     s.send_settle("refuse", Duration::from_millis(80));
@@ -2309,86 +2317,6 @@ pub fn sc_api_provider_picker() {
         s.wait_for("SEND", "back to chat from picker"),
         "q leaves /api after picking a provider",
     );
-    s.stop();
-}
-
-/// Old schema-less `api.yaml`: provider-specific legacy `chat`/`openrouter`
-/// connections auto-migrate once to catalog profiles and save themselves,
-/// while generic text/chat and unknown custom-URL kinds stay.
-pub fn sc_api_legacy_migration() {
-    let (xdg, cfg) = make_xdg("apimigrate", 6, None::<fn(&Path)>);
-    let old = "active: nanogpt
-connections:
-- name: beaverai
-  kind: chat
-  url: https://net.beaverai.org/v1
-  api_key: k-beaver
-  params:
-    model: iamroot/vllm8002-vision/Qwen4-35B-A3B-Heavy-Deckard
-    reasoning_effort: low
-- name: nanogpt
-  kind: chat
-  url: https://api.nano-gpt.com/api/v1
-  api_key: k-nano
-  params:
-    model: dealignai/qwen4-35b-a3b-abliterated
-    reasoning_effort: off
-- name: openrouter
-  kind: openrouter
-  url: https://openrouter.ai/api
-  api_key: k-or
-- name: custom_chat
-  kind: chat
-  url: https://custom.example.test/v1
-  api_key: k-custom
-- name: generic_text
-  kind: openai
-  url: https://api.openai.com/v1
-  api_key: k-text
-- name: local
-  kind: llamacpp
-  url: http://127.0.0.1:8888
-  api_key: ''
-  params:
-    n_predict: 16384
-- name: old_ollama
-  kind: ollama
-  url: http://127.0.0.1:11434
-  api_key: ''
-  params:
-    num_predict: 512
-";
-    std::fs::write(cfg.join("api.yaml"), old).unwrap();
-    let s = Sess::start(&xdg, &["Tarpi", "Tarpi01"], (100, 30));
-    s.wait_splash();
-    let migrated = wait_until(Duration::from_secs(5), || {
-        std::fs::read_to_string(cfg.join("api.yaml"))
-            .map(|t| {
-                t.contains("schema: 3")
-                    && t.contains("kind: beavernet")
-                    && t.contains("kind: nanogpt")
-                    && t.contains("kind: openrouter_chat")
-                    && t.contains("kind: llamacpp_server")
-                    && t.contains("kind: ollama_chat")
-                    && t.contains("kind: chat")
-                    && t.contains("kind: openai")
-                    && t.contains("name: custom_chat")
-                    && t.contains("max_tokens: 16384")
-                    && t.contains("max_tokens: 512")
-            })
-            .unwrap_or(false)
-    });
-    let saved = std::fs::read_to_string(cfg.join("api.yaml")).unwrap_or_default();
-    check_extra(
-        migrated,
-        "old api.yaml migrates legacy beaver/nano/openrouter/llama.cpp/ollama connections once and saves",
-        &saved.replace("k-beaver", "<key>"),
-    );
-    check(
-        saved.contains("reasoning_effort: low") && saved.contains("reasoning_effort: off"),
-        "migration preserves params (model and reasoning effort)",
-    );
-    check(s.alive(), "tarpi stays alive after auto-migration");
     s.stop();
 }
 
@@ -2422,11 +2350,8 @@ pub fn sc_send_persist() {
         "assistant text recorded",
     );
     check(
-        last.get("swipes").is_none()
-            && last.get("tarpi_swipes").is_some_and(|c| {
-                c.get("v") == Some(&json!(1)) && c.get("alts") == Some(&json!([null]))
-            }),
-        "first swipe recorded compactly",
+        last.get("swipes") == Some(&json!(["Persisted reply."])),
+        "first swipe recorded in standard swipes",
     );
     s.stop();
 }
@@ -2439,11 +2364,10 @@ pub fn sc_swipe_flip() {
     check(s.wait_for("First take", "first reply"), "first reply lands");
     check(
         wait_until(Duration::from_secs(5), || {
-            last_assistant(&cfg, "Tarpi", "Tarpi01")
-                .get("tarpi_swipes")
-                .is_some_and(|c| c.get("alts") == Some(&json!([null])))
+            last_assistant(&cfg, "Tarpi", "Tarpi01").get("swipes")
+                == Some(&json!(["First take."]))
         }),
-        "first swipe stored compactly",
+        "first swipe stored in standard swipes",
     );
     type_line(&s, "/swipe");
     check(
@@ -2451,14 +2375,10 @@ pub fn sc_swipe_flip() {
         "second swipe lands",
     );
     let ok = wait_until(Duration::from_secs(5), || {
-        let last = last_assistant(&cfg, "Tarpi", "Tarpi01");
-        let alts = last
-            .get("tarpi_swipes")
-            .and_then(|c| c.get("alts"))
-            .and_then(|v| v.as_array());
-        last.get("swipes").is_none() && alts.is_some_and(|a| a.len() == 2 && a[1].is_null())
+        last_assistant(&cfg, "Tarpi", "Tarpi01").get("swipes")
+            == Some(&json!(["First take.", "Second take."]))
     });
-    check(ok, "both swipes stored as diffs");
+    check(ok, "both swipes stored in standard swipes");
     check(
         wait_for_state(&s, Duration::from_secs(5), || s.text().contains("Send")),
         "chat returns to Send after swipe",
@@ -2684,9 +2604,9 @@ pub fn sc_prompt_window() {
         s.wait_for("Prompt window reply", "reply"),
         "send after /prompt works",
     );
-    let bodies = gen_bodies(&mock, "/completion");
+    let bodies = gen_bodies(&mock, "/v1/chat/completions");
     check(
-        !bodies.is_empty() && jstr(bodies.last().unwrap(), "prompt").contains("window then send"),
+        !bodies.is_empty() && wire_text(bodies.last().unwrap()).contains("window then send"),
         "wire prompt carries the message",
     );
     s.stop();
@@ -2801,9 +2721,9 @@ pub fn sc_input_paste_vim_substitute() {
         s.wait_for("Input test reply", "send from NORMAL"),
         "Enter sends the edited draft",
     );
-    let bodies = gen_bodies(&mock, "/completion");
+    let bodies = gen_bodies(&mock, "/v1/chat/completions");
     check(
-        !bodies.is_empty() && jstr(bodies.last().unwrap(), "prompt").contains("delta rays"),
+        !bodies.is_empty() && wire_text(bodies.last().unwrap()).contains("delta rays"),
         "substituted text reached the wire",
     );
     s.stop();
@@ -3167,15 +3087,11 @@ pub fn sc_persona_switch() {
         s.wait_for("Persona reply", "reply"),
         "reply after persona switch",
     );
-    let bodies = gen_bodies(&mock, "/completion");
-    check(
-        !bodies.is_empty() && jstr(bodies.last().unwrap(), "prompt").contains("Zed:"),
-        "new persona name heads the prompt",
-    );
+    let bodies = gen_bodies(&mock, "/v1/chat/completions");
     check(
         !bodies.is_empty()
-            && jstr(bodies.last().unwrap(), "prompt").contains("professional tester"),
-        "persona description in prompt",
+            && wire_text(bodies.last().unwrap()).contains("Zed is a professional tester."),
+        "new persona description in prompt",
     );
     s.stop();
 }
@@ -3227,10 +3143,10 @@ pub fn sc_system_prompt() {
         s.wait_for("Arr, reply", "reply"),
         "reply after system switch",
     );
-    let bodies = gen_bodies(&mock, "/completion");
+    let bodies = gen_bodies(&mock, "/v1/chat/completions");
     check(
         !bodies.is_empty()
-            && jstr(bodies.last().unwrap(), "prompt").contains("SYSFULL-CONTENT-777"),
+            && wire_text(bodies.last().unwrap()).contains("SYSFULL-CONTENT-777"),
         "system prompt reached the wire prompt",
     );
     s.stop();
@@ -3288,9 +3204,9 @@ pub fn sc_note() {
     );
     type_line(&s, "barely hungry");
     check(s.wait_for("Noted reply", "reply"), "reply after note");
-    let bodies = gen_bodies(&mock, "/completion");
+    let bodies = gen_bodies(&mock, "/v1/chat/completions");
     check(
-        !bodies.is_empty() && jstr(bodies.last().unwrap(), "prompt").contains("NOTETEXT-123"),
+        !bodies.is_empty() && wire_text(bodies.last().unwrap()).contains("NOTETEXT-123"),
         "note injected into the prompt",
     );
     s.stop();
@@ -3359,10 +3275,10 @@ pub fn sc_memory_recall() {
     s.key("Esc");
     type_line(&s, "what did the accordion dragon do at dawn?");
     check(s.wait_for("Memory reply", "reply"), "reply with memory on");
-    let bodies = gen_bodies(&mock, "/completion");
+    let bodies = gen_bodies(&mock, "/v1/chat/completions");
     check(
         !bodies.is_empty()
-            && jstr(bodies.last().unwrap(), "prompt").contains("silver accordion dragon"),
+            && wire_text(bodies.last().unwrap()).contains("silver accordion dragon"),
         "recalled old message injected into prompt",
     );
     s.stop();
@@ -3408,9 +3324,9 @@ pub fn sc_lore() {
     check(s.wait_for("SEND", "back"), "Esc leaves /lore back to chat");
     type_line(&s, "another noodle please");
     check(s.wait_for("Lore reply", "reply"), "reply with lore active");
-    let bodies = gen_bodies(&mock, "/completion");
+    let bodies = gen_bodies(&mock, "/v1/chat/completions");
     check(
-        !bodies.is_empty() && jstr(bodies.last().unwrap(), "prompt").contains("LOREFACT-42"),
+        !bodies.is_empty() && wire_text(bodies.last().unwrap()).contains("LOREFACT-42"),
         "keyed lore entry reached the prompt",
     );
     s.stop();
@@ -3469,7 +3385,7 @@ pub fn sc_embedding_lore() {
             std::fs::write(
                 cfg.join("embeddings.yaml"),
                 format!(
-                    "enabled: true\nurl: http://127.0.0.1:{port}/v1/embeddings\napi_key: \"\"\nmodel: mock-embed\nquery_mode: latest\nprefix_mode: auto\ninput_type: auto\nmin_score: 10\nmargin: 0\nresults: 1\ntimeout_ms: 5000\n"
+                    "connections:\n  - id: c1\n    name: Mock API\n    kind: api\n    url: http://127.0.0.1:{port}/v1/embeddings\n    api_key: \"\"\n    model: mock-embed\nlorebooks:\n  enabled: true\n  connection: c1\n  query_mode: latest\n  prefix_mode: auto\n  input_type: auto\n  min_score: 10\n  margin: 0\n  results: 1\n  timeout_ms: 5000\nmemory:\n  enabled: false\n  connection: c1\n  timeout_ms: 5000\n"
                 ),
             )
             .unwrap();
@@ -3545,13 +3461,13 @@ pub fn sc_embedding_lore() {
             "long entry chunk carries its header and substantial text",
         );
     }
-    let bodies = gen_bodies(&mock, "/completion");
+    let bodies = gen_bodies(&mock, "/v1/chat/completions");
     check(
-        !bodies.is_empty() && jstr(bodies.last().unwrap(), "prompt").contains("SEMANTIC-LORE-77"),
+        !bodies.is_empty() && wire_text(bodies.last().unwrap()).contains("SEMANTIC-LORE-77"),
         "semantic lore entry reached the chat prompt without keys",
     );
     check(
-        !bodies.is_empty() && !jstr(bodies.last().unwrap(), "prompt").contains("LONG-LORE-88"),
+        !bodies.is_empty() && !wire_text(bodies.last().unwrap()).contains("LONG-LORE-88"),
         "unrelated long entry stayed out of the prompt",
     );
 
@@ -3570,16 +3486,16 @@ pub fn sc_embedding_lore() {
         }),
         "failing embedding endpoint was attempted",
     );
-    let failed_body = gen_bodies(&mock, "/completion")
+    let failed_body = gen_bodies(&mock, "/v1/chat/completions")
         .last()
         .cloned()
         .unwrap_or_default();
     check(
-        jstr(&failed_body, "prompt").contains("KEYWORD-LORE-55"),
+        wire_text(&failed_body).contains("KEYWORD-LORE-55"),
         "keyword lore entry still reached the prompt when embeddings failed",
     );
     check(
-        !jstr(&failed_body, "prompt").contains("SEMANTIC-LORE-77"),
+        !wire_text(&failed_body).contains("SEMANTIC-LORE-77"),
         "semantic-only lore stayed out when embeddings failed",
     );
     check(
@@ -3626,7 +3542,7 @@ pub fn sc_embedding_lore() {
     );
 
     // Stop/Esc cancels the pending embedding before generation starts.
-    let completions = gen_bodies(&mock, "/completion").len();
+    let completions = gen_bodies(&mock, "/v1/chat/completions").len();
     mock.set_embedding_hold(true);
     mock.set_scripted(vec!["Should not be generated.".into()]);
     type_line(&s, "cancel noodle");
@@ -3644,7 +3560,7 @@ pub fn sc_embedding_lore() {
     mock.set_embedding_hold(false);
     check(
         !wait_until(Duration::from_millis(400), || {
-            gen_bodies(&mock, "/completion").len() > completions
+            gen_bodies(&mock, "/v1/chat/completions").len() > completions
                 || s.text().contains("Should not be generated.")
         }),
         "stopped embedding never starts generation",
@@ -3796,8 +3712,8 @@ pub fn sc_lore_insertion_order() {
         s.wait_for("Insertion reply.", "lore insertion reply"),
         "reply arrives with keyed and semantic lorebooks active",
     );
-    let bodies = gen_bodies(&mock, "/completion");
-    let prompt = bodies.last().map(|b| jstr(b, "prompt")).unwrap_or_default();
+    let bodies = gen_bodies(&mock, "/v1/chat/completions");
+    let prompt = bodies.last().map(|b| wire_text(b)).unwrap_or_default();
     for (marker, label) in [
         ("AAA-SEMANTIC-05", "semantic entry from the earlier file"),
         ("ZZZ-KEY-10", "keyword entry from the later file"),
@@ -3904,8 +3820,8 @@ fn check_embedding_memory_prompt(mock: &MockServer, prompt: &str) {
     );
     check(
         emb.iter()
-            .any(|b| b.get("input") == Some(&json!(["dragon Nice weather."]))),
-        "vector memory embeds the latest-two-message query",
+            .any(|b| b.get("input") == Some(&json!(["Nice weather. dragon"]))),
+        "vector memory embeds the latest-two-message query in history order",
     );
     let doc_req = emb.iter().find(|b| {
         b.get("input").and_then(Value::as_array).is_some_and(|a| {
@@ -3976,8 +3892,8 @@ pub fn sc_embedding_memory() {
         s.wait_for("Embedding memory reply.", "embedding memory reply"),
         "reply arrives with embedding vector memory enabled",
     );
-    let bodies = gen_bodies(&mock, "/completion");
-    let prompt = bodies.last().map(|b| jstr(b, "prompt")).unwrap_or_default();
+    let bodies = gen_bodies(&mock, "/v1/chat/completions");
+    let prompt = bodies.last().map(|b| wire_text(b)).unwrap_or_default();
     check_embedding_memory_prompt(&mock, &prompt);
     s.stop();
 
@@ -4014,10 +3930,10 @@ pub fn sc_embedding_memory() {
         s2.wait_for("Independent memory reply.", "independent memory reply"),
         "reply arrives with vector memory embeddings but Lorebooks disabled",
     );
-    let bodies2 = gen_bodies(&mock2, "/completion");
+    let bodies2 = gen_bodies(&mock2, "/v1/chat/completions");
     let prompt2 = bodies2
         .last()
-        .map(|b| jstr(b, "prompt"))
+        .map(|b| wire_text(b))
         .unwrap_or_default();
     check(
         prompt2.contains("EMBED-MEMORY")
@@ -4040,12 +3956,12 @@ pub fn sc_api_manager() {
     let hit = s.wait_for_any(&["llama.cpp", "mock-llama", "local"], "/api opens");
     check(hit.is_some(), "/api manager opens showing the connection");
     s.capture("manager-api-settings");
-    let n_before = mock.paths().iter().filter(|p| *p == "/props").count();
+    let n_before = mock.paths().iter().filter(|p| *p == "/v1/models").count();
     s.send_settle("t", Duration::from_millis(200));
     let ok = wait_until(Duration::from_secs(5), || {
-        mock.paths().iter().filter(|p| *p == "/props").count() > n_before
+        mock.paths().iter().filter(|p| *p == "/v1/models").count() > n_before
     });
-    check(ok, "'t' re-probes the server (/props hit)");
+    check(ok, "'t' re-probes the server (/v1/models hit)");
     check(
         wait_for_state(&s, Duration::from_secs(5), || {
             s.text().contains("connected")
@@ -4683,11 +4599,11 @@ fn serve_setup_with_items(
     std::fs::write(
         scfg.join("config.yaml"),
         format!(
-            "sync:\n  items: [{items}]\n  serve_trust_all: true\n  encrypted: false\n{}",
+            "sync:\n  server:\n    items: [{items}]\n    serve_trust_all: true\n    encrypted: false\n{}",
             if clean_api_keys {
                 ""
             } else {
-                "  clean_api_keys: false\n"
+                "    clean_api_keys: false\n"
             }
         ),
     )
@@ -4760,58 +4676,6 @@ fn stop_proc(proc: &mut std::process::Child) {
     let _ = proc.wait();
 }
 
-pub fn sc_sync_migrate_conflict() {
-    let mock = MockServer::start("llamacpp", 10);
-    let mut srv = serve_setup("syncmig", &mock);
-    let client_xdg = fixture::root()
-        .join("target/live-harness")
-        .join("full-syncmig-client");
-    let _ = std::fs::remove_dir_all(&client_xdg);
-    std::fs::create_dir_all(client_xdg.join("tarpi/chats/Tarpi")).unwrap();
-    std::fs::write(
-        client_xdg.join("tarpi/config.yaml"),
-        format!(
-            "sync:\n  serve_url: 127.0.0.1:{}\n  serve_trust_all: true\n  encrypted: false\n",
-            srv.port
-        ),
-    )
-    .unwrap();
-    std::fs::write(
-        client_xdg.join("tarpi/chats/Tarpi/Tarpi01.jsonl"),
-        "{\"user_name\":\"User\",\"character_name\":\"Tarpi\",\"chat_metadata\":{}}\n{\"name\":\"User\",\"is_user\":true,\"is_system\":false,\"send_date\":\"2026-01-01T00:00:00\",\"mes\":\"LOCALONLYTEXT\",\"extra\":{}}\n",
-    )
-    .unwrap();
-    let (rc, out, err) = run_cli(&["connect", "--migrate"], &client_xdg);
-    check(rc == 0, &format!("connect --migrate exits 0 ({out}{err})"));
-    let mut conflicts: Vec<PathBuf> = Vec::new();
-    if let Ok(rd) = std::fs::read_dir(client_xdg.join("tarpi/chats/Tarpi")) {
-        for e in rd.flatten() {
-            let name = e.file_name().to_string_lossy().to_string();
-            if name.contains(".conflict-") {
-                conflicts.push(e.path());
-            }
-        }
-    }
-    check(
-        !conflicts.is_empty(),
-        &format!("differing local file kept as .conflict-<time> ({conflicts:?})"),
-    );
-    if let Some(c) = conflicts.first() {
-        let text = std::fs::read_to_string(c).unwrap_or_default();
-        check(
-            text.contains("LOCALONLYTEXT"),
-            "conflict copy holds the local-only text",
-        );
-    }
-    let live = std::fs::read_to_string(client_xdg.join("tarpi/chats/Tarpi/Tarpi01.jsonl"))
-        .unwrap_or_default();
-    check(
-        !live.contains("LOCALONLYTEXT"),
-        "migrated server version in place",
-    );
-    stop_proc(&mut srv.proc);
-}
-
 pub fn sc_sync_live_connect() {
     let mock = MockServer::start("llamacpp", 10);
     mock.set_scripted(vec!["Sync round-trip reply.".into()]);
@@ -4824,7 +4688,7 @@ pub fn sc_sync_live_connect() {
     std::fs::write(
         client_xdg.join("tarpi/config.yaml"),
         format!(
-            "sync:\n  serve_url: 127.0.0.1:{}\n  serve_trust_all: true\n  encrypted: false\n",
+            "sync:\n  server:\n    serve_url: 127.0.0.1:{}\n    serve_trust_all: true\n    encrypted: false\n",
             srv.port
         ),
     )
@@ -4887,7 +4751,7 @@ pub fn sc_sync_command_history() {
     std::fs::write(
         client_xdg.join("tarpi/config.yaml"),
         format!(
-            "sync:\n  serve_url: 127.0.0.1:{}\n  serve_trust_all: true\n  encrypted: false\n",
+            "sync:\n  server:\n    serve_url: 127.0.0.1:{}\n    serve_trust_all: true\n    encrypted: false\n",
             srv.port
         ),
     )
@@ -4956,51 +4820,21 @@ pub fn sc_sync_server_clean_api_keys() {
     let _ = std::fs::remove_dir_all(&client_xdg);
     std::fs::create_dir_all(client_xdg.join("tarpi")).unwrap();
     std::fs::write(
-        client_xdg.join("tarpi/api.yaml"),
-        "active: openai\nconnections:\n  - name: openai\n    kind: openai\n    url: http://old:1/v1\n    api_key: CLIENT-OWN-API\n",
-    )
-    .unwrap();
-    std::fs::write(
         client_xdg.join("tarpi/config.yaml"),
         format!(
-            "sync:\n  serve_url: 127.0.0.1:{}\n  serve_trust_all: true\n  encrypted: false\n",
+            "sync:\n  server:\n    serve_url: 127.0.0.1:{}\n    serve_trust_all: true\n    encrypted: false\n",
             srv.port
         ),
     )
     .unwrap();
 
-    let (rc, out, err) = run_cli(&["connect", "--migrate"], &client_xdg);
-    check(
-        rc == 0,
-        &format!("migrate from clean server exits 0 ({out}{err})"),
-    );
-    check(
-        !out.contains("clean_api_keys false"),
-        &format!("clean default server does not warn about raw keys ({out:?})"),
-    );
-    let client_api = std::fs::read_to_string(client_xdg.join("tarpi/api.yaml")).unwrap_or_default();
-    check(
-        client_api.contains("127.0.0.1:7777/v1")
-            && client_api.contains("CLIENT-OWN-API")
-            && !client_api.contains("SERVER-OWN-API"),
-        &format!("migrate merges server api config with the client's own key ({client_api:?})"),
-    );
-    let server_api = std::fs::read_to_string(&server_api_path).unwrap_or_default();
-    check(
-        server_api.contains("SERVER-OWN-API") && !server_api.contains("CLIENT-OWN-API"),
-        "migrate never wrote the client key to the server",
-    );
-
-    // While a connect session syncs the remote copy, change the shared URL and
-    // keep the client's own key: the upload is cleaned, and the server merges
-    // its own key into it.
     let s = Sess::start(&client_xdg, &["connect"], (100, 30));
     let hit = s.wait_for_any_timeout(
         &["Tarpi", "SEND"],
         Duration::from_secs(25),
         "connected chat",
     );
-    check(hit.is_some(), "connect from migrated copy opens chat");
+    check(hit.is_some(), "connect opens the synced character picker");
     if hit.is_some() {
         s.key("Enter");
         let _ = s.wait_for_timeout("SEND", Duration::from_secs(10), "ready", false);
@@ -5011,6 +4845,14 @@ pub fn sc_sync_server_clean_api_keys() {
         .join("api.yaml");
     let ready = wait_until(Duration::from_secs(10), || remote_api_path.exists());
     check(ready, "connect created the remote sync copy");
+    let initial_api = std::fs::read_to_string(&remote_api_path).unwrap_or_default();
+    check(
+        initial_api.contains("127.0.0.1:7777/v1") && !initial_api.contains("SERVER-OWN-API"),
+        &format!("initial pull cleaned the server API key ({initial_api:?})"),
+    );
+
+    // Change the shared URL and keep the client's own key: the upload is
+    // cleaned, and the server merges its own key into it.
     let mut f = std::fs::OpenOptions::new()
         .write(true)
         .truncate(true)
@@ -5037,18 +4879,19 @@ pub fn sc_sync_server_clean_api_keys() {
             && !server_api.contains("CLIENT-OWN-API"),
         &format!("clean upload stored server URL and the server's own key ({server_api:?})"),
     );
-    let client_api = std::fs::read_to_string(&remote_api_path).unwrap_or_default();
-    check(
-        client_api.contains("CLIENT-OWN-API") && !client_api.contains("SERVER-OWN-API"),
-        "client kept its local key after the upload",
-    );
+    let merged_client = wait_until(Duration::from_secs(15), || {
+        std::fs::read_to_string(&remote_api_path)
+            .map(|t| t.contains("CLIENT-OWN-API") && !t.contains("SERVER-OWN-API"))
+            .unwrap_or(false)
+    });
+    check(merged_client, "client kept its local key after the upload");
     type_line(&s, "/quit");
     let _ = s.wait_exit(Duration::from_secs(8));
     s.stop();
     stop_proc(&mut srv.proc);
 
-    // clean_api_keys false: the server shares raw keys over the link and
-    // warns; the client receives them as-is.
+    // clean_api_keys false: the server shares raw keys over the link and the
+    // client receives them as-is.
     let mut srv = serve_setup_clean("srvraw", &mock, false);
     let server_api_path = srv.scfg.join("api.yaml");
     std::fs::write(
@@ -5062,28 +4905,37 @@ pub fn sc_sync_server_clean_api_keys() {
     let _ = std::fs::remove_dir_all(&raw_xdg);
     std::fs::create_dir_all(raw_xdg.join("tarpi")).unwrap();
     std::fs::write(
-        raw_xdg.join("tarpi/api.yaml"),
-        "active: openai\nconnections:\n  - name: openai\n    kind: openai\n    url: http://old:1/v1\n    api_key: CLIENT-RAW-API\n",
-    )
-    .unwrap();
-    std::fs::write(
         raw_xdg.join("tarpi/config.yaml"),
         format!(
-            "sync:\n  serve_url: 127.0.0.1:{}\n  serve_trust_all: true\n  encrypted: false\n",
+            "sync:\n  server:\n    serve_url: 127.0.0.1:{}\n    serve_trust_all: true\n    encrypted: false\n",
             srv.port
         ),
     )
     .unwrap();
-    let (rc, out, err) = run_cli(&["connect", "--migrate"], &raw_xdg);
-    check(
-        rc == 0 && out.contains("clean_api_keys false"),
-        &format!("clean_api_keys false migration warns about raw keys ({out}{err})"),
+    let raw_remote_api = raw_xdg
+        .join("tarpi/remote")
+        .join(format!("127.0.0.1-{}", srv.port))
+        .join("api.yaml");
+    let s = Sess::start(&raw_xdg, &["connect"], (100, 30));
+    let raw_hit = s.wait_for_any_timeout(
+        &["Tarpi", "SEND"],
+        Duration::from_secs(25),
+        "connected chat",
     );
-    let raw_api = std::fs::read_to_string(raw_xdg.join("tarpi/api.yaml")).unwrap_or_default();
+    check(raw_hit.is_some(), "raw-key connect opens the synced picker");
+    let got_raw = wait_until(Duration::from_secs(10), || {
+        std::fs::read_to_string(&raw_remote_api)
+            .map(|t| t.contains("SERVER-RAW-API"))
+            .unwrap_or(false)
+    });
     check(
-        raw_api.contains("SERVER-RAW-API") && !raw_api.contains("CLIENT-RAW-API"),
-        &format!("raw API key synced when clean_api_keys is false ({raw_api:?})"),
+        got_raw,
+        &format!(
+            "raw API key synced when clean_api_keys is false ({:?})",
+            std::fs::read_to_string(&raw_remote_api).unwrap_or_default()
+        ),
     );
+    s.stop();
     stop_proc(&mut srv.proc);
 }
 
@@ -5317,7 +5169,7 @@ pub fn sc_slash_aliases() {
         })
     };
 
-    for alias in ["an", "author", "authors-note"] {
+    for alias in ["an", "note"] {
         type_line(&s, &format!("/{alias}"));
         check(
             s.wait_for("Position", alias),
@@ -5328,16 +5180,16 @@ pub fn sc_slash_aliases() {
         check(chat_ready(), &format!("/{alias} closes back to chat"));
     }
 
-    type_line(&s, "/character");
+    type_line(&s, "/char");
     check(
         s.wait_for("Description", "character alias"),
-        "/character opens the character card form",
+        "/char opens the character card form",
     );
     s.key("Esc");
     s.key("Esc");
-    check(chat_ready(), "/character closes back to chat");
+    check(chat_ready(), "/char closes back to chat");
 
-    type_line(&s, "/charimg");
+    type_line(&s, "/char-img");
     let hit = s.wait_for_any_timeout(
         &["no picture", "has no picture", "no image"],
         Duration::from_secs(10),
@@ -5345,10 +5197,10 @@ pub fn sc_slash_aliases() {
     );
     check(
         hit.is_some(),
-        "/charimg reports the JSON card has no picture",
+        "/char-img reports the JSON card has no picture",
     );
 
-    for alias in ["conn", "connection"] {
+    for alias in ["api"] {
         type_line(&s, &format!("/{alias}"));
         check(
             s.wait_for("Connections", alias),
@@ -5366,14 +5218,14 @@ pub fn sc_slash_aliases() {
     s.key("Esc");
     check(chat_ready(), "/find closes back to chat");
 
-    type_line(&s, "/format");
+    type_line(&s, "/formatting");
     let hit = s.wait_for_any(
         &["Story", "Instruct", "template", "Context"],
         "format alias",
     );
-    check(hit.is_some(), "/format opens the formatting manager");
+    check(hit.is_some(), "/formatting opens the formatting manager");
     s.key("q");
-    check(chat_ready(), "/format closes back to chat");
+    check(chat_ready(), "/formatting closes back to chat");
 
     type_line(&s, "/h");
     check(s.wait_for("Help", "h alias"), "/h opens help");
@@ -5385,7 +5237,7 @@ pub fn sc_slash_aliases() {
         "/h closes help",
     );
 
-    for alias in ["lorebook", "lorebooks", "world-info", "worldinfo"] {
+    for alias in ["lore"] {
         type_line(&s, &format!("/{alias}"));
         check(
             s.wait_for("Stall Lore", alias),
@@ -5395,7 +5247,7 @@ pub fn sc_slash_aliases() {
         check(chat_ready(), &format!("/{alias} closes back to chat"));
     }
 
-    for alias in ["me", "personas"] {
+    for alias in ["persona"] {
         type_line(&s, &format!("/{alias}"));
         check(
             s.wait_for("Zed", alias),
@@ -5405,23 +5257,23 @@ pub fn sc_slash_aliases() {
         check(chat_ready(), &format!("/{alias} closes back to chat"));
     }
 
-    type_line(&s, "/open");
+    type_line(&s, "/chats");
     check(
         s.wait_for("Tarpi02", "open alias"),
-        "/open lists the chats in the picker",
+        "/chats lists the chats in the picker",
     );
     s.key("Esc");
-    check(chat_ready(), "/open closes back to chat");
+    check(chat_ready(), "/chats closes back to chat");
 
-    type_line(&s, "/switch");
+    type_line(&s, "/chars");
     check(
         s.wait_for("Guest", "switch alias"),
-        "/switch lists the characters in the picker",
+        "/chars lists the characters in the picker",
     );
     s.key("Esc");
-    check(chat_ready(), "/switch closes back to chat");
+    check(chat_ready(), "/chars closes back to chat");
 
-    for alias in ["sys", "sysprompt", "system-prompt"] {
+    for alias in ["system"] {
         type_line(&s, &format!("/{alias}"));
         check(
             s.wait_for("SYSFULL", alias),
@@ -5509,24 +5361,24 @@ pub fn sc_slash_aliases() {
         }),
         "/c continues the last reply",
     );
-    type_line(&s, "/cont");
+    type_line(&s, "/continue");
     check(
         wait_until(Duration::from_secs(10), || {
             last_mes().contains("continued cont")
         }),
-        "/cont continues the last reply",
+        "/continue continues the last reply",
     );
-    type_line(&s, "/regenerate");
+    type_line(&s, "/regen");
     check(
         wait_until(Duration::from_secs(10), || {
             last_mes() == "Regenerated alias."
         }),
-        "/regenerate replaces the last reply",
+        "/regen replaces the last reply",
     );
-    type_line(&s, "/reroll");
+    type_line(&s, "/regen");
     check(
         wait_until(Duration::from_secs(10), || last_mes() == "Rerolled alias."),
-        "/reroll replaces the last reply",
+        "/regen replaces the last reply again",
     );
 
     let before_imp = msg_count();
@@ -5551,11 +5403,7 @@ pub fn sc_slash_aliases() {
 
     // Summarize aliases: delete the summary branch between runs, using the
     // two deletebranch aliases too.
-    for (alias, confirm_alias) in [
-        ("summ", Some("db")),
-        ("summarise", Some("deletebrach")),
-        ("summary", None),
-    ] {
+    for (alias, confirm_alias) in [("summ", Some("db")), ("summarize", Some("deletebranch"))] {
         type_line(&s, &format!("/{alias}"));
         check(
             wait_until(Duration::from_secs(25), || msg_count() == 1),
@@ -5575,10 +5423,10 @@ pub fn sc_slash_aliases() {
         "canonical /deletebranch restores the full conversation before undo",
     );
 
-    type_line(&s, "/delete");
+    type_line(&s, "/undo");
     check(
         wait_until(Duration::from_secs(10), || msg_count() == 5),
-        "/delete undoes the last message",
+        "/undo undoes the last message",
     );
     type_line(&s, "/u");
     check(
@@ -5605,15 +5453,15 @@ pub fn sc_slash_aliases() {
     }
 
     let (s, _cfg) = launch_chat_simple("aliasoneshot", Some(&mock), "llamacpp");
-    type_line(&s, "/oneshot");
+    type_line(&s, "/one-shot");
     let hit = s.wait_for_any(&["again to confirm", "lose editing"], "oneshot alias");
     check(
         hit.is_some(),
-        "/oneshot arms one-shot mode with its warning",
+        "/one-shot arms one-shot mode with its warning",
     );
     s.stop();
 
-    for alias in ["exit", "q"] {
+    for alias in ["q"] {
         let (s, _cfg) = launch_chat_simple(&format!("aliasquit{alias}"), Some(&mock), "llamacpp");
         type_line(&s, &format!("/{alias}"));
         check(
@@ -5626,7 +5474,7 @@ pub fn sc_slash_aliases() {
 
 pub fn sc_cli_subcommand_help_and_errors() {
     let (xdg, _) = make_xdg("clisubhelp", 2, None::<fn(&Path)>);
-    let cases: [(&[&str], &[&str], &str); 5] = [
+    let cases: [(&[&str], &[&str], &str); 4] = [
         (
             &["serve", "--help"],
             &["--local", "--port", "--new-token"],
@@ -5634,7 +5482,7 @@ pub fn sc_cli_subcommand_help_and_errors() {
         ),
         (
             &["connect", "--help"],
-            &["--local-api", "--migrate", "--use"],
+            &["--local-api", "--use"],
             "connect",
         ),
         (
@@ -5643,11 +5491,6 @@ pub fn sc_cli_subcommand_help_and_errors() {
             "git-sync",
         ),
         (&["import-st", "--help"], &["--overwrite"], "import-st"),
-        (
-            &["m2v", "convert", "--help"],
-            &["--verify", "--split-camel", "--force"],
-            "m2v convert",
-        ),
     ];
     for (args, needles, label) in cases {
         let (rc, out, err) = run_cli(args, &xdg);
@@ -5666,9 +5509,7 @@ pub fn sc_cli_subcommand_help_and_errors() {
             );
         }
     }
-    let bad: [(&[&str], &str); 4] = [
-        (&["m2v"], "m2v missing subcommand"),
-        (&["m2v", "bogus"], "m2v unknown subcommand"),
+    let bad: [(&[&str], &str); 2] = [
         (&["serve", "--no-such-option"], "serve unknown option"),
         (&["git-sync", "--not-a-flag"], "git-sync unknown option"),
     ];
@@ -5785,7 +5626,7 @@ pub fn sc_config_validation_cli_errors() {
         ),
         (
             "msg_char",
-            "msg_seperator:\n  char: \"ab\"\n",
+            "msg_separator:\n  char: \"ab\"\n",
             "exactly one visible character",
         ),
         ("sync_use", "sync:\n  use: cloud\n", "sync.use"),
@@ -5834,13 +5675,13 @@ pub fn sc_config_validation_cli_errors() {
         rc == 0 && out.contains("Tarpi"),
         &format!("valid configuration loads and lists characters ({err:?})"),
     );
-    // Legacy config.toml is still read when config.yaml is absent.
+    // config.toml is not read; without config.yaml the defaults load.
     std::fs::remove_file(cfg.join("config.yaml")).unwrap();
     std::fs::write(cfg.join("config.toml"), "chars_per_token = 4.5\n").unwrap();
     let (rc, out, err) = run_cli(&["-l"], &xdg);
     check(
         rc == 0 && out.contains("Tarpi"),
-        &format!("config.toml fallback still works ({err:?})"),
+        &format!("config.yaml defaults load without reading config.toml ({err:?})"),
     );
 }
 
@@ -6112,9 +5953,9 @@ pub fn sc_vim_text_objects_and_undo() {
             == Some("alpha delta gamma".to_string())
     });
     check(ok, "edited draft is saved verbatim as the user message");
-    let bodies = gen_bodies(&mock, "/completion");
+    let bodies = gen_bodies(&mock, "/v1/chat/completions");
     check(
-        !bodies.is_empty() && jstr(bodies.last().unwrap(), "prompt").contains("alpha delta gamma"),
+        !bodies.is_empty() && wire_text(bodies.last().unwrap()).contains("alpha delta gamma"),
         "edited draft reaches the wire prompt",
     );
     s.stop();
@@ -6180,9 +6021,9 @@ pub fn sc_autopair_typing_and_config() {
         ok,
         "autopaired text is stored exactly once in the chat file",
     );
-    let bodies = gen_bodies(&mock, "/completion");
+    let bodies = gen_bodies(&mock, "/v1/chat/completions");
     check(
-        !bodies.is_empty() && jstr(bodies.last().unwrap(), "prompt").contains("foo (a) b \"hi\"!"),
+        !bodies.is_empty() && wire_text(bodies.last().unwrap()).contains("foo (a) b \"hi\"!"),
         "autopaired text reaches the prompt unchanged",
     );
     s.stop();
@@ -6367,14 +6208,20 @@ pub fn sc_chat_nudges_wire_and_not_persisted() {
         s.wait_for("First reply.", "first reply"),
         "first reply lands",
     );
+    check(
+        wait_until(Duration::from_secs(5), || {
+            jstr(&last_assistant(&cfg, "Tarpi", "Tarpi01"), "mes") == "First reply."
+        }),
+        "first reply is persisted",
+    );
     let n0 = chat_msgs(&cfg, "Tarpi", "Tarpi01").len();
     type_line(&s, "/regen please be brief");
     check(
         s.wait_for("Regen with direction.", "regen reply"),
         "/regen with a nudge replaces the last reply",
     );
-    let bodies = gen_bodies(&mock, "/completion");
-    let p = bodies.last().map(|b| jstr(b, "prompt")).unwrap_or_default();
+    let bodies = gen_bodies(&mock, "/v1/chat/completions");
+    let p = bodies.last().map(|b| wire_text(b)).unwrap_or_default();
     check(
         p.contains("please be brief") && p.contains("Direction for Tarpi's next reply"),
         "regen nudge is added as the final direction in the prompt",
@@ -6398,8 +6245,8 @@ pub fn sc_chat_nudges_wire_and_not_persisted() {
         s.wait_for("Swiped with direction.", "swipe reply"),
         "/swipe with a nudge creates the next swipe",
     );
-    let bodies = gen_bodies(&mock, "/completion");
-    let p = bodies.last().map(|b| jstr(b, "prompt")).unwrap_or_default();
+    let bodies = gen_bodies(&mock, "/v1/chat/completions");
+    let p = bodies.last().map(|b| wire_text(b)).unwrap_or_default();
     check(
         p.contains("cautious spin") && p.contains("Direction for"),
         "swipe nudge reaches the wire prompt",
@@ -6410,9 +6257,8 @@ pub fn sc_chat_nudges_wire_and_not_persisted() {
         let last = last_assistant(&cfg, "Tarpi", "Tarpi01");
         jstr(&last, "mes") == "Swiped with direction."
             && last
-                .get("tarpi_swipes")
-                .and_then(|s| s.get("alts"))
-                .and_then(|a| a.as_array())
+                .get("swipes")
+                .and_then(|s| s.as_array())
                 .map(|a| a.len())
                 == Some(2)
             && !raw.contains("cautious spin")
@@ -6425,8 +6271,8 @@ pub fn sc_chat_nudges_wire_and_not_persisted() {
         s.wait_for("Next reply.", "next reply"),
         "/next with a nudge asks for another reply",
     );
-    let bodies = gen_bodies(&mock, "/completion");
-    let p = bodies.last().map(|b| jstr(b, "prompt")).unwrap_or_default();
+    let bodies = gen_bodies(&mock, "/v1/chat/completions");
+    let p = bodies.last().map(|b| wire_text(b)).unwrap_or_default();
     check(
         p.contains("steer reply") && p.contains("Direction for"),
         "/next nudge reaches the wire prompt",
@@ -6573,8 +6419,8 @@ pub fn sc_summarize_custom_prompt_and_branches() {
         }),
         "summary text is shown",
     );
-    let bodies = gen_bodies(&mock, "/completion");
-    let p = bodies.last().map(|b| jstr(b, "prompt")).unwrap_or_default();
+    let bodies = gen_bodies(&mock, "/v1/chat/completions");
+    let p = bodies.last().map(|b| wire_text(b)).unwrap_or_default();
     check(
         p.contains("CUSTOM-SUMMARY-MARKER"),
         "saved custom instructions are sent with the summary request",
@@ -6687,8 +6533,8 @@ pub fn sc_memory_settings_threshold_template() {
         s.wait_for("Strict memory reply.", "strict reply"),
         "reply lands with a high match threshold",
     );
-    let bodies = gen_bodies(&mock, "/completion");
-    let p = bodies.last().map(|b| jstr(b, "prompt")).unwrap_or_default();
+    let bodies = gen_bodies(&mock, "/v1/chat/completions");
+    let p = bodies.last().map(|b| wire_text(b)).unwrap_or_default();
     check(
         !p.contains("MEM-TEMPLATE"),
         "no memory template is added when nothing matched at a strict threshold",
@@ -6746,8 +6592,8 @@ pub fn sc_memory_settings_threshold_template() {
         s.wait_for("Loose memory reply.", "loose reply"),
         "reply lands with the relaxed threshold",
     );
-    let bodies = gen_bodies(&mock, "/completion");
-    let p = bodies.last().map(|b| jstr(b, "prompt")).unwrap_or_default();
+    let bodies = gen_bodies(&mock, "/v1/chat/completions");
+    let p = bodies.last().map(|b| wire_text(b)).unwrap_or_default();
     check(
         p.contains("MEM-TEMPLATE") && p.contains("silver accordion dragon"),
         "relaxed threshold injects the old message through the custom template",
@@ -6968,8 +6814,8 @@ pub fn sc_char_card_comments_and_field_edits() {
         s.wait_for("Comment reply.", "comment reply"),
         "reply lands with commented card fields",
     );
-    let bodies = gen_bodies(&mock, "/completion");
-    let p = bodies.last().map(|b| jstr(b, "prompt")).unwrap_or_default();
+    let bodies = gen_bodies(&mock, "/v1/chat/completions");
+    let p = bodies.last().map(|b| wire_text(b)).unwrap_or_default();
     check(
         p.contains("Visible description."),
         "visible card text reaches the prompt",
@@ -7039,8 +6885,8 @@ pub fn sc_char_card_comments_and_field_edits() {
         s.wait_for("Edited card reply.", "edited reply"),
         "next reply uses the edited card",
     );
-    let bodies = gen_bodies(&mock, "/completion");
-    let p = bodies.last().map(|b| jstr(b, "prompt")).unwrap_or_default();
+    let bodies = gen_bodies(&mock, "/v1/chat/completions");
+    let p = bodies.last().map(|b| wire_text(b)).unwrap_or_default();
     check(
         p.contains("VISIBLE-EDIT"),
         "the new description line reaches the next prompt",
@@ -7798,7 +7644,6 @@ pub const COMPONENTS: &[(&str, &[&str])] = &[
     (
         "sync",
         &[
-            "sync_migrate_conflict",
             "sync_live",
             "sync_command_history",
             "sync_server_clean_api_keys",
@@ -7876,7 +7721,6 @@ pub const COMPONENTS: &[(&str, &[&str])] = &[
         &[
             "api_manager",
             "api_provider_picker",
-            "api_legacy_migration",
             "formatting_manager",
             "config_editor",
             "config_editor_validation_and_apply",
@@ -7890,7 +7734,6 @@ pub const COMPONENTS: &[(&str, &[&str])] = &[
             "embedding_local_chat",
             "embedding_mixed_backends",
             "embedding_local_fallback",
-            "embedding_legacy_migration",
         ],
     ),
     (
@@ -7958,9 +7801,6 @@ pub const COMPONENTS: &[(&str, &[&str])] = &[
             "embedding_local_chat",
             "embedding_mixed_backends",
             "embedding_local_fallback",
-            "embedding_legacy_migration",
-            "embedding_m2v_convert",
-            "embedding_m2v_convert_flags",
             "embedding_empty_selectors",
         ],
     ),
@@ -7984,9 +7824,6 @@ pub const COMPONENTS: &[(&str, &[&str])] = &[
             "embedding_local_chat",
             "embedding_mixed_backends",
             "embedding_local_fallback",
-            "embedding_legacy_migration",
-            "embedding_m2v_convert",
-            "embedding_m2v_convert_flags",
             "interact_chat_mouse_keys",
             "interact_search_and_button_hover",
             "interact_api_models_per_connection",
@@ -8034,7 +7871,6 @@ pub fn core_registry() -> Vec<(&'static str, crate::ScenarioFn)> {
         ("backend_catalog_retry", sc_backend_catalog_retry),
         ("backend_catalog_local", sc_backend_catalog_local),
         ("api_provider_picker", sc_api_provider_picker),
-        ("api_legacy_migration", sc_api_legacy_migration),
         ("provider_probe", sc_provider_probe),
         ("provider_probe_selftest", sc_provider_probe_selftest),
         ("send_persist", sc_send_persist),
@@ -8081,7 +7917,6 @@ pub fn core_registry() -> Vec<(&'static str, crate::ScenarioFn)> {
         ("summarize_deletebranch", sc_summarize_deletebranch),
         ("one_shot", sc_one_shot),
         ("no_connection", sc_no_connection),
-        ("sync_migrate_conflict", sc_sync_migrate_conflict),
         ("sync_live", sc_sync_live_connect),
         ("sync_command_history", sc_sync_command_history),
         ("sync_server_clean_api_keys", sc_sync_server_clean_api_keys),

@@ -1465,13 +1465,6 @@ impl<'de> Deserialize<'de> for Formatting {
         deserializer: D,
     ) -> std::result::Result<Self, D::Error> {
         let raw = RawFormatting::deserialize(deserializer)?;
-        // Older files used the `hide_markup` toggle; true means `strip`.
-        let has_markup_render = raw.display.contains_key("markup_render");
-        let legacy_hide = raw
-            .display
-            .get("hide_markup")
-            .map(legacy_truthy)
-            .unwrap_or(false);
         let mut out = Formatting::default();
         for (sec, map) in [
             (Sec::Context, raw.context),
@@ -1485,22 +1478,7 @@ impl<'de> Deserialize<'de> for Formatting {
                 }
             }
         }
-        if !has_markup_render && legacy_hide {
-            out.set(field_of("markup_render"), json!("strip"));
-        }
         Ok(out)
-    }
-}
-
-fn legacy_truthy(v: &Value) -> bool {
-    match v {
-        Value::Bool(b) => *b,
-        Value::String(s) => matches!(
-            s.trim().to_ascii_lowercase().as_str(),
-            "true" | "yes" | "on" | "1"
-        ),
-        Value::Number(n) => n.as_i64().is_some_and(|x| x != 0),
-        _ => false,
     }
 }
 
@@ -1750,18 +1728,12 @@ mod tests {
     }
 
     #[test]
-    fn legacy_hide_markup_maps_to_strip_and_is_not_written_back() {
-        let on: Formatting = serde_yaml::from_str("display:\n  hide_markup: true\n").unwrap();
-        assert_eq!(on.get(field("markup_render")), json!("strip"));
-        let off: Formatting = serde_yaml::from_str("display:\n  hide_markup: false\n").unwrap();
-        assert_eq!(off.get(field("markup_render")), json!("render"));
-        // The new key wins when a file has both.
-        let both: Formatting =
-            serde_yaml::from_str("display:\n  hide_markup: true\n  markup_render: raw\n").unwrap();
-        assert_eq!(both.get(field("markup_render")), json!("raw"));
-        let saved = serde_yaml::to_string(&on.normalized()).unwrap();
+    fn removed_hide_markup_key_is_ignored() {
+        let f: Formatting = serde_yaml::from_str("display:\n  hide_markup: true\n").unwrap();
+        assert_eq!(f.get(field("markup_render")), json!("render"));
+        let saved = serde_yaml::to_string(&f.normalized()).unwrap();
         assert!(!saved.contains("hide_markup"), "{saved}");
-        assert!(saved.contains("markup_render: strip"), "{saved}");
+        assert!(saved.contains("markup_render: render"), "{saved}");
     }
 
     #[test]

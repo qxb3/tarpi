@@ -10,10 +10,6 @@
 //! starts from that file, so it survives quitting and carries over when
 //! you switch chat or character. Adding an entry reads the file again
 //! first, so several terminals do not wipe each other's entries.
-//!
-//! Older versions kept messages in a separate `message_history` file; on
-//! load those entries are merged in (after the commands) and that file is
-//! removed, once.
 
 use std::path::{Path, PathBuf};
 
@@ -105,29 +101,9 @@ pub fn walk(pos: Option<usize>, up: bool, n: usize) -> Option<Walk> {
 }
 
 impl History {
-    /// The history in the config directory, merging in the old separate
-    /// message history (`message_history`) the first time it is seen.
+    /// The history in the config directory.
     pub fn load_in(root: &crate::config::StorageRoot) -> History {
-        History::load_from(root.history_path(), root.message_history_path())
-    }
-
-    fn load_from(path: Option<PathBuf>, legacy_messages: Option<PathBuf>) -> History {
-        let mut h = History::at(path);
-        if let Some(old) = &legacy_messages {
-            if old.exists() {
-                if let Some(msgs) = read(&Some(old.clone())) {
-                    for m in msgs {
-                        h.entries.retain(|e| e != &m);
-                        h.entries.push(m);
-                    }
-                    let extra = h.entries.len().saturating_sub(MAX);
-                    h.entries.drain(..extra);
-                    h.write();
-                }
-                let _ = std::fs::remove_file(old);
-            }
-        }
-        h
+        History::at(root.history_path())
     }
 
     /// The history kept in `path` (`None`: only in memory).
@@ -261,36 +237,6 @@ mod tests {
         assert_eq!(back.get(0).unwrap(), "one\ntwo  \nthree");
         assert_eq!(back.get(1).unwrap(), "/not a command, a message");
         let _ = std::fs::remove_file(p);
-    }
-
-    #[test]
-    fn the_old_message_history_is_merged_in_once() {
-        let main = temp_file();
-        let legacy = temp_file();
-        std::fs::write(&legacy, "first message\nsecond message\n").unwrap();
-        let mut h = History::at(Some(main.clone()));
-        h.add("/chats");
-        h.add("a newer message");
-        drop(h);
-        // Loading merges the legacy messages after the commands, writes the
-        // unified file and removes the legacy one.
-        let merged = History::load_from(Some(main.clone()), Some(legacy.clone()));
-        assert!(!legacy.exists(), "legacy file removed after merging");
-        let all: Vec<&str> = (0..merged.len())
-            .map(|i| merged.get(i).unwrap().as_str())
-            .collect();
-        assert_eq!(
-            all,
-            [
-                "/chats",
-                "a newer message",
-                "first message",
-                "second message"
-            ]
-        );
-        let back = History::at(Some(main.clone()));
-        assert_eq!(back.len(), 4);
-        let _ = std::fs::remove_file(&main);
     }
 
     #[test]

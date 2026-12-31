@@ -74,11 +74,11 @@ fn launch<F: FnOnce(&Path)>(
 fn write_api_yaml(cfg: &Path, kind: &str, port: u16) {
     let body = if kind == "llamacpp" {
         format!(
-            "schema: 3\nactive: local\nconnections:\n  - name: local\n    kind: llamacpp\n    url: http://127.0.0.1:{port}\n    api_key: ''\n    params: {{}}\n"
+            "active: local\nconnections:\n  - name: local\n    kind: llamacpp_server\n    url: http://127.0.0.1:{port}\n    api_key: ''\n    params: {{}}\n"
         )
     } else {
         format!(
-            "schema: 3\nactive: chatmock\nconnections:\n  - name: chatmock\n    kind: chat\n    url: http://127.0.0.1:{port}\n    api_key: sk-mock\n    params:\n      model: mock-model\n"
+            "active: chatmock\nconnections:\n  - name: chatmock\n    kind: chat\n    url: http://127.0.0.1:{port}\n    api_key: sk-mock\n    params:\n      model: mock-model\n"
         )
     };
     std::fs::write(cfg.join("api.yaml"), body).unwrap();
@@ -156,11 +156,7 @@ fn read_json(path: &Path) -> Value {
 const TRACKER_REPLY: &str = "<!--\n**scene**:\n* region: Vale\n* location: The Inn\n* date: Day 1\n* time: Night\n* weather: Rain\n* npcs: Tarpi\n-->\n*She nods toward the door.* #7E8C54 \"Evening, traveler. Mind the rain.\"";
 
 fn last_body_prompt(mock: &MockServer) -> String {
-    mock.last_body()
-        .get("prompt")
-        .and_then(|v| v.as_str())
-        .unwrap_or("")
-        .to_string()
+    fixture::wire_text(&mock.last_body())
 }
 
 fn sc_import() {
@@ -267,7 +263,7 @@ fn sc_picker() {
     );
     check(api_text.contains("temperature: 1"), "temperature applied");
     check(
-        api_text.contains("n_predict: 16384"),
+        api_text.contains("max_tokens: 16384"),
         "max tokens applied (cap raised)",
     );
     type_line(&s, "/prompt");
@@ -870,7 +866,7 @@ fn sc_sync() {
     let scfg = server_xdg.join("tarpi");
     std::fs::write(
         scfg.join("config.yaml"),
-        "sync:\n  items: [chat, api, system, config, preset]\n  serve_trust_all: true\n",
+        "sync:\n  server:\n    items: [chat, api, system, config, preset]\n    serve_trust_all: true\n",
     )
     .unwrap();
     write_mini_preset(&scfg, true);
@@ -923,19 +919,28 @@ fn sc_sync() {
     std::fs::create_dir_all(client_xdg.join("tarpi")).unwrap();
     std::fs::write(
         client_xdg.join("tarpi/config.yaml"),
-        format!("sync:\n  serve_url: 127.0.0.1:{port}\n  serve_trust_all: true\n"),
+        format!("sync:\n  server:\n    serve_url: 127.0.0.1:{port}\n    serve_trust_all: true\n"),
     )
     .unwrap();
-    let (rc, out, err) = run_tarpi_xdg(&["connect", "--migrate"], &client_xdg);
-    check(rc == 0, &format!("connect --migrate exits 0 ({out}{err})"));
-    check(
-        client_xdg.join("tarpi/presets/mini.json").exists(),
-        "preset file migrated",
+    let s = Sess::start(&client_xdg, &["connect"], (100, 30));
+    let hit = s.wait_for_any_timeout(
+        &["Tarpi", "SEND"],
+        Duration::from_secs(25),
+        "connected chat",
     );
+    check(hit.is_some(), "connect opens the synced picker/chat");
+    let remote_dir = client_xdg
+        .join("tarpi/remote")
+        .join(format!("127.0.0.1-{port}"));
+    let synced = wait_until(Duration::from_secs(15), || {
+        remote_dir.join("presets/mini.json").exists()
+    });
+    check(synced, "preset file synced");
     check(
-        !client_xdg.join("tarpi/presets/active").exists(),
+        !remote_dir.join("presets/active").exists(),
         "active pointer NOT synced",
     );
+    s.stop();
     let _ = proc.kill();
     let _ = proc.wait();
 }

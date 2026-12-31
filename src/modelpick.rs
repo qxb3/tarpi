@@ -1400,7 +1400,6 @@ mod tests {
         let store = Store {
             active: conn.name.clone(),
             connections: vec![conn],
-            schema: conn::API_SCHEMA,
         };
         store.save_in(&root).unwrap();
         let mut screen = ModelsScreen::new(services, 0).unwrap();

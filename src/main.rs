@@ -39,7 +39,6 @@ mod loreask;
 mod lorebook;
 mod lorestore;
 mod loretui;
-mod m2vpack;
 mod markup;
 mod media;
 mod memory;
@@ -154,8 +153,7 @@ enum Arrival {
         "  tarpi serve (s)         share your characters, chats and settings on the network\n",
         "  tarpi connect (c) [token]   sync with the provider chosen by `sync: use:` (server or git)\n",
         "  tarpi connect --use server | --use git   pick a provider for this run only\n",
-        "  tarpi git-sync [--once|--pull|--push|--status|--migrate]   Git repository storage sync\n",
-        "  tarpi m2v convert <dir> <out.m2v>   pack a local Model2Vec model for LocalM2v embeddings\n",
+        "  tarpi git-sync [--once|--pull|--push|--status|--set-items]   Git repository storage sync\n",
         "\nTyping / opens a command menu above the input box; the top entry is picked\n(Tab, Shift+Tab, Up, Down to change it, Enter to choose it).\nAfter /import, Tab opens a menu of the folders and card files of the path being\ntyped (Tab or Enter fills one in, a folder opens, a file is imported).\nWith only a / in the box, Up brings back the commands you ran before."
     )
 )]
@@ -197,9 +195,6 @@ enum Commands {
     /// Sync locally with the Git repository configured under `sync.git:`
     #[command(disable_help_flag = true)]
     GitSync(Rest),
-    /// Convert a local Model2Vec model directory into a packed .m2v embedding model
-    #[command(disable_help_flag = true, visible_alias = "m")]
-    M2v(Rest),
 }
 
 /// Everything after a command's name, passed on unchanged (`--help` included).
@@ -1662,7 +1657,6 @@ async fn run() -> Result<()> {
         Some(Commands::ImportSt(_)) => Some(import_st::run().await),
         Some(Commands::Serve(_)) => Some(serve::run(services.clone()).await),
         Some(Commands::GitSync(_)) => Some(gitsync::run_cli().await),
-        Some(Commands::M2v(_)) => Some(m2vpack::run().await),
         Some(Commands::Connect(_)) => match connect::run(services.clone()).await? {
             connect::ConnectRun::Session(s) => {
                 sync_session = Some(s);
@@ -1672,9 +1666,6 @@ async fn run() -> Result<()> {
                 git_session = Some(s);
                 None
             }
-            // `connect --migrate` (either provider): the migration already
-            // happened; exit without opening the chat screen.
-            connect::ConnectRun::Done => Some(Ok(())),
         },
         None => None,
     };
@@ -1688,11 +1679,7 @@ async fn run() -> Result<()> {
         return result;
     }
     let cfg = config::load_in(&services.root())?;
-    // Characters load on the charstore worker, before the
-    // lorebook repair that needs the list.
     let characters = charstore::list_async(&services).await?;
-    // Copies of card lorebooks saved by an older version may name the wrong character.
-    lorestore::repair_at_startup(services.root().lorebooks_dir(), &characters);
 
     let chars_per_token = cfg.chars_per_token.unwrap_or(3.2);
     // Mouse reporting starts on, so messages can be clicked or tapped. On a

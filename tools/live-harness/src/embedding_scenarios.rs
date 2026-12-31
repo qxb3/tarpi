@@ -1,13 +1,12 @@
 //! Live scenarios for the connection-based embedding manager, Local
-//! Model2Vec embeddings, legacy config migration and the `tarpi m2v convert`
-//! subcommand.
+//! Model2Vec embeddings and the embedding CLI scenarios.
 
 use crate::ctx::check;
 use crate::mock::MockServer;
-use crate::scenarios::{launch_chat, run_cli, type_line, wait_until};
+use crate::scenarios::{launch_chat, type_line, wait_until};
 use crate::sess::Sess;
 use serde_json::{json, Value};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::time::Duration;
 
 fn send(s: &Sess, text: &str, settle: f64) {
@@ -288,60 +287,6 @@ mod m2v_format_shim {
         }
         !crc
     }
-}
-
-/// Write a synthetic Model2Vec source directory (`model.safetensors` +
-/// `tokenizer.json`) used to exercise the converter CLI.
-fn write_model_source(dir: &Path, tokenizer_model: &str) {
-    let tokens = [
-        "dragon",
-        "silver",
-        "accordion",
-        "noodle",
-        "rain",
-        "sister",
-        "tarpi",
-        "user",
-        "hello",
-        "world",
-        "memory",
-    ];
-    let rows = tokens.len();
-    let cols = 256usize;
-    let vocab: serde_json::Map<String, Value> = tokens
-        .iter()
-        .enumerate()
-        .map(|(i, t)| (t.to_string(), Value::from(i)))
-        .collect();
-    let tok = json!({
-        "normalizer": {"type": "BertNormalizer", "lowercase": true},
-        "pre_tokenizer": {"type": "BertPreTokenizer"},
-        "model": {"type": tokenizer_model, "vocab": vocab, "unk_token": "[UNK]"}
-    });
-    std::fs::create_dir_all(dir).unwrap();
-    std::fs::write(dir.join("tokenizer.json"), tok.to_string()).unwrap();
-    let mut raw = Vec::new();
-    for r in 0..rows {
-        for c in 0..cols {
-            let v = if c == r % cols { 1.0f32 } else { 0.0f32 };
-            raw.extend_from_slice(&v.to_le_bytes());
-        }
-    }
-    let header = json!({
-        "embeddings": {
-            "dtype": "F32",
-            "shape": [rows, cols],
-            "data_offsets": [0, raw.len()]
-        }
-    });
-    let header_bytes = serde_json::to_vec(&header).unwrap();
-    let pad = (8 - (header_bytes.len() % 8)) % 8;
-    let mut file = Vec::new();
-    file.extend_from_slice(&((header_bytes.len() + pad) as u64).to_le_bytes());
-    file.extend_from_slice(&header_bytes);
-    file.extend_from_slice(&vec![b' '; pad]);
-    file.extend_from_slice(&raw);
-    std::fs::write(dir.join("model.safetensors"), file).unwrap();
 }
 
 fn embedding_yaml(
@@ -871,20 +816,21 @@ pub fn sc_embedding_connections_ui() {
         "Left returns Lorebooks selector from off to LocalM2v",
     );
 
-    // Local locks Input type and Timeout rows.
+    // Vector memory still uses the Api connection, so Input type stays active;
+    // the Local Lorebooks timeout row is locked.
     check(
         select_label(&s, "Input type", true),
         "Input type row selected",
     );
     check(
-        wait_row(&s, "Input type", "not used by Local"),
-        "Input type shows not used by Local",
+        wait_row(&s, "Input type", "Auto"),
+        "Input type shows Auto while Vector memory uses the Api connection",
     );
     s.key("Right");
     let yaml = read_file(&cfg, "embeddings.yaml");
     check(
-        yaml.contains("input_type: auto"),
-        "Right on locked Input type leaves it Auto",
+        yaml.contains("input_type: on"),
+        "Right on active Input type changes it to On",
     );
     check(
         select_label(&s, "Timeout (ms)", true),
@@ -1133,15 +1079,8 @@ pub fn sc_embedding_local_chat() {
         "Local embeddings sent no HTTP embeddings requests",
     );
     let prompt = mock
-        .gen_bodies("/completion")
-        .last()
-        .map(|b| {
-            b.get("prompt")
-                .and_then(Value::as_str)
-                .unwrap_or("")
-                .to_string()
-        })
-        .unwrap_or_default();
+        .gen_bodies("/v1/chat/completions")
+        .last().map(|b| crate::fixture::wire_text(b)).unwrap_or_default();
     check(
         prompt.contains("SEMANTIC-LOCAL-91"),
         "Local lorebook semantic entry reached the chat prompt",
@@ -1341,15 +1280,8 @@ pub fn sc_embedding_local_onnx_chat() {
         "LocalOnnx chat sent no HTTP embeddings requests",
     );
     let prompt = mock
-        .gen_bodies("/completion")
-        .last()
-        .map(|b| {
-            b.get("prompt")
-                .and_then(Value::as_str)
-                .unwrap_or("")
-                .to_string()
-        })
-        .unwrap_or_default();
+        .gen_bodies("/v1/chat/completions")
+        .last().map(|b| crate::fixture::wire_text(b)).unwrap_or_default();
     check(
         prompt.contains("SEMANTIC-ONNX-42"),
         "LocalOnnx lorebook semantic entry reached the chat prompt",
@@ -1437,15 +1369,8 @@ pub fn sc_embedding_mixed_backends() {
         "HTTP embedding batches came from the Api Vector memory connection",
     );
     let prompt = mock
-        .gen_bodies("/completion")
-        .last()
-        .map(|b| {
-            b.get("prompt")
-                .and_then(Value::as_str)
-                .unwrap_or("")
-                .to_string()
-        })
-        .unwrap_or_default();
+        .gen_bodies("/v1/chat/completions")
+        .last().map(|b| crate::fixture::wire_text(b)).unwrap_or_default();
     check(
         prompt.contains("SEMANTIC-LOCAL-91"),
         "Local lorebook semantic entry matched without HTTP",
@@ -1508,15 +1433,8 @@ pub fn sc_embedding_local_fallback() {
         "missing Local connection did not fall back to any HTTP embeddings",
     );
     let prompt = mock
-        .gen_bodies("/completion")
-        .last()
-        .map(|b| {
-            b.get("prompt")
-                .and_then(Value::as_str)
-                .unwrap_or("")
-                .to_string()
-        })
-        .unwrap_or_default();
+        .gen_bodies("/v1/chat/completions")
+        .last().map(|b| crate::fixture::wire_text(b)).unwrap_or_default();
     check(
         prompt.contains("KEYWORD-LOCAL-55"),
         "keyword lore entry still reached the prompt",
@@ -1534,210 +1452,6 @@ pub fn sc_embedding_local_fallback() {
     s.stop();
 }
 
-pub fn sc_embedding_legacy_migration() {
-    let mock = MockServer::start("llamacpp", 10);
-    mock.set_scripted(vec!["Migrated reply.".into()]);
-    let (s, cfg) = launch_chat(
-        "embedlegacy",
-        Some(&mock),
-        "llamacpp",
-        Some(&|cfg: &Path| {
-            let port = 1; // unused by legacy config test; UI only
-            let _ = port;
-            std::fs::write(
-                cfg.join("embeddings.yaml"),
-                "enabled: true\nurl: http://127.0.0.1:1/v1\napi_key: \"\"\nmodel: legacy-lore\nmemory_enabled: true\nmemory_use_lorebook: false\nmemory_url: http://127.0.0.1:2/v1\nmemory_api_key: \"\"\nmemory_model: legacy-memory\nmemory_timeout_ms: 4321\ntimeout_ms: 1234\nmin_score: 17\nmargin: 0\nresults: 1\n",
-            )
-            .unwrap();
-        }),
-        (120, 42),
-        6,
-        &["Tarpi", "Tarpi01"],
-        "",
-    );
-    type_line(&s, "/embed");
-    check(
-        s.wait_for("Connections", "legacy config opens manager"),
-        "legacy embeddings.yaml opens the connection manager",
-    );
-    check(
-        wait_until(Duration::from_secs(5), || {
-            let t = s.text();
-            has_connection_row(&s, "API")
-                && has_connection_row(&s, "API 2")
-                && t.contains("‹ API 2 ›")
-                && !t.contains("Settings ·")
-        }),
-        "legacy flat config migrates to two Api connections and selectors",
-    );
-    // Make one change so the migrated schema is written back.
-    check(
-        select_label(&s, "Use embeddings", true),
-        "Vector memory Use embeddings row selected",
-    );
-    s.key("Down");
-    check(
-        wait_until(Duration::from_secs(3), || {
-            selected_line(&s).is_some_and(|l| l.contains("Connection") && l.contains("API 2"))
-        }),
-        "migrated Vector memory selector points at the second connection",
-    );
-    s.key("Down");
-    s.key("Right");
-    check(
-        wait_file(&cfg, "embeddings.yaml", "timeout_ms: 4821"),
-        "editing migrated memory timeout persisted",
-    );
-    let yaml = read_file(&cfg, "embeddings.yaml");
-    check(
-        yaml.contains("connections:") && yaml.contains("lorebooks:") && yaml.contains("memory:"),
-        "saved embeddings.yaml now uses the new connection schema",
-    );
-    check(
-        !yaml.contains("memory_use_lorebook") && !yaml.contains("memory_url"),
-        "legacy keys were replaced after saving",
-    );
-    check(
-        yaml.contains("name: API") && yaml.contains("name: API 2"),
-        "both migrated connections are saved",
-    );
-    check(
-        yaml.contains("min_score: 17") && yaml.contains("timeout_ms: 4821"),
-        "legacy tuning values and edited timeout were preserved",
-    );
-    s.key("q");
-    check(
-        s.wait_for("SEND", "back from migration"),
-        "q leaves /embedding after migration",
-    );
-    s.stop();
-}
-
-pub fn sc_m2v_convert_cli() {
-    let base = std::env::temp_dir().join(format!(
-        "tarpi-live-m2v-{}-{}",
-        std::process::id(),
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_nanos()
-    ));
-    let model_dir = base.join("source-model");
-    let out = base.join("out/packed.m2v");
-    let xdg = base.join("xdg");
-    std::fs::create_dir_all(&xdg).unwrap();
-    write_model_source(&model_dir, "WordPiece");
-
-    let (code, stdout, stderr) = run_cli(&["m2v", "--help"], &xdg);
-    check(
-        code == 0 && (stdout.contains("convert") || stderr.contains("convert")),
-        "tarpi m2v --help lists convert",
-    );
-    let (code, stdout, _) = run_cli(&["--help"], &xdg);
-    check(
-        code == 0 && stdout.contains("m2v convert"),
-        "tarpi --help mentions the m2v convert subcommand",
-    );
-
-    let dir_s = model_dir.display().to_string();
-    let out_s = out.display().to_string();
-    let (code, stdout, stderr) = run_cli(&["m2v", "convert", &dir_s, &out_s, "--verify"], &xdg);
-    check(code == 0, &format!("tarpi m2v convert succeeds: {stderr}"));
-    check(
-        stdout.contains("wrote")
-            && stdout.contains("256 dims")
-            && stdout.contains("11 vocab")
-            && stdout.contains("verified:")
-            && stdout.contains("cosine parity"),
-        &format!("converter reports summary + verify parity: {stdout}"),
-    );
-    let bytes = std::fs::read(&out).unwrap_or_default();
-    check(
-        bytes.len() > 64 && bytes.starts_with(b"M2V_DATA"),
-        "converted file has the .m2v magic header",
-    );
-    check(
-        bytes.len() >= 11 * 256,
-        "converted file contains quantized rows for all vocab tokens",
-    );
-
-    // Existing output refuses overwrite without --force.
-    let (code, _, _) = run_cli(&["m2v", "convert", &dir_s, &out_s], &xdg);
-    check(code != 0, "convert refuses to overwrite without --force");
-    let (code, stdout, _) = run_cli(
-        &["m2v", "convert", &dir_s, &out_s, "--force", "--verify"],
-        &xdg,
-    );
-    check(
-        code == 0 && stdout.contains("verified:"),
-        "convert --force overwrites and verifies",
-    );
-
-    // Invalid inputs fail cleanly.
-    let (code, _, _) = run_cli(
-        &[
-            "m2v",
-            "convert",
-            base.join("missing").to_string_lossy().as_ref(),
-            base.join("nope.m2v").to_string_lossy().as_ref(),
-        ],
-        &xdg,
-    );
-    check(code != 0, "convert fails on a missing source directory");
-    let bad_dir = base.join("bad-model");
-    write_model_source(&bad_dir, "BPE");
-    let (code, stdout, stderr) = run_cli(
-        &[
-            "m2v",
-            "convert",
-            bad_dir.to_string_lossy().as_ref(),
-            base.join("bad.m2v").to_string_lossy().as_ref(),
-        ],
-        &xdg,
-    );
-    let combined = format!("{stdout}{stderr}");
-    check(
-        code != 0 && combined.contains("WordPiece"),
-        "convert rejects non-WordPiece tokenizers with a clear error",
-    );
-    let _ = std::fs::remove_dir_all(&base);
-}
-
-pub fn sc_embedding_connections_cli_and_local_smoke() {
-    // Direct use of the Local .m2v fixture without chat: ensure the fixture
-    // itself is valid for the other scenarios by converting/opening quickly
-    // via the CLI convert source roundtrip. (Chat/UI scenarios also prove it
-    // through the real app.)
-    let base = std::env::temp_dir().join(format!(
-        "tarpi-live-m2v-smoke-{}-{}",
-        std::process::id(),
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_nanos()
-    ));
-    let model_dir = base.join("model");
-    let out = base.join("out.m2v");
-    let xdg = base.join("xdg");
-    std::fs::create_dir_all(&xdg).unwrap();
-    write_model_source(&model_dir, "WordPiece");
-    let (code, stdout, stderr) = run_cli(
-        &[
-            "m2v",
-            "convert",
-            model_dir.to_string_lossy().as_ref(),
-            out.to_string_lossy().as_ref(),
-            "--verify",
-            "--split-camel",
-        ],
-        &xdg,
-    );
-    check(
-        code == 0 && stdout.contains("verified:"),
-        &format!("m2v convert --split-camel --verify works: {stdout}{stderr}"),
-    );
-    let _ = std::fs::remove_dir_all(&base);
-}
 
 pub fn sc_embedding_empty_selectors() {
     let mock = MockServer::start("llamacpp", 10);
@@ -1793,428 +1507,6 @@ pub fn sc_embedding_empty_selectors() {
         "q leaves the empty embedding manager",
     );
     s.stop();
-}
-
-fn clone_model_source(from: &Path, to: &Path) {
-    std::fs::create_dir_all(to).unwrap();
-    for name in ["model.safetensors", "tokenizer.json", "config.json"] {
-        let src = from.join(name);
-        if src.exists() {
-            std::fs::copy(&src, to.join(name)).unwrap();
-        }
-    }
-}
-
-fn write_safetensors_header(dir: &Path, header: Value, raw: &[u8]) {
-    let header_bytes = serde_json::to_vec(&header).unwrap();
-    let pad = (8 - (header_bytes.len() % 8)) % 8;
-    let mut file = Vec::new();
-    file.extend_from_slice(&((header_bytes.len() + pad) as u64).to_le_bytes());
-    file.extend_from_slice(&header_bytes);
-    file.extend_from_slice(&vec![b' '; pad]);
-    file.extend_from_slice(raw);
-    std::fs::write(dir.join("model.safetensors"), file).unwrap();
-}
-
-fn write_model_with_tokenizer(tokens: &[&str], tokenizer_model: &str) -> Value {
-    let vocab: serde_json::Map<String, Value> = tokens
-        .iter()
-        .enumerate()
-        .map(|(i, t)| (t.to_string(), Value::from(i)))
-        .collect();
-    json!({
-        "normalizer": {"type": "BertNormalizer", "lowercase": true},
-        "pre_tokenizer": {"type": "BertPreTokenizer"},
-        "model": {"type": tokenizer_model, "vocab": vocab, "unk_token": "[UNK]"}
-    })
-}
-
-fn write_custom_embeddings(
-    dir: &Path,
-    tokens: &[&str],
-    cols: usize,
-    dtype: &str,
-    raw: Vec<u8>,
-    extra: Option<(&str, &str, Vec<usize>, Vec<u8>)>,
-) {
-    std::fs::create_dir_all(dir).unwrap();
-    let tok = write_model_with_tokenizer(tokens, "WordPiece");
-    std::fs::write(dir.join("tokenizer.json"), tok.to_string()).unwrap();
-    let rows = tokens.len();
-    let mut tensors = serde_json::Map::new();
-    let mut all = raw.clone();
-    tensors.insert(
-        "embeddings".to_string(),
-        json!({
-            "dtype": dtype,
-            "shape": [rows, cols],
-            "data_offsets": [0, raw.len()]
-        }),
-    );
-    if let Some((name, edtype, eshape, eraw)) = extra {
-        let start = all.len();
-        all.extend_from_slice(&eraw);
-        tensors.insert(
-            name.to_string(),
-            json!({
-                "dtype": edtype,
-                "shape": eshape,
-                "data_offsets": [start, start + eraw.len()]
-            }),
-        );
-    }
-    write_safetensors_header(dir, Value::Object(tensors), &all);
-}
-
-pub fn sc_m2v_convert_bad_inputs() {
-    let base = std::env::temp_dir().join(format!(
-        "tarpi-live-m2v-bad-{}-{}",
-        std::process::id(),
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_nanos()
-    ));
-    let xdg = base.join("xdg");
-    std::fs::create_dir_all(&xdg).unwrap();
-    let good = base.join("good");
-    write_model_source(&good, "WordPiece");
-    let run = |args: &[&str]| -> (i32, String, String) {
-        let (code, out, err) = run_cli(args, &xdg);
-        (code, out, err)
-    };
-    let (code, out, _) = run(&["m2v", "convert", "--help"]);
-    check(
-        code == 0
-            && out.contains("--split-camel")
-            && out.contains("--verify")
-            && out.contains("--force"),
-        "m2v convert --help lists the conversion options",
-    );
-    let (code, _out, err) = run(&["m2v", "convert"]);
-    check(
-        code != 0 && err.contains("Usage"),
-        "m2v convert with missing arguments prints usage and fails",
-    );
-    let convert_err = |label: &str, src: &Path, expected: &[&str]| {
-        let out_path = base.join(format!("out-{label}.m2v"));
-        let (code, out, err) = run(&[
-            "m2v",
-            "convert",
-            src.to_string_lossy().as_ref(),
-            out_path.to_string_lossy().as_ref(),
-        ]);
-        let combined = format!("{out}{err}");
-        check(
-            code != 0 && expected.iter().all(|e| combined.contains(e)),
-            &format!(
-                "{label}: expected {:?} in conversion failure, got: {}",
-                expected, combined
-            ),
-        );
-        check(
-            !out_path.exists(),
-            &format!("{label}: failed conversion leaves no output file"),
-        );
-    };
-    // Missing files.
-    let no_model = base.join("no-model");
-    clone_model_source(&good, &no_model);
-    std::fs::remove_file(no_model.join("model.safetensors")).unwrap();
-    convert_err(
-        "missing-model",
-        &no_model,
-        &["model.safetensors not found in"],
-    );
-    let no_tok = base.join("no-tok");
-    clone_model_source(&good, &no_tok);
-    std::fs::remove_file(no_tok.join("tokenizer.json")).unwrap();
-    convert_err(
-        "missing-tokenizer",
-        &no_tok,
-        &["tokenizer.json not found in"],
-    );
-    // LFS pointer and empty safetensors.
-    let lfs = base.join("lfs");
-    clone_model_source(&good, &lfs);
-    std::fs::write(
-        lfs.join("model.safetensors"),
-        "version https://git-lfs.github.com/spec/v1\noid sha256:abc\nsize 12345\n",
-    )
-    .unwrap();
-    convert_err("lfs-pointer", &lfs, &["Git LFS pointer", "git lfs pull"]);
-    let empty = base.join("empty");
-    clone_model_source(&good, &empty);
-    std::fs::write(empty.join("model.safetensors"), b"").unwrap();
-    convert_err("empty-model", &empty, &["model.safetensors is empty"]);
-    // Tokenizer validation cases.
-    let mutate_tok = |label: &str, f: &dyn Fn(&mut Value)| -> PathBuf {
-        let d = base.join(label);
-        clone_model_source(&good, &d);
-        let mut v: Value =
-            serde_json::from_str(&std::fs::read_to_string(d.join("tokenizer.json")).unwrap())
-                .unwrap();
-        f(&mut v);
-        std::fs::write(d.join("tokenizer.json"), v.to_string()).unwrap();
-        d
-    };
-    let bad_json = base.join("tok-json");
-    clone_model_source(&good, &bad_json);
-    std::fs::write(bad_json.join("tokenizer.json"), "{not json").unwrap();
-    convert_err("tok-json", &bad_json, &["parsing", "tokenizer.json"]);
-    let no_model_section = mutate_tok("tok-nomodel", &|v| {
-        v.as_object_mut().unwrap().remove("model");
-    });
-    convert_err(
-        "tok-nomodel",
-        &no_model_section,
-        &["tokenizer.json has no model section"],
-    );
-    let empty_vocab = mutate_tok("tok-emptyvocab", &|v| {
-        v["model"]["vocab"] = json!({});
-    });
-    convert_err(
-        "tok-emptyvocab",
-        &empty_vocab,
-        &["tokenizer vocab is empty"],
-    );
-    let gap = mutate_tok("tok-gap", &|v| {
-        v["model"]["vocab"] = json!({"a": 0, "b": 2});
-    });
-    convert_err("tok-gap", &gap, &["not contiguous (missing id 1)"]);
-    let prefix = mutate_tok("tok-prefix", &|v| {
-        v["model"]["continuing_subword_prefix"] = json!("@@");
-    });
-    convert_err(
-        "tok-prefix",
-        &prefix,
-        &["unsupported WordPiece continuing_subword_prefix '@@'"],
-    );
-    let accents = mutate_tok("tok-accents", &|v| {
-        v["normalizer"]["strip_accents"] = json!(true);
-    });
-    convert_err(
-        "tok-accents",
-        &accents,
-        &["strip_accents=true is not supported"],
-    );
-    let normalizer = mutate_tok("tok-normalizer", &|v| {
-        v["normalizer"]["type"] = json!("NFC");
-    });
-    convert_err(
-        "tok-normalizer",
-        &normalizer,
-        &["unsupported tokenizer normalizer 'NFC'"],
-    );
-    let pretok = mutate_tok("tok-pretok", &|v| {
-        v["pre_tokenizer"]["type"] = json!("Whitespace");
-    });
-    convert_err(
-        "tok-pretok",
-        &pretok,
-        &["unsupported tokenizer pre_tokenizer 'Whitespace'"],
-    );
-    let normalizer_shape = mutate_tok("tok-normshape", &|v| {
-        v["normalizer"] = json!("lowercase");
-    });
-    convert_err(
-        "tok-normshape",
-        &normalizer_shape,
-        &["unsupported tokenizer normalizer: expected an object"],
-    );
-    // Model dtype / shape / size cases.
-    let tokens = [
-        "dragon",
-        "silver",
-        "accordion",
-        "noodle",
-        "rain",
-        "sister",
-        "tarpi",
-        "user",
-        "hello",
-        "world",
-        "memory",
-    ];
-    let f64_dir = base.join("dtype-f64");
-    write_custom_embeddings(
-        &f64_dir,
-        &tokens,
-        256,
-        "F64",
-        vec![0u8; tokens.len() * 256 * 8],
-        None,
-    );
-    convert_err(
-        "dtype-f64",
-        &f64_dir,
-        &["unsupported embeddings dtype F64 (supported: F32, F16)"],
-    );
-    let i8_dir = base.join("dtype-i8");
-    write_custom_embeddings(
-        &i8_dir,
-        &tokens,
-        256,
-        "I8",
-        vec![0u8; tokens.len() * 256],
-        None,
-    );
-    convert_err(
-        "dtype-i8",
-        &i8_dir,
-        &["I8 safetensors embeddings are not supported"],
-    );
-    let mismatch = base.join("rows-mismatch");
-    write_custom_embeddings(
-        &mismatch,
-        &tokens,
-        256,
-        "F32",
-        vec![0u8; tokens.len() * 256 * 4],
-        None,
-    );
-    // Rewrite the header with one fewer row (10) while keeping an 11-row body.
-    let mut sparse: Value =
-        serde_json::from_str(&std::fs::read_to_string(mismatch.join("tokenizer.json")).unwrap())
-            .unwrap();
-    let _ = &mut sparse;
-    {
-        let raw = vec![0u8; 10 * 256 * 4];
-        let header = json!({
-            "embeddings": {"dtype": "F32", "shape": [10, 256], "data_offsets": [0, raw.len()]}
-        });
-        write_safetensors_header(&mismatch, header, &raw);
-    }
-    convert_err(
-        "rows-mismatch",
-        &mismatch,
-        &["embeddings rows (10) do not match tokenizer vocab size (11)"],
-    );
-    let dims = base.join("bad-dims");
-    write_custom_embeddings(
-        &dims,
-        &tokens,
-        128,
-        "F32",
-        vec![0u8; tokens.len() * 128 * 4],
-        None,
-    );
-    convert_err(
-        "bad-dims",
-        &dims,
-        &["unsupported embedding dimensions 128 (supported: 256, 384, 512)"],
-    );
-    let extra = base.join("extra-tensor");
-    write_custom_embeddings(
-        &extra,
-        &tokens,
-        256,
-        "F32",
-        vec![0u8; tokens.len() * 256 * 4],
-        Some(("weights", "I8", vec![1], vec![0])),
-    );
-    convert_err(
-        "extra-tensor",
-        &extra,
-        &["tensor 'weights' is not representable in .m2v v1"],
-    );
-    let no_emb = base.join("no-embeddings");
-    clone_model_source(&good, &no_emb);
-    {
-        let header = json!({
-            "foo": {"dtype": "F32", "shape": [1], "data_offsets": [0, 4]}
-        });
-        write_safetensors_header(&no_emb, header, &[0u8; 4]);
-    }
-    convert_err("no-embeddings", &no_emb, &["embeddings tensor not found"]);
-    let nonfinite = base.join("nonfinite");
-    write_custom_embeddings(
-        &nonfinite,
-        &tokens,
-        256,
-        "F32",
-        {
-            let mut raw = vec![0u8; tokens.len() * 256 * 4];
-            raw[0..4].copy_from_slice(&f32::NAN.to_le_bytes());
-            raw
-        },
-        None,
-    );
-    convert_err(
-        "nonfinite",
-        &nonfinite,
-        &["embeddings tensor contains a non-finite value"],
-    );
-    // config.json mismatches.
-    let cfg_dim = base.join("cfg-dim");
-    clone_model_source(&good, &cfg_dim);
-    std::fs::write(cfg_dim.join("config.json"), "{\"hidden_dim\": 512}").unwrap();
-    convert_err(
-        "cfg-dim",
-        &cfg_dim,
-        &["config.json hidden_dim (512) does not match embeddings columns (256)"],
-    );
-    let cfg_norm = base.join("cfg-norm");
-    clone_model_source(&good, &cfg_norm);
-    std::fs::write(cfg_norm.join("config.json"), "{\"normalize\": false}").unwrap();
-    convert_err(
-        "cfg-norm",
-        &cfg_norm,
-        &["config.json normalize: false is not supported"],
-    );
-    // Nested 0_StaticEmbedding layout works and config.json hidden_dim 256 is accepted.
-    let nested = base.join("nested");
-    let inner = nested.join("0_StaticEmbedding");
-    std::fs::create_dir_all(&inner).unwrap();
-    std::fs::copy(
-        good.join("model.safetensors"),
-        inner.join("model.safetensors"),
-    )
-    .unwrap();
-    std::fs::copy(good.join("tokenizer.json"), inner.join("tokenizer.json")).unwrap();
-    std::fs::write(
-        inner.join("config.json"),
-        "{\"hidden_dim\": 256, \"normalize\": true}",
-    )
-    .unwrap();
-    let out_nested = base.join("nested-out/deep/model.m2v");
-    let (code, out, err) = run(&[
-        "m2v",
-        "convert",
-        nested.to_string_lossy().as_ref(),
-        out_nested.to_string_lossy().as_ref(),
-        "--verify",
-    ]);
-    check(
-        code == 0 && out.contains("wrote") && out.contains("verified:"),
-        &format!("nested 0_StaticEmbedding layout converts and verifies ({out}{err})"),
-    );
-    check(
-        out_nested.exists()
-            && std::fs::read(out_nested)
-                .unwrap_or_default()
-                .starts_with(b"M2V_DATA"),
-        "nested conversion creates the output directory and writes the .m2v header",
-    );
-    // A long max_input_chars_per_word only warns but still converts.
-    let warn_src = mutate_tok("tok-warn", &|v| {
-        v["model"]["max_input_chars_per_word"] = json!(200);
-    });
-    let out_warn = base.join("warn.m2v");
-    let (code, out, err) = run(&[
-        "m2v",
-        "convert",
-        warn_src.to_string_lossy().as_ref(),
-        out_warn.to_string_lossy().as_ref(),
-    ]);
-    check(
-        code == 0
-            && out.contains("wrote")
-            && err.contains("warning:")
-            && err.contains("max_input_chars_per_word is 200"),
-        &format!("long words warning is printed without failing ({out}{err})"),
-    );
-    let _ = std::fs::remove_dir_all(&base);
 }
 
 pub fn sc_embedding_test_report_and_settings() {
@@ -2739,17 +2031,7 @@ pub fn registry() -> Vec<(&'static str, crate::ScenarioFn)> {
         ("embedding_local_onnx_chat", sc_embedding_local_onnx_chat),
         ("embedding_mixed_backends", sc_embedding_mixed_backends),
         ("embedding_local_fallback", sc_embedding_local_fallback),
-        ("embedding_legacy_migration", sc_embedding_legacy_migration),
-        ("embedding_m2v_convert", sc_m2v_convert_cli),
         ("embedding_empty_selectors", sc_embedding_empty_selectors),
-        (
-            "embedding_m2v_convert_flags",
-            sc_embedding_connections_cli_and_local_smoke,
-        ),
-        (
-            "embedding_m2v_convert_bad_inputs",
-            sc_m2v_convert_bad_inputs,
-        ),
         (
             "embedding_test_report_settings",
             sc_embedding_test_report_and_settings,

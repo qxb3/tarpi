@@ -85,8 +85,7 @@ pub struct FilterItem {
     pub mode: FilterMode,
 }
 
-/// SillyTavern `characterFilter`, including both the legacy `isExclude`
-/// shape and the newer three-state names/tags/personas entries.
+/// SillyTavern `characterFilter`: three-state names/tags/personas entries.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct CharacterFilter {
     pub names: Vec<FilterItem>,
@@ -103,7 +102,6 @@ impl CharacterFilter {
         let Some(v) = v.filter(|v| v.is_object()) else {
             return CharacterFilter::default();
         };
-        let legacy_exclude = jbool(v, "isExclude", false) || jbool(v, "exclude", false);
         let parse = |key: &str| -> Vec<FilterItem> {
             let mut out = Vec::new();
             if let Some(list) = v.get(key).and_then(Value::as_array) {
@@ -114,11 +112,7 @@ impl CharacterFilter {
                             if !s.is_empty() {
                                 out.push(FilterItem {
                                     value: s.to_string(),
-                                    mode: if legacy_exclude {
-                                        FilterMode::Excluded
-                                    } else {
-                                        FilterMode::OneOf
-                                    },
+                                    mode: FilterMode::OneOf,
                                 });
                             }
                         }
@@ -153,8 +147,6 @@ impl CharacterFilter {
                                         FilterMode::Excluded
                                     } else if obj_bool("required") {
                                         FilterMode::Required
-                                    } else if legacy_exclude {
-                                        FilterMode::Excluded
                                     } else {
                                         FilterMode::OneOf
                                     }

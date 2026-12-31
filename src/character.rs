@@ -133,78 +133,6 @@ fn is_true(v: Option<&Value>) -> bool {
     }
 }
 
-/// A V1 or Pygmalion card as a V2 one.
-fn upgrade(raw: &Value) -> Value {
-    let s = |k: &str| jstr(raw, k);
-    // Some Pygmalion exports carry a generic `name` next to their own
-    // `char_name`/`char_persona` fields. Any Pygmalion field marks the card,
-    // and each field falls back to its V1 counterpart when blank.
-    let is_pygmalion = [
-        "char_name",
-        "char_persona",
-        "char_greeting",
-        "world_scenario",
-        "example_dialogue",
-    ]
-    .iter()
-    .any(|k| raw.get(*k).is_some());
-    let pick = |first: &str, fallback: &str| -> String {
-        let a = s(first);
-        if a.trim().is_empty() {
-            s(fallback)
-        } else {
-            a
-        }
-    };
-    let (name, description, personality, scenario, first_mes, mes_example) = if is_pygmalion {
-        (
-            pick("char_name", "name"),
-            pick("char_persona", "description"),
-            s("personality"),
-            pick("world_scenario", "scenario"),
-            pick("char_greeting", "first_mes"),
-            pick("example_dialogue", "mes_example"),
-        )
-    } else {
-        (
-            s("name"),
-            s("description"),
-            s("personality"),
-            s("scenario"),
-            s("first_mes"),
-            s("mes_example"),
-        )
-    };
-    json!({
-        "spec": "chara_card_v2",
-        "spec_version": "2.0",
-        "name": name,
-        "description": description,
-        "personality": personality,
-        "scenario": scenario,
-        "first_mes": first_mes,
-        "mes_example": mes_example,
-        "creator_notes": s("creatorcomment"),
-        "fav": is_true(raw.get("fav")),
-        "data": {
-            "name": name,
-            "description": description,
-            "personality": personality,
-            "scenario": scenario,
-            "first_mes": first_mes,
-            "mes_example": mes_example,
-            "creator_notes": s("creatorcomment"),
-            "system_prompt": "",
-            "post_history_instructions": "",
-            "alternate_greetings": [],
-            "tags": [],
-            "creator": "",
-            "character_version": "",
-            "extensions": {},
-        },
-    })
-}
-
 /// Deterministic numeric prompt-order id for a character card created
 /// natively (not imported from SillyTavern's server list). Kept out of the
 /// global/default and small ST server-index range so it can key a
@@ -236,23 +164,13 @@ impl Character {
 }
 
 impl Card {
-    /// Parse any supported card (V1, V2, V3 or Pygmalion) into the typed
-    /// model, retaining every unknown field in private `extra` maps.
+    /// Parse a V2/V3 card into the typed model, retaining every unknown
+    /// field in private `extra` maps.
     pub fn from_raw(raw: &Value, avatar: &str) -> Card {
-        let spec_raw = raw.get("spec").and_then(|s| s.as_str()).unwrap_or("");
-        let has_data = raw.get("data").map(|d| d.is_object()).unwrap_or(false);
-        let _ = spec_raw;
-        let v = if has_data { raw.clone() } else { upgrade(raw) };
+        let v = raw.clone();
         let null = Value::Null;
         let data = v.get("data").filter(|d| d.is_object()).unwrap_or(&null);
-        let pick = |key: &str| -> String {
-            let d = jstr(data, key);
-            if !d.trim().is_empty() {
-                d
-            } else {
-                jstr(&v, key)
-            }
-        };
+        let pick = |key: &str| -> String { jstr(data, key) };
 
         let alternate_greetings = data
             .get("alternate_greetings")
@@ -654,45 +572,5 @@ mod tests {
             .is_none());
     }
 
-    #[test]
-    fn pygmalion_fields_win_even_when_a_generic_name_is_present() {
-        let raw = json!({
-            "name": "Not the card",
-            "description": "V1 description",
-            "char_name": "Pyg",
-            "char_persona": "Pyg description",
-            "char_greeting": "Pyg greeting",
-            "world_scenario": "Pyg scenario",
-            "example_dialogue": "Pyg example",
-        });
-        let card = Card::from_raw(&raw, "");
-        let ch = card.character();
-        assert_eq!(ch.name, "Pyg");
-        assert_eq!(ch.description, "Pyg description");
-        assert_eq!(ch.first_mes, "Pyg greeting");
-        assert_eq!(ch.scenario, "Pyg scenario");
-        assert_eq!(ch.mes_example, "Pyg example");
-    }
 
-    #[test]
-    fn v1_cards_upgrade_and_keep_their_fields() {
-        let raw = json!({
-            "name": "Old",
-            "description": "desc",
-            "personality": "kind",
-            "scenario": "rain",
-            "first_mes": "hello",
-            "mes_example": "ex",
-            "creatorcomment": "notes",
-            "fav": true
-        });
-        let card = Card::from_raw(&raw, "");
-        assert_eq!(card.name(), "Old");
-        assert_eq!(card.character().description, "desc");
-        assert_eq!(card.character().first_mes, "hello");
-        assert!(card.fav());
-        let out = card.to_value();
-        assert_eq!(out["spec"], json!("chara_card_v2"));
-        assert_eq!(out["data"]["creator_notes"], json!("notes"));
-    }
 }

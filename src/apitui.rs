@@ -105,7 +105,7 @@ enum PickRow {
 
 /// Providers matching every whitespace-separated word of the catalog filter
 /// (label, kind id, or category title; any case), grouped in catalog order:
-/// legacy/generic kinds first, then each catalog category. Empty groups are
+/// the generic kinds first, then each catalog category. Empty groups are
 /// omitted.
 fn grouped_kinds(filter: &str) -> Vec<(&'static str, Vec<&'static dyn conn::Provider>)> {
     let words: Vec<String> = filter
@@ -914,7 +914,7 @@ impl Tui {
             };
             let limit = if d.key == "max_context" {
                 context
-            } else if matches!(d.key, "max_tokens" | "n_predict" | "num_predict") {
+            } else if d.key == "max_tokens" {
                 reply_limit(base_max)
             } else {
                 None
@@ -1152,23 +1152,7 @@ impl Tui {
                     c.url = new.clone();
                 }
                 self.dirty = true;
-                // A generic chat-completion connection pointed at a URL that
-                // matches a supported catalog profile becomes that profile.
-                let mut associated = false;
-                if self.conn().is_some_and(|c| c.kind == "chat") {
-                    if let Some(kind) = conn::catalog::migrate_chat_kind_for_url(&new) {
-                        if conn::provider(kind).is_some() {
-                            if let Some(c) = self.conn_mut() {
-                                c.kind = kind.to_string();
-                            }
-                            associated = true;
-                        }
-                    }
-                }
-                if associated {
-                    self.rebuild();
-                }
-                if old != new || associated {
+                if old != new {
                     self.invalidate_probe();
                     self.invalidate_models();
                     self.update_model_limits();
@@ -2780,7 +2764,6 @@ mod tests {
         let store = conn::Store {
             active: "x".to_string(),
             connections: vec![c],
-            schema: conn::API_SCHEMA,
         };
         let (tx, _rx) = tokio::sync::mpsc::channel(16);
         let (mtx, _mrx) = tokio::sync::mpsc::channel(16);
@@ -2925,7 +2908,6 @@ mod tests {
         let store = conn::Store {
             active: "x".to_string(),
             connections: vec![c],
-            schema: conn::API_SCHEMA,
         };
         let (tx, _rx) = tokio::sync::mpsc::channel(16);
         let (mtx, _mrx) = tokio::sync::mpsc::channel(16);
@@ -2993,7 +2975,6 @@ mod tests {
         let store = conn::Store {
             active: "a".to_string(),
             connections: vec![a, b],
-            schema: conn::API_SCHEMA,
         };
         let key_a = store.connections[0].model_list_key();
         let key_b = store.connections[1].model_list_key();
@@ -3032,7 +3013,6 @@ mod tests {
         let store = conn::Store {
             active: "x".to_string(),
             connections: vec![c],
-            schema: conn::API_SCHEMA,
         };
         let (tx, _rx) = tokio::sync::mpsc::channel(16);
         let (mtx, _mrx) = tokio::sync::mpsc::channel(16);
@@ -3110,7 +3090,6 @@ mod tests {
         let store = conn::Store {
             active: "x".to_string(),
             connections: vec![c],
-            schema: conn::API_SCHEMA,
         };
         let (tx, _rx) = tokio::sync::mpsc::channel(16);
         let (mtx, _mrx) = tokio::sync::mpsc::channel(16);
@@ -3135,7 +3114,6 @@ mod tests {
         let store = conn::Store {
             active: "x".to_string(),
             connections: vec![c],
-            schema: conn::API_SCHEMA,
         };
         let (tx, _rx) = tokio::sync::mpsc::channel(16);
         let (mtx, _mrx) = tokio::sync::mpsc::channel(16);
@@ -3164,7 +3142,6 @@ mod tests {
         let store = conn::Store {
             active: "x".to_string(),
             connections: vec![c],
-            schema: conn::API_SCHEMA,
         };
         let (tx, _rx) = tokio::sync::mpsc::channel(16);
         let (mtx, _mrx) = tokio::sync::mpsc::channel(16);
@@ -3251,7 +3228,6 @@ mod tests {
         let store = conn::Store {
             active: "local".to_string(),
             connections: vec![c],
-            schema: conn::API_SCHEMA,
         };
         let (tx, _rx) = tokio::sync::mpsc::channel(16);
         let (mtx, _mrx) = tokio::sync::mpsc::channel(16);
@@ -3271,7 +3247,6 @@ mod tests {
         let store = conn::Store {
             active: "cloud".to_string(),
             connections: vec![c],
-            schema: conn::API_SCHEMA,
         };
         let (tx, _rx) = tokio::sync::mpsc::channel(16);
         let (mtx, _mrx) = tokio::sync::mpsc::channel(16);
@@ -3291,7 +3266,6 @@ mod tests {
         let store = conn::Store {
             active: "x".to_string(),
             connections: vec![c],
-            schema: conn::API_SCHEMA,
         };
         let (tx, _rx) = tokio::sync::mpsc::channel(16);
         let (mtx, _mrx) = tokio::sync::mpsc::channel(16);
@@ -3317,7 +3291,7 @@ mod tests {
         assert_eq!(added.url, "https://router.requesty.ai/v1");
     }
     #[test]
-    fn provider_catalog_groups_legacy_and_categories_with_spacers() {
+    fn provider_catalog_groups_generic_and_categories_with_spacers() {
         let groups = grouped_kinds("");
         let titles: Vec<&str> = groups.iter().map(|(t, _)| *t).collect();
         assert_eq!(titles[0], "Generic endpoints");
@@ -3351,7 +3325,7 @@ mod tests {
         assert_eq!(headers, groups.len());
         assert_eq!(blanks, groups.len() - 1, "blank spacer between groups");
         // Filtering keeps only matching groups and still finds both generic
-        // legacy chat/text options by label words.
+        // chat/text options by label words.
         let chat = filtered_kinds("chat completion");
         assert!(chat.iter().any(|p| p.kind() == "chat"));
         let text = filtered_kinds("text completion");
@@ -3378,7 +3352,6 @@ mod tests {
         let store = conn::Store {
             active: "x".to_string(),
             connections: vec![c],
-            schema: conn::API_SCHEMA,
         };
         let (tx, _rx) = tokio::sync::mpsc::channel(16);
         let (mtx, _mrx) = tokio::sync::mpsc::channel(16);
@@ -3434,16 +3407,14 @@ mod tests {
             assert!(!address_locked(local), "{local} address stays editable");
         }
 
-        // A generic chat connection pointed at a supported catalog URL
-        // automatically becomes that profile; its address is then locked.
+        // A generic chat connection keeps its kind even when pointed at a
+        // catalog profile's URL; its address stays editable.
         let mut c = conn::Connection::new("chat", "x").unwrap();
         c.url = "http://127.0.0.1:9".to_string();
         c.set("model", serde_json::json!("m"));
-        c.set("reasoning_effort", serde_json::json!("low"));
         let store = conn::Store {
             active: "x".to_string(),
             connections: vec![c],
-            schema: conn::API_SCHEMA,
         };
         let (tx, _rx) = tokio::sync::mpsc::channel(16);
         let (mtx, _mrx) = tokio::sync::mpsc::channel(16);
@@ -3456,27 +3427,12 @@ mod tests {
             "generic chat address edits"
         );
         t.commit_edit("https://net.beaverai.org/v1").unwrap();
-        assert_eq!(t.conn().unwrap().kind, "beavernet");
+        assert_eq!(t.conn().unwrap().kind, "chat");
         assert_eq!(t.conn().unwrap().url, "https://net.beaverai.org/v1");
         assert_eq!(
             t.conn().unwrap().params.get("model"),
             Some(&serde_json::json!("m"))
         );
-        assert!(t
-            .conn()
-            .unwrap()
-            .provider()
-            .unwrap()
-            .params()
-            .iter()
-            .any(|d| d.key == "reasoning_effort"));
-        // Now the address row is grayed/locked: Enter opens no editor.
-        t.modal = Modal::None;
-        t.row = t.rows.iter().position(|r| matches!(r, Row::Url)).unwrap();
-        t.begin_edit();
-        assert!(matches!(t.modal, Modal::None), "catalog address is locked");
-        t.commit_edit("https://api.sandbase.ai/v1").unwrap();
-        assert_eq!(t.conn().unwrap().url, "https://net.beaverai.org/v1");
 
         // A custom-address generic chat connection stays generic and editable.
         let mut c2 = conn::Connection::new("chat", "custom").unwrap();
@@ -3484,7 +3440,6 @@ mod tests {
         let store2 = conn::Store {
             active: "custom".to_string(),
             connections: vec![c2],
-            schema: conn::API_SCHEMA,
         };
         let (tx, _rx) = tokio::sync::mpsc::channel(16);
         let (mtx, _mrx) = tokio::sync::mpsc::channel(16);
@@ -3502,7 +3457,6 @@ mod tests {
         let store3 = conn::Store {
             active: "homelab".to_string(),
             connections: vec![c3],
-            schema: conn::API_SCHEMA,
         };
         let (tx, _rx) = tokio::sync::mpsc::channel(16);
         let (mtx, _mrx) = tokio::sync::mpsc::channel(16);
@@ -3526,7 +3480,6 @@ mod tests {
         let store = conn::Store {
             active: "x".to_string(),
             connections: vec![c],
-            schema: conn::API_SCHEMA,
         };
         let (tx, _rx) = tokio::sync::mpsc::channel(16);
         let (mtx, _mrx) = tokio::sync::mpsc::channel(16);
@@ -3563,7 +3516,6 @@ mod tests {
                 .iter()
                 .map(|n| conn::Connection::new("chat", n).unwrap())
                 .collect(),
-            schema: conn::API_SCHEMA,
         };
         let (tx, _rx) = tokio::sync::mpsc::channel(16);
         let (mtx, _mrx) = tokio::sync::mpsc::channel(16);

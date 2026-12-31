@@ -106,8 +106,8 @@ impl App {
     }
 
     /// Use these settings in the running screen (start-up and `/config` both
-    /// come here). `serve_url` / `serve_trust_all` are only read when
-    /// `tarpi serve` / `tarpi connect` start, so they need a restart.
+    /// come here). `sync.server.serve_url` / `serve_trust_all` are only read
+    /// when `tarpi serve` / `tarpi connect` start, so they need a restart.
     pub fn apply_config(&mut self, cfg: &config::FileConfig) {
         self.runtime.revisions.bump_settings();
         self.chat_session.vim = cfg.vim().enabled;

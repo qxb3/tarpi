@@ -129,14 +129,15 @@ pub fn source(history: &[chat::Message], continue_text: Option<&str>) -> MemoryS
             said.push(format!("{}: {}", name, text));
         }
     }
-    let mut query: Vec<&str> = history
+    let mut recent: Vec<&chat::Message> = history
         .iter()
         .rev()
         .filter(|m| !chat::is_system(m))
         .take(2)
-        .map(chat::mes)
         .collect();
-    if let Some(t) = continue_text {
+    recent.reverse();
+    let mut query: Vec<&str> = recent.into_iter().map(chat::mes).collect();
+    if let Some(t) = continue_text.filter(|t| !t.trim().is_empty()) {
         query.push(t);
     }
     MemorySource {
@@ -356,7 +357,12 @@ mod tests {
         let s = source(&history, Some("continued"));
         assert_eq!(s.texts, ["first", "second", "third"]);
         assert_eq!(s.said, ["Bob: first", "Tarpi: second", "Bob: third"]);
-        assert_eq!(s.query, "third second continued");
+        assert_eq!(s.query, "second third continued");
+        assert_eq!(
+            source(&history, Some("   ")).query,
+            "second third",
+            "blank continue text is not part of the query"
+        );
         assert_eq!(
             pick_hits(vec![(2, 0.4), (1, 0.9), (0, 0.8)], 1, 0.5),
             vec![1]

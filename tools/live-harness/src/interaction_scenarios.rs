@@ -3734,7 +3734,7 @@ pub fn sc_api_small_terminal() {
     std::fs::write(
         cfg.join("api.yaml"),
         format!(
-            "schema: 3\nactive: local\nconnections:\n{}{}{}{}",
+            "active: local\nconnections:\n{}{}{}{}",
             conn("local", "m-one"),
             conn("cloud", "m-two"),
             conn("third", "m-three"),
@@ -4652,11 +4652,11 @@ pub fn sc_system_prompt_crud_flow() {
         s.wait_for("Pirate reply.", "reply with system prompt"),
         "a reply arrives with the new system prompt",
     );
-    let bodies = mock.gen_bodies("/completion");
+    let bodies = mock.gen_bodies("/v1/chat/completions");
     let p = bodies
         .last()
-        .map(|b| b.get("prompt").and_then(|v| v.as_str()).unwrap_or(""))
-        .unwrap_or("");
+        .map(|b| crate::fixture::wire_text(b))
+        .unwrap_or_default();
     check(
         p.contains("Talk like a pirate.") && p.contains("Arr, answer directly."),
         "both system and post-history text reach the wire prompt",
@@ -5406,7 +5406,7 @@ pub fn sc_prompt_window_navigation() {
         "a click closes the prompt window",
     );
     check(
-        !mock.paths().contains(&"/completion".to_string()),
+        !mock.paths().contains(&"/v1/chat/completions".to_string()),
         "viewing the prompt sends no generation request",
     );
     s.stop();

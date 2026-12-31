@@ -293,50 +293,6 @@ pub fn matches(word: &str) -> Vec<&'static Cmd> {
     by_name
 }
 
-/// Older spellings that still run as commands (`App::submit_inner`), though
-/// the completion menu deliberately does not offer them. An exact one must
-/// run as typed instead of being replaced by the top completion on Enter:
-/// `/me` is the persona picker, not `/memory`, and `/delete` is undo, not
-/// `/deletebranch`.
-pub fn is_legacy_alias(word: &str) -> bool {
-    matches!(
-        word,
-        "?" | "exit"
-            | "chat"
-            | "open"
-            | "character"
-            | "charimg"
-            | "characters"
-            | "switch"
-            | "personas"
-            | "me"
-            | "sys"
-            | "sysprompt"
-            | "system-prompt"
-            | "authors-note"
-            | "author"
-            | "settings"
-            | "oneshot"
-            | "connection"
-            | "conn"
-            | "format"
-            | "lorebook"
-            | "lorebooks"
-            | "world-info"
-            | "worldinfo"
-            | "embeddings"
-            | "regenerate"
-            | "reroll"
-            | "cont"
-            | "delete"
-            | "del"
-            | "newchat"
-            | "deletebrach"
-            | "summarise"
-            | "summary"
-    )
-}
-
 /// Reply-writing commands in the order Ctrl+T cycles through them.
 const REPLY_COMMANDS: [&str; 3] = ["regen", "swipe", "next"];
 
@@ -352,7 +308,7 @@ pub fn cycle_reply_mode(text: &str, cursor: usize) -> Option<(String, usize)> {
     let token = &rest[..tok_end];
     let word = token.strip_prefix('/')?;
     let idx = match word.to_ascii_lowercase().as_str() {
-        "regen" | "regenerate" | "reroll" => 0,
+        "regen" => 0,
         "swipe" => 1,
         "next" | "n" => 2,
         _ => return None,
@@ -437,15 +393,6 @@ mod tests {
         let c = names("c");
         assert_eq!(c[..4], ["chats", "char", "chars", "char-img"]);
         assert!(c.contains(&"continue"));
-    }
-
-    #[test]
-    fn legacy_aliases_are_exact_words_not_completion_prefixes() {
-        assert!(is_legacy_alias("me"));
-        assert!(is_legacy_alias("delete"));
-        assert!(is_legacy_alias("character"));
-        assert!(!is_legacy_alias("memory"));
-        assert!(!is_legacy_alias("deletebranch"));
     }
 
     #[test]
@@ -551,9 +498,6 @@ mod tests {
         );
         // Case is ignored; the replacement uses the canonical name.
         assert_eq!(cycle("/N Some").as_deref(), Some("/regen Some"));
-        // Earlier spellings that still run as these commands cycle too.
-        assert_eq!(cycle("/regenerate x").as_deref(), Some("/swipe x"));
-        assert_eq!(cycle("/reroll x").as_deref(), Some("/swipe x"));
         // Surrounding whitespace and multi-line nudges are kept as written.
         assert_eq!(cycle("  /n  hi  ").as_deref(), Some("  /regen  hi  "));
         assert_eq!(cycle("/swipe\nline").as_deref(), Some("/next\nline"));

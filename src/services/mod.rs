@@ -239,7 +239,7 @@ mod tests {
     #[tokio::test]
     async fn models_for_cancelled_caller_does_not_wedge_the_marker() {
         let services = std::sync::Arc::new(Services::new().unwrap());
-        let mut c = Connection::new("llamacpp", "t").unwrap();
+        let mut c = Connection::new("llamacpp_server", "t").unwrap();
         c.url = "http://127.0.0.1:1".to_string();
         let s2 = services.clone();
         let c2 = c.clone();
@@ -601,7 +601,7 @@ mod tests {
     #[tokio::test]
     async fn model_cache_fresh_value_skips_the_network() {
         let services = Services::new().unwrap();
-        let c = Connection::new("llamacpp", "cache-test").unwrap();
+        let c = Connection::new("llamacpp_server", "cache-test").unwrap();
         let entries = Arc::new(vec![ModelEntry {
             id: "cached-model".into(),
             name: String::new(),
@@ -652,7 +652,6 @@ mod tests {
         let mut initial = Store {
             active: "mock".into(),
             connections: vec![Connection::new("chat", "mock").unwrap()],
-            schema: crate::conn::API_SCHEMA,
         };
         initial.connections[0].set("model", serde_json::json!("old"));
         initial.save_in(&root).unwrap();

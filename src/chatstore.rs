@@ -4,9 +4,8 @@
 //! `chats/Tarpi/`), one `<chat>.jsonl` per chat. The files keep the SillyTavern
 //! `.jsonl` layout: the first line is the header (`chat_metadata`, ...), every
 //! other line a message, with unknown fields preserved. Swipe alternatives are
-//! stored compactly as `tarpi_swipes` diffs against `mes` (a field SillyTavern
-//! ignores); standard `swipes` arrays are still read on load, so a chat folder
-//! copied from SillyTavern's `data/<user>/chats/` works as is.
+//! stored in the standard `swipes` array, so a chat folder copied from
+//! SillyTavern's `data/<user>/chats/` works as is.
 //!
 //! Saving refuses to overwrite a file whose `chat_metadata.integrity` differs
 //! from the one being saved (another terminal or program changed it), the same

@@ -8,8 +8,7 @@ use unicode_width::UnicodeWidthChar;
 
 /// Settings read from `~/.config/tarpi/config.yaml`.
 ///
-/// Every key is optional: whatever is missing keeps its default. An older
-/// `config.toml` (same keys) is still read when there is no `config.yaml`.
+/// Every key is optional: whatever is missing keeps its default.
 #[derive(Debug, Clone, Default, Deserialize)]
 pub struct FileConfig {
     /// Rough characters-per-token ratio used when trimming old history to fit
@@ -23,8 +22,7 @@ pub struct FileConfig {
     mouse: Option<MouseConfig>,
     /// `editor:` section: how the text boxes behave (see `EditorConfig`).
     editor: Option<EditorConfig>,
-    /// `msg_seperator:` section (`msg_separator:` is read too).
-    #[serde(rename = "msg_seperator", alias = "msg_separator")]
+    /// `msg_separator:` section.
     msg_separator: Option<MsgSeparatorConfig>,
     /// `keybinds:` — override any chat action's key(s); omitted actions keep
     /// their built-in defaults (see [`crate::keybinds`]).
@@ -68,7 +66,7 @@ impl Default for ToolsConfig {
 struct SyncSection {
     /// Default provider for `tarpi connect`: `server` or `git`.
     use_provider: Option<String>,
-    /// Existing `serve` / `connect` provider (`sync.server:` or legacy flat keys).
+    /// Existing `serve` / `connect` provider (`sync.server:`).
     server: Option<SyncMap>,
     /// Generic Git remote storage (`sync.git:`).
     git: Option<GitSyncMap>,
@@ -82,7 +80,6 @@ struct SyncMap {
     serve_trust_all: Option<bool>,
     encrypted: Option<bool>,
     clean_api_keys: Option<bool>,
-    #[serde(alias = "only")]
     items: Option<Vec<String>>,
 }
 
@@ -122,11 +119,10 @@ impl<'de> Deserialize<'de> for SyncSection {
             }
             serde_yaml::Value::Mapping(m) => m,
             _ => return Err(D::Error::custom(
-                "sync: expected a mapping (use/server/git or legacy flat keys) or a list of items",
+                "sync: expected a mapping (use/server/git) or a list of items",
             )),
         };
         let mut sec = SyncSection::default();
-        let mut legacy = serde_yaml::Mapping::new();
         for (k, v) in map {
             let Some(key) = k.as_str() else {
                 return Err(D::Error::custom("sync: keys must be strings"));
@@ -150,26 +146,12 @@ impl<'de> Deserialize<'de> for SyncSection {
                         );
                     }
                 }
-                "serve_url" | "serve_trust_all" | "encrypted" | "clean_api_keys" | "items"
-                | "only" => {
-                    legacy.insert(k, v);
-                }
                 other => {
                     return Err(D::Error::custom(format!(
-                        "sync: unknown key `{other}` (expected use, server, git, or legacy serve_url/serve_trust_all/encrypted/clean_api_keys/items)"
+                        "sync: unknown key `{other}` (expected use, server, or git)"
                     )))
                 }
             }
-        }
-        if !legacy.is_empty() {
-            if sec.server.is_some() || sec.git.is_some() {
-                return Err(D::Error::custom(
-                    "sync: legacy flat keys cannot be mixed with server/git sections",
-                ));
-            }
-            let m: SyncMap = serde_yaml::from_value(serde_yaml::Value::Mapping(legacy))
-                .map_err(D::Error::custom)?;
-            sec.server = Some(m);
         }
         Ok(sec)
     }
@@ -240,8 +222,7 @@ pub struct SyncConfig {
     /// `formatting`, `system`, `config`, `preset` and `command_hist`. Only
     /// the serving machine's list counts: a connecting device syncs what the
     /// server offers and cannot choose more. `None` (the key left out): the
-    /// server shares `chat`, `api` and `system`, as it always has. Validated
-    /// by `load`.
+    /// server shares nothing until items are listed. Validated by `load`.
     pub items: Option<Vec<String>>,
     /// Git-backed storage provider settings (`sync.git:`).
     pub git: GitSyncConfig,
@@ -249,13 +230,11 @@ pub struct SyncConfig {
 
 impl SyncConfig {
     /// What a `tarpi serve` with these settings offers to connecting
-    /// devices (see [`SyncConfig::items`]).
+    /// devices (see [`SyncConfig::items`]). Nothing when no items are listed.
     pub fn offer(&self) -> crate::mirror::Scope {
         match &self.items {
-            Some(items) => {
-                crate::mirror::Scope::parse(items).unwrap_or(crate::mirror::Scope::LEGACY)
-            }
-            None => crate::mirror::Scope::LEGACY,
+            Some(items) => crate::mirror::Scope::parse(items).unwrap_or_default(),
+            None => crate::mirror::Scope::default(),
         }
     }
 }
@@ -537,7 +516,7 @@ pub fn save_summarize_prompt_in(root: &StorageRoot, prompt: &str) -> Result<()> 
     crate::mirror::write_atomic(&path, cfg.to_yaml().as_bytes(), None)
 }
 
-/// `msg_seperator:` section: the rule drawn between two messages.
+/// `msg_separator:` section: the rule drawn between two messages.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(default)]
 pub struct MsgSeparatorConfig {
@@ -725,9 +704,8 @@ sync:
     # system (system-prompt.jsonl, vector-memory.yaml and embeddings.yaml), config
     # (config.yaml), preset (presets/*.json; which preset is active stays
     # per machine) and command_hist (command_history: recent commands and
-    # messages; off unless listed). Left out, a server shares chat, api and
-    # system, as it always has; formatting.yaml, config.yaml and
-    # command_history then stay on each machine.
+    # messages; off unless listed). Left out, a server shares nothing until
+    # items are listed.
     # (On the serving machine the section may also be written as a plain
     # list: `sync: [chat, api, system]`.)
     # items: [chat, api, system]
@@ -804,7 +782,7 @@ editor:
     # selection); plain y only fills vim's own register.
     leader: space
 
-msg_seperator:
+msg_separator:
   # true: a faint line runs under every message, made of the character below.
   # false: no line, only an empty row between messages.
   enabled: true
@@ -991,10 +969,6 @@ impl StorageRoot {
         base.as_ref().map(|d| d.join("command_history"))
     }
 
-    pub fn message_history_path(&self) -> Option<PathBuf> {
-        self.local.as_ref().map(|d| d.join("message_history"))
-    }
-
     pub fn api_path(&self) -> Option<PathBuf> {
         let base = if self.api_local {
             &self.local
@@ -1149,7 +1123,7 @@ pub fn set_api_local(local: bool) {
 }
 
 /// Set by `tarpi connect` when the server offers `formatting` in its
-/// `sync: items:`: `formatting.yaml` comes from the shared copy.
+/// `sync.server.items`: `formatting.yaml` comes from the shared copy.
 static FORMATTING_SHARED: AtomicBool = AtomicBool::new(false);
 
 /// `tarpi connect`, server offers `formatting`: use the shared copy's
@@ -1159,7 +1133,7 @@ pub fn set_formatting_shared(shared: bool) {
 }
 
 /// Set by `tarpi connect` when the server offers `config` in its
-/// `sync: items:`: `config.yaml` comes from the shared copy (this
+/// `sync.server.items`: `config.yaml` comes from the shared copy (this
 /// machine's own file was already read to reach the server).
 static CONFIG_SHARED: AtomicBool = AtomicBool::new(false);
 
@@ -1170,7 +1144,7 @@ pub fn set_config_shared(shared: bool) {
 }
 
 /// Set by `tarpi connect` when the server offers `command_hist` in its
-/// `sync: items:`: `command_history` comes from the shared copy.
+/// `sync.server.items`: `command_history` comes from the shared copy.
 static COMMAND_HIST_SHARED: AtomicBool = AtomicBool::new(false);
 
 /// `tarpi connect`, server offers `command_hist`: use the shared copy's
@@ -1248,8 +1222,6 @@ pub fn load_in(root: &StorageRoot) -> Result<FileConfig> {
     let Some(yaml) = root.config_path() else {
         return Ok(FileConfig::default());
     };
-    let legacy_path = root.local_dir().map(|d| d.join("config.toml"));
-    let mut source_path = yaml.clone();
     let mut cfg = if yaml.exists() {
         let text = std::fs::read_to_string(&yaml)
             .with_context(|| format!("reading {}", yaml.display()))?;
@@ -1266,18 +1238,6 @@ pub fn load_in(root: &StorageRoot) -> Result<FileConfig> {
             bail_unknown_options(&text, &yaml)?;
             cfg
         }
-    } else if let Some(toml_path) = legacy_path.filter(|p| p.exists()) {
-        source_path = toml_path.clone();
-        let text = std::fs::read_to_string(&toml_path)
-            .with_context(|| format!("reading {}", toml_path.display()))?;
-        let value: toml::Value =
-            toml::from_str(&text).with_context(|| format!("parsing {}", toml_path.display()))?;
-        if let Ok(yaml_text) = serde_yaml::to_string(&value) {
-            bail_unknown_options(&yaml_text, &toml_path)?;
-        }
-        value
-            .try_into()
-            .with_context(|| format!("parsing {}", toml_path.display()))?
     } else {
         // First run: leave a documented config behind. Failing to write it
         // (read-only home, ...) is not a problem.
@@ -1296,10 +1256,6 @@ pub fn load_in(root: &StorageRoot) -> Result<FileConfig> {
             .local_dir()
             .map(|d| d.join("config.yaml"))
             .filter(|p| p != &yaml && p.exists());
-        let local_toml = root
-            .local_dir()
-            .map(|d| d.join("config.toml"))
-            .filter(|p| p.exists());
         if let Some(local_yaml) = local_yaml {
             let text = std::fs::read_to_string(&local_yaml)
                 .with_context(|| format!("reading {}", local_yaml.display()))?;
@@ -1315,26 +1271,10 @@ pub fn load_in(root: &StorageRoot) -> Result<FileConfig> {
                     cfg.sync = local.sync;
                 }
             }
-        } else if let Some(local_toml) = local_toml {
-            let text = std::fs::read_to_string(&local_toml)
-                .with_context(|| format!("reading {}", local_toml.display()))?;
-            if !text.trim().is_empty() {
-                let value: toml::Value = toml::from_str(&text)
-                    .with_context(|| format!("parsing {}", local_toml.display()))?;
-                if let Ok(yaml_text) = serde_yaml::to_string(&value) {
-                    bail_unknown_options(&yaml_text, &local_toml)?;
-                }
-                let local: FileConfig = value
-                    .try_into()
-                    .with_context(|| format!("parsing {}", local_toml.display()))?;
-                if local.sync.is_some() {
-                    cfg.sync = local.sync;
-                }
-            }
         }
     }
 
-    validate(&cfg, &source_path)?;
+    validate(&cfg, &yaml)?;
     Ok(cfg)
 }
 
@@ -1378,7 +1318,7 @@ fn validate(cfg: &FileConfig, yaml: &std::path::Path) -> Result<()> {
     }
     if cfg.msg_separator().enabled && cfg.msg_separator().glyph().is_none() {
         bail!(
-            "{}: msg_seperator.char must be exactly one visible character \
+            "{}: msg_separator.char must be exactly one visible character \
              (for example \u{254C} or -), got '{}'",
             yaml.display(),
             cfg.msg_separator().ch
@@ -1386,9 +1326,9 @@ fn validate(cfg: &FileConfig, yaml: &std::path::Path) -> Result<()> {
     }
     let sync = cfg.sync();
     if let Some(items) = &sync.items {
-        // The names the serving machine may list under `sync: items:`.
+        // The names the serving machine may list under `sync.server.items`.
         if let Err(e) = crate::mirror::Scope::parse(items) {
-            bail!("{}: sync: {}", yaml.display(), e);
+            bail!("{}: sync.server.items: {}", yaml.display(), e);
         }
     }
     if sync.use_provider != "server" && sync.use_provider != "git" {
@@ -1675,28 +1615,16 @@ pub fn unknown_config_keys(text: &str) -> Vec<String> {
                 "sync",
                 "mouse",
                 "editor",
-                "msg_seperator",
                 "msg_separator",
                 "keybinds",
             ],
-            "sync" => &[
-                "use",
-                "server",
-                "git",
-                "serve_url",
-                "serve_trust_all",
-                "encrypted",
-                "clean_api_keys",
-                "items",
-                "only",
-            ],
+            "sync" => &["use", "server", "git"],
             "sync.server" => &[
                 "serve_url",
                 "serve_trust_all",
                 "encrypted",
                 "clean_api_keys",
                 "items",
-                "only",
             ],
             "sync.git" => &[
                 "remote",
@@ -1718,7 +1646,7 @@ pub fn unknown_config_keys(text: &str) -> Vec<String> {
                 "vim",
             ],
             "editor.vim" => &["enabled", "normal_mode_keys", "leader"],
-            "msg_seperator" | "msg_separator" => &["enabled", "char"],
+            "msg_separator" => &["enabled", "char"],
             "tools" => &["enabled", "max_rounds", "hide", "max_result_chars"],
             // `keybinds:` (action names are checked elsewhere) and leaves.
             _ => return,
@@ -1972,7 +1900,7 @@ mod tests {
         assert!(summary.contains("unknown option"), "{summary}");
         assert!(detail.contains("`bogus`"), "{detail}");
 
-        // Known keys in every section (legacy spellings included) pass.
+        // Known keys in every section pass.
         let ok = "command_menu: false\nmouse:\n  tap_to_move_cursor: false\neditor:\n  autopair: false\n  scroll_off: 2\nmsg_separator:\n  char: \"-\"\nsync:\n  use: git\n  server:\n    serve_url: x:1\n  git:\n    remote: r.git\n    interval_secs: 30\nkeybinds:\n  send: enter\n";
         assert!(
             unknown_config_keys(ok).is_empty(),
@@ -2100,23 +2028,23 @@ mod tests {
         );
         assert_eq!(parse_text(TEMPLATE).unwrap().sync(), d);
         let cfg = parse_text(
-            "sync:\n  serve_url: 10.0.0.2:9000\n  serve_trust_all: true\n  encrypted: false\n",
+            "sync:\n  server:\n    serve_url: 10.0.0.2:9000\n    serve_trust_all: true\n    encrypted: false\n",
         )
         .unwrap();
         let s = cfg.sync();
         assert_eq!(s.serve_url.as_deref(), Some("10.0.0.2:9000"));
         assert!(s.serve_trust_all);
         assert!(!s.encrypted);
-        // No list: the server offers what it always has.
+        // No list: nothing is offered.
         assert_eq!(s.items, None);
-        assert_eq!(s.offer(), crate::mirror::Scope::LEGACY);
+        assert_eq!(s.offer(), crate::mirror::Scope::default());
     }
 
     #[test]
     fn sync_items_are_the_serving_machines_choice() {
         // The map form, under `items:`.
         let cfg = parse_text(
-            "sync:\n  serve_url: 10.0.0.2:9000\n  items: [chat, api, formatting, system, config, preset, command_hist]\n",
+            "sync:\n  server:\n    serve_url: 10.0.0.2:9000\n    items: [chat, api, formatting, system, config, preset, command_hist]\n",
         )
         .unwrap();
         let s = cfg.sync();
@@ -2138,13 +2066,14 @@ mod tests {
             }
         );
         assert_eq!(s.serve_url, None);
-        // An empty list offers nothing; `only:` is read too.
-        let cfg = parse_text("sync:\n  only: []\n").unwrap();
+        // An empty list offers nothing.
+        let cfg = parse_text("sync:\n  server:\n    items: []\n").unwrap();
         assert_eq!(cfg.sync().offer(), crate::mirror::Scope::default());
         // A typo is refused at load, not silently ignored.
-        let err = parse_text("sync:\n  items: [chats]\n")
-            .unwrap_err()
-            .to_string();
+        let err = format!(
+            "{:#}",
+            parse_text("sync:\n  server:\n    items: [chats]\n").unwrap_err()
+        );
         assert!(err.contains("unknown sync item 'chats'"), "{}", err);
         assert!(
             err.contains("valid: chat, api, formatting, system, config, preset, command_hist"),
@@ -2156,7 +2085,9 @@ mod tests {
         let offer = cfg.sync().offer();
         assert_eq!(offer.names(), ["command_hist"]);
         assert!(offer.includes("command_history"));
-        assert!(!crate::mirror::Scope::LEGACY.includes("command_history"));
+        // Old flat sync keys are refused.
+        let err = format!("{:#}", parse_text("sync:\n  serve_url: x:1\n").unwrap_err());
+        assert!(err.contains("unknown key `serve_url`"), "{err}");
     }
 
     #[test]
@@ -2164,29 +2095,27 @@ mod tests {
         let cfg = parse_text("command_menu: false\n").unwrap();
         assert!(cfg.msg_separator().enabled);
         assert_eq!(cfg.msg_separator().glyph(), Some('\u{254C}'));
-        let cfg = parse_text("msg_seperator:\n  enabled: false\n").unwrap();
+        let cfg = parse_text("msg_separator:\n  enabled: false\n").unwrap();
         assert!(!cfg.msg_separator().enabled);
         assert_eq!(cfg.msg_separator().glyph(), Some('\u{254C}'));
-        let cfg = parse_text("msg_seperator:\n  char: \"-\"\n").unwrap();
+        let cfg = parse_text("msg_separator:\n  char: \"-\"\n").unwrap();
         assert!(cfg.msg_separator().enabled);
         assert_eq!(cfg.msg_separator().glyph(), Some('-'));
-
-        // merged: the_correct_spelling_is_read_too
-
         let cfg = parse_text("msg_separator:\n  char: \"=\"\n").unwrap();
         assert_eq!(cfg.msg_separator().glyph(), Some('='));
-
-        // merged: the_separator_char_must_be_one_visible_character
+        // The old misspelling is refused.
+        let err = parse_text("msg_seperator:\n  char: \"-\"\n").unwrap_err().to_string();
+        assert!(err.contains("unknown option"), "{err}");
 
         for bad in ["", "ab", "\\u0007", "\\u200b"] {
-            let text = format!("msg_seperator:\n  char: \"{}\"\n", bad);
+            let text = format!("msg_separator:\n  char: \"{}\"\n", bad);
             let err = parse_text(&text).unwrap_err().to_string();
-            assert!(err.contains("msg_seperator.char"), "{:?}: {}", bad, err);
+            assert!(err.contains("msg_separator.char"), "{:?}: {}", bad, err);
         }
         // A wide character is one character.
-        assert!(parse_text("msg_seperator:\n  char: \"\u{ff5c}\"\n").is_ok());
+        assert!(parse_text("msg_separator:\n  char: \"\u{ff5c}\"\n").is_ok());
         // Not checked while the line is off.
-        assert!(parse_text("msg_seperator:\n  enabled: false\n  char: \"ab\"\n").is_ok());
+        assert!(parse_text("msg_separator:\n  enabled: false\n  char: \"ab\"\n").is_ok());
     }
 
     #[test]
@@ -2220,10 +2149,12 @@ mod tests {
         let s = cfg.sync();
         assert!(!s.clean_api_keys);
         assert!(!s.git.clean_api_keys);
-        // Legacy flat key also maps to the server provider.
-        let cfg = parse_text("sync:\n  serve_url: x:1\n  clean_api_keys: false\n").unwrap();
-        assert!(!cfg.sync().clean_api_keys);
-        assert!(cfg.sync().git.clean_api_keys);
+        // Old flat keys are refused rather than migrating.
+        let err = format!(
+            "{:#}",
+            parse_text("sync:\n  serve_url: x:1\n  clean_api_keys: false\n").unwrap_err()
+        );
+        assert!(err.contains("unknown key `serve_url`"), "{err}");
     }
 
     #[test]
@@ -2275,7 +2206,7 @@ mod tests {
             "{:#}",
             parse_text("sync:\n  serve_url: x\n  git:\n    remote: y\n").unwrap_err()
         );
-        assert!(err.contains("cannot be mixed"), "{err}");
+        assert!(err.contains("unknown key `serve_url`"), "{err}");
     }
 
     #[test]
@@ -2335,24 +2266,24 @@ mod tests {
     }
 
     #[test]
-    fn legacy_toml_and_shared_local_legacy_sync_are_honoured() {
+    fn config_toml_is_not_read_and_shared_config_keeps_local_yaml_sync() {
         let base = std::env::temp_dir().join(format!(
-            "tarpi-cfg-legacy-{}",
+            "tarpi-cfg-old-{}",
             uuid::Uuid::new_v4().simple()
         ));
         std::fs::create_dir_all(&base).unwrap();
         std::fs::write(base.join("config.toml"), "chars_per_token = 4.5\n").unwrap();
         let root = StorageRoot::for_root(base.clone());
         let cfg = load_in(&root).unwrap();
-        assert_eq!(cfg.chars_per_token, Some(4.5));
+        assert_eq!(cfg.chars_per_token, None);
 
         let local = base.join("local");
         let data = base.join("data");
         std::fs::create_dir_all(&local).unwrap();
         std::fs::create_dir_all(&data).unwrap();
         std::fs::write(
-            local.join("config.toml"),
-            "[sync]\nuse = \"git\"\n[sync.server]\nserve_url = \"local:1\"\n[sync.git]\nremote = \"local.git\"\n",
+            local.join("config.yaml"),
+            "sync:\n  use: git\n  server:\n    serve_url: \"local:1\"\n  git:\n    remote: \"local.git\"\n",
         )
         .unwrap();
         std::fs::write(
@@ -2464,11 +2395,6 @@ mod tests {
             shared.history_path(),
             Some(data.join("command_history")),
             "command_hist: history reads/writes the shared copy"
-        );
-        assert_eq!(
-            shared.message_history_path(),
-            Some(local.join("message_history")),
-            "the legacy per-device file stays local"
         );
         assert_ne!(root.key("history"), shared.key("history"));
         let _ = std::fs::remove_dir_all(&base);

@@ -180,7 +180,7 @@ mod tests {
     #[test]
     fn tick_yields_while_generating() {
         let mut h = Health::new();
-        let c = Connection::new("llamacpp", "t").unwrap();
+        let c = Connection::new("llamacpp_server", "t").unwrap();
         h.tick(Some(&c), true);
         assert!(!h.busy.load(Ordering::Relaxed), "no probe while generating");
     }
@@ -191,7 +191,7 @@ mod tests {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         let mut h = Health::new();
-        let mut c = Connection::new("llamacpp", "t").unwrap();
+        let mut c = Connection::new("llamacpp_server", "t").unwrap();
         c.url = format!("http://{addr}");
         h.tick(Some(&c), false);
         let (mut sock, _) = tokio::time::timeout(Duration::from_secs(2), listener.accept())
@@ -220,7 +220,7 @@ mod tests {
         // A closed port refuses fast: the actor should mark the
         // connection down without any tick polling from the test.
         let mut h = Health::new();
-        let mut c = Connection::new("llamacpp", "t").unwrap();
+        let mut c = Connection::new("llamacpp_server", "t").unwrap();
         c.url = "http://127.0.0.1:1".to_string();
         h.tick(Some(&c), false);
         let deadline = Instant::now() + Duration::from_secs(10);

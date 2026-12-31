@@ -14,10 +14,8 @@ resolver = "2"
 anyhow = "1"
 chrono = "0.4"
 crc32fast = "1"
-half = "2"
 m2v = "0.10"
 memmap2 = "0.9"
-safetensors = "0.5"
 tokenizers = { version = "1.0.1", default-features = false, features = ["wordpiece", "normalizers", "convert", "regex"], optional = true }
 tract-onnx = { version = "0.23.12", default-features = false, optional = true }
 tract-linalg = { version = "0.23.12", features = ["multithread-mm"], optional = true }
@@ -37,7 +35,6 @@ serde_json = "1"
 serde_yaml = "0.9"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "net", "io-util"] }
 tokio-util = { version = "0.7", features = ["rt"] }
-toml = "0.8"
 unicode-width = "0.2"
 uuid = { version = "1", features = ["v4"] }
 regex = "1.13.2"

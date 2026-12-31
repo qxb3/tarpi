@@ -103,7 +103,7 @@ pub fn write_fixture(xdg: &Path, messages: usize) {
     let cfg = xdg.join("tarpi");
     write(
         &cfg.join("config.yaml"),
-        "chars_per_token: 3.2\nmsg_seperator:\n  enabled: true\n  char: \"\u{254c}\"\n",
+        "chars_per_token: 3.2\nmsg_separator:\n  enabled: true\n  char: \"\u{254c}\"\n",
     );
     write(
         &cfg.join("characters/Tarpi.json"),
@@ -112,7 +112,7 @@ pub fn write_fixture(xdg: &Path, messages: usize) {
     // An API connection keeps the "no connection" hint off the status row.
     write(
         &cfg.join("api.yaml"),
-        "schema: 3\nactive: openai\nconnections:\n  - name: openai\n    kind: openai\n    url: http://127.0.0.1:8080/v1\n    api_key: sk-harness\n    params:\n      model: gpt-4o-mini\n",
+        "active: openai\nconnections:\n  - name: openai\n    kind: openai\n    url: http://127.0.0.1:8080/v1\n    api_key: sk-harness\n    params:\n      model: gpt-4o-mini\n",
     );
     write(
         &cfg.join("persona/user.yaml"),
@@ -197,11 +197,11 @@ pub fn write_api(
     url_path: &str,
 ) {
     let (name, k, key, model_line) = match kind {
-        "llamacpp" => ("local", "llamacpp", "", ""),
+        "llamacpp" => ("local", "llamacpp_server", "", ""),
         "openai" => ("mock", "openai", "sk-mock", "model: mock-text\n"),
         "chat" => ("mock", "chat", "sk-mock", "model: mock-model\n"),
-        "openrouter" => ("mock", "openrouter", "sk-or", "model: mock-or/model\n"),
-        "ollama" => ("mock", "ollama", "", "model: mock-ollama:latest\n"),
+        "openrouter" => ("mock", "openrouter_chat", "sk-or", "model: mock-or/model\n"),
+        "ollama" => ("mock", "ollama_chat", "", "model: mock-ollama:latest\n"),
         _ => unreachable!(),
     };
     let model_line = match model {
@@ -225,13 +225,13 @@ pub fn write_api(
     write(
         &cfg.join("api.yaml"),
         &format!(
-            "schema: 3\nactive: {name}\nconnections:\n  - name: {name}\n    kind: {k}\n    url: http://127.0.0.1:{port}{url_path}\n    api_key: '{key}'\n{params}"
+            "active: {name}\nconnections:\n  - name: {name}\n    kind: {k}\n    url: http://127.0.0.1:{port}{url_path}\n    api_key: '{key}'\n{params}"
         ),
     );
 }
 
 /// Write an `api.yaml` for a catalog profile (kind id = profile id). Used by
-/// the catalog live-harness scenarios; legacy `write_api` stays unchanged.
+/// the catalog live-harness scenarios.
 pub fn write_catalog_api(
     cfg: &Path,
     kind: &str,
@@ -262,9 +262,38 @@ pub fn write_catalog_api(
     write(
         &cfg.join("api.yaml"),
         &format!(
-            "schema: 3\nactive: {kind}\nconnections:\n  - name: {kind}\n    kind: {kind}\n    url: http://127.0.0.1:{port}{url_path}\n    api_key: '{api_key}'\n{params}"
+            "active: {kind}\nconnections:\n  - name: {kind}\n    kind: {kind}\n    url: http://127.0.0.1:{port}{url_path}\n    api_key: '{api_key}'\n{params}"
         ),
     );
+}
+
+/// All prompt text in a wire request: the prompt field for text completion,
+/// or every chat message's text for chat completions.
+pub fn wire_text(body: &Value) -> String {
+    if let Some(p) = body.get("prompt").and_then(Value::as_str) {
+        return p.to_string();
+    }
+    let mut out = String::new();
+    if let Some(msgs) = body.get("messages").and_then(Value::as_array) {
+        for m in msgs {
+            if let Some(name) = m.get("name").and_then(Value::as_str) {
+                out.push_str(name);
+                out.push_str(": ");
+            }
+            let content = match m.get("content") {
+                Some(Value::String(s)) => s.clone(),
+                Some(Value::Array(parts)) => parts
+                    .iter()
+                    .filter_map(|p| p.get("text").and_then(Value::as_str))
+                    .collect::<Vec<_>>()
+                    .join("\n"),
+                _ => String::new(),
+            };
+            out.push_str(&content);
+            out.push('\n');
+        }
+    }
+    out
 }
 
 pub fn chat_path(cfg: &Path, avatar: &str, file: &str) -> PathBuf {

@@ -105,17 +105,6 @@ impl Stats {
     }
 }
 
-/// Result of `--migrate` / `connect --use git --migrate`.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct MigrateStats {
-    pub downloaded: usize,
-    pub replaced: usize,
-    pub unchanged: usize,
-    pub unreadable: usize,
-    pub config: bool,
-    pub blobs_fetched: usize,
-}
-
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 struct BlobCache {
     size: u64,
@@ -157,26 +146,21 @@ fn parse_item_settings_bytes(bytes: &[u8]) -> Result<Vec<String>> {
     if trimmed.is_empty() {
         return Ok(Vec::new());
     }
-    let raw_items: Vec<String> = if trimmed.starts_with('[') {
-        serde_json::from_str::<Vec<String>>(trimmed)
-            .with_context(|| "parsing remote .item-settings as a JSON list")?
-    } else {
-        trimmed
-            .split(|c: char| c == ',' || c.is_whitespace())
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(str::to_string)
-            .collect()
-    };
+    let raw_items: Vec<String> = trimmed
+        .split(|c: char| c == ',' || c.is_whitespace())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .collect();
     let scope = Scope::parse(&raw_items).map_err(|e| anyhow!("remote .item-settings: {e}"))?;
     Ok(scope.names().into_iter().map(str::to_string).collect())
 }
 
-/// `None` means no `.item-settings` file is in the repository (legacy
-/// default); `Some([])` means the file exists and selects nothing.
+/// `None` or `Some([])` select nothing: a repository without `.item-settings`
+/// shares no files until `--set-items` writes one.
 fn scope_from_item_names(items: Option<&[String]>) -> Result<Scope> {
     match items {
-        None => Ok(Scope::LEGACY),
+        None => Ok(Scope::default()),
         Some(names) => Scope::parse(names).map_err(|e| anyhow!(".item-settings: {e}")),
     }
 }
@@ -190,37 +174,7 @@ struct RemoteTreeCache {
     /// Path → blob OID for the fetched remote tree. Only the OID is kept:
     /// the size duplicated the `base`/`blobs` maps, and the authoritative
     /// size check happens on the fetched blob header (`cat-file`).
-    #[serde(deserialize_with = "de_oid_entries")]
     entries: HashMap<String, String>,
-}
-
-/// Remote-tree entries as stored on disk: new files write `path → oid`
-/// strings; older files wrote `path → [size, oid]` tuples. Accept both so
-/// an upgraded state file keeps its base map (a parse failure would reset
-/// it and look like mass conflicts on the next round).
-fn de_oid_entries<'de, D>(d: D) -> std::result::Result<HashMap<String, String>, D::Error>
-where
-    D: serde::Deserializer<'de>,
-{
-    #[derive(Deserialize)]
-    #[serde(untagged)]
-    enum Stored {
-        Old((u64, String)),
-        New(String),
-    }
-    let raw = HashMap::<String, Stored>::deserialize(d)?;
-    Ok(raw
-        .into_iter()
-        .map(|(p, v)| {
-            (
-                p,
-                match v {
-                    Stored::Old((_, oid)) => oid,
-                    Stored::New(oid) => oid,
-                },
-            )
-        })
-        .collect())
 }
 
 impl RemoteTreeCache {
@@ -278,8 +232,6 @@ impl RemoteTreeCache {
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 struct SyncState {
-    #[serde(default = "state_version")]
-    version: u32,
     #[serde(default)]
     remote_commit: Option<String>,
     /// The provider identity this state belongs to. If the configured remote,
@@ -302,19 +254,14 @@ struct SyncState {
     #[serde(default)]
     remote_tree: Option<RemoteTreeCache>,
     /// Item names from the repository `.item-settings` at the last synced
-    /// commit. `None` means the file was absent (legacy default scope).
+    /// commit. `None` means the file was absent.
     #[serde(default)]
     items: Option<Vec<String>>,
-}
-
-fn state_version() -> u32 {
-    2
 }
 
 impl Default for SyncState {
     fn default() -> Self {
         SyncState {
-            version: state_version(),
             remote_commit: None,
             remote: None,
             branch: None,
@@ -787,22 +734,13 @@ impl GitClient {
             }
         }
         let (mut state, state_bytes) = load_state_with_bytes(&cache_dir);
-        if state.version < state_version() {
-            // Blob cache entries from an older state format may lack the
-            // cleaning flag; rehash local files once (the base map stays).
-            state.blobs.clear();
-            state.version = state_version();
-        }
         if newly_created {
             // Blob objects from an older cache are gone; rehash local files next round.
             state.blobs.clear();
         }
-        let legacy_identity =
-            state.remote.is_none() && state.branch.is_none() && state.prefix.is_none();
-        let identity_changed = !legacy_identity
-            && (state.remote.as_deref() != Some(remote.as_str())
-                || state.branch.as_deref() != Some(gc.branch.as_str())
-                || state.prefix != gc.path);
+        let identity_changed = state.remote.as_deref() != Some(remote.as_str())
+            || state.branch.as_deref() != Some(gc.branch.as_str())
+            || state.prefix != gc.path;
         if identity_changed {
             // Different remote/branch/path: keep the local blob cache (Git blob
             // OIDs don't depend on the path) but forget the old shared base.
@@ -817,7 +755,7 @@ impl GitClient {
         state.remote = Some(remote.clone());
         state.branch = Some(gc.branch.clone());
         state.prefix = gc.path.clone();
-        let scope = scope_from_item_names(state.items.as_deref()).unwrap_or(Scope::LEGACY);
+        let scope = scope_from_item_names(state.items.as_deref()).unwrap_or_default();
         std::fs::create_dir_all(&root).with_context(|| format!("creating {}", root.display()))?;
         let env = auth_env(gc, &cache_dir)?;
         let mut scanner = Scanner::new(root.clone(), scope);
@@ -872,8 +810,7 @@ impl GitClient {
     }
 
     /// Read `.item-settings` from the fetched remote head. `None` when the
-    /// file is absent (legacy default scope), `Some(vec![])` when it is
-    /// present and selects nothing.
+    /// file is absent, `Some(vec![])` when it is present and selects nothing.
     fn remote_items(&self, head: &str) -> Result<Option<Vec<String>>> {
         let path = self.full_repo_path(ITEM_SETTINGS_FILE);
         let out = self.exec_ok(&["ls-tree", "-z", head, "--", &path], &self.root, None, &[])?;
@@ -918,7 +855,7 @@ impl GitClient {
                     self.remote_items(h)?
                 }
             }
-            None => None,
+            None => self.state.items.clone(),
         };
         let scope = scope_from_item_names(items.as_deref())?;
         self.apply_scope(scope);
@@ -2176,110 +2113,6 @@ impl GitClient {
         stats.commits_pushed += 1;
         Ok((stats, false))
     }
-
-    /// One-way pull of everything the remote offers into this data root,
-    /// keeping differing local copies as conflict files. No state is saved.
-    pub fn migrate(&mut self) -> Result<MigrateStats> {
-        let _lock = SyncLock::acquire(&self.lock_path)?;
-        self.clean_stale_git_state();
-        let head = self.fetch_head()?;
-        let Some(head) = head else {
-            return Ok(MigrateStats::default());
-        };
-        let _ = self.load_scope_for(Some(&head))?;
-        let scope_names: Vec<String> = self.scope.names().into_iter().map(str::to_string).collect();
-        let (remote, head_time, _) = self.list_remote(&head, &scope_names)?;
-
-        // Hash local files in one batch (and reuse the blob cache when there
-        // is one) and compare blob OIDs: unchanged files never need their
-        // remote blob downloaded just to be skipped.
-        let sc = self.scanner.clone();
-        let (found, local_unreadable) = {
-            let mut scanner = sc.lock().unwrap_or_else(|e| e.into_inner());
-            let found = scanner.scan();
-            let unreadable = scanner.unreadable();
-            let found: Vec<Entry> = found
-                .into_iter()
-                .filter(|e| remote.contains_key(&e.path))
-                .collect();
-            (found, unreadable)
-        };
-        let (local, _local_fnv, skip, _blobs_changed) =
-            self.local_data(&found, local_unreadable)?;
-        let mut need_oids: HashSet<String> = HashSet::new();
-        for e in remote.values() {
-            if is_skipped(&skip, &e.path) {
-                continue;
-            }
-            if !local.get(&e.path).is_some_and(|l| l.hash == e.hash) {
-                need_oids.insert(e.hash.clone());
-            }
-        }
-        let blobs = self.fetch_blobs_batch(&need_oids)?;
-        let mut entries: Vec<Entry> = remote.into_values().collect();
-        entries.sort_by_key(|e| e.path == "config.yaml");
-        let mut stats = MigrateStats {
-            blobs_fetched: blobs.len(),
-            ..Default::default()
-        };
-        let mut first_err: Option<anyhow::Error> = None;
-        for e in entries {
-            if is_skipped(&skip, &e.path) {
-                stats.unreadable += 1;
-                continue;
-            }
-            // The local blob OID already matches the remote one (including
-            // cleaned API keys and config without the machine-local sync block).
-            if local.get(&e.path).is_some_and(|l| l.hash == e.hash) {
-                stats.unchanged += 1;
-                continue;
-            }
-            let Some(bytes) = blobs.get(&e.hash) else {
-                continue;
-            };
-            let dest = to_fs(&self.root, &e.path);
-            let cleaned = is_sync_cleaned_file(&e.path, self.clean_api_keys);
-            match std::fs::read(&dest) {
-                Ok(_) => {
-                    if let Err(err) = backup_to_conflict(&dest) {
-                        if first_err.is_none() {
-                            first_err = Some(err);
-                        }
-                        continue;
-                    }
-                    stats.replaced += 1;
-                }
-                Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
-                Err(_) => {
-                    stats.unreadable += 1;
-                    continue;
-                }
-            }
-            let to_write: Vec<u8> = if e.path == "config.yaml" {
-                let old = std::fs::read(&dest).ok();
-                merge_config_sync(old.as_deref(), bytes)
-            } else if cleaned {
-                let old = std::fs::read(&dest).ok();
-                merge_sync_bytes(&e.path, old.as_deref(), bytes, self.clean_api_keys)
-            } else {
-                bytes.clone()
-            };
-            if let Err(err) = write_atomic(&dest, &to_write, Some(head_time)) {
-                if first_err.is_none() {
-                    first_err = Some(err);
-                }
-                continue;
-            }
-            stats.downloaded += 1;
-            if e.path == "config.yaml" {
-                stats.config = true;
-            }
-        }
-        if let Some(err) = first_err {
-            return Err(err);
-        }
-        Ok(stats)
-    }
 }
 
 /// Human-readable status for `tarpi git-sync --status`.
@@ -2300,7 +2133,7 @@ pub fn status_text(gc: &GitSyncConfig, cache_dir: &Path) -> String {
         gc.path.as_deref().unwrap_or("(repository root)")
     ));
     let state = load_state(cache_dir);
-    let scope = scope_from_item_names(state.items.as_deref()).unwrap_or(Scope::LEGACY);
+    let scope = scope_from_item_names(state.items.as_deref()).unwrap_or_default();
     let items = if scope.names().is_empty() {
         "nothing".to_string()
     } else {
@@ -2620,7 +2453,6 @@ pub async fn start_session(
         "  tarpi git-sync --pull      download remote changes only\n",
         "  tarpi git-sync --push      upload local changes only\n",
         "  tarpi git-sync --status    show provider/scope/last commit/log status\n",
-        "  tarpi git-sync --migrate   one-way download everything remote offers into ~/.config/tarpi\n",
         "  tarpi git-sync --set-items chat,api,formatting,system,config,preset,command_hist\n",
         "                            save the synced items for every client in .item-settings\n",
         "\n",
@@ -2640,47 +2472,25 @@ struct GitSyncCli {
     pull: bool,
     #[arg(long)]
     push: bool,
-    #[arg(long)]
-    migrate: bool,
     #[arg(long, value_name = "ITEMS")]
     set_items: Option<String>,
 }
 
 enum CliDone {
     Synced(Stats),
-    Migrated(MigrateStats),
     ItemsSet(Scope),
-}
-
-/// Run a migrate with an already parsed config (used by `connect --use git --migrate`).
-pub async fn migrate_with_config(cfg: &config::FileConfig) -> Result<MigrateStats> {
-    let sync = cfg.sync();
-    let gc = sync.git;
-    if !gc.is_configured() {
-        bail!("no git sync configured: set sync.git.remote in config.yaml");
-    }
-    let local = config::local_dir().ok_or_else(|| anyhow!("no config directory on this system"))?;
-    let root = config::data_root().unwrap_or_else(|| local.clone());
-    let cache_dir = cache_dir_for(&local, &root);
-    let lock = local.join(".sync.lock");
-    tokio::task::spawn_blocking(move || -> Result<MigrateStats> {
-        let mut client = GitClient::open(root, cache_dir, lock, &gc)?;
-        client.migrate()
-    })
-    .await
-    .map_err(|e| anyhow!("git sync task failed: {}", e))?
 }
 
 pub async fn run_cli() -> Result<()> {
     let argv: Vec<String> = std::env::args().skip(1).collect();
     let cli = GitSyncCli::parse_from(argv);
-    let selected = [cli.status, cli.once, cli.pull, cli.push, cli.migrate]
+    let selected = [cli.status, cli.once, cli.pull, cli.push]
         .iter()
         .filter(|b| **b)
         .count()
         + usize::from(cli.set_items.is_some());
     if selected > 1 {
-        bail!("choose only one of --status, --once, --pull, --push, --migrate, --set-items");
+        bail!("choose only one of --status, --once, --pull, --push, --set-items");
     }
     let cfg = config::load()?;
     let sync = cfg.sync();
@@ -2701,13 +2511,11 @@ pub async fn run_cli() -> Result<()> {
         None => None,
     };
     let mode = if cli.pull {
-        Some(SyncMode::Pull)
+        SyncMode::Pull
     } else if cli.push {
-        Some(SyncMode::Push)
-    } else if cli.migrate {
-        None
+        SyncMode::Push
     } else {
-        Some(SyncMode::Once)
+        SyncMode::Once
     };
     let lock = local.join(".sync.lock");
     let done = tokio::task::spawn_blocking(move || -> Result<CliDone> {
@@ -2716,10 +2524,7 @@ pub async fn run_cli() -> Result<()> {
             client.set_items(scope)?;
             return Ok(CliDone::ItemsSet(scope));
         }
-        match mode {
-            Some(m) => client.cycle_mode(m).map(CliDone::Synced),
-            None => client.migrate().map(CliDone::Migrated),
-        }
+        client.cycle_mode(mode).map(CliDone::Synced)
     })
     .await
     .map_err(|e| anyhow!("git sync task failed: {}", e))??;
@@ -2730,10 +2535,6 @@ pub async fn run_cli() -> Result<()> {
                 Some(t) => println!("git sync: {}", t),
                 None => println!("git sync: already in step"),
             }
-            print_warnings(clean_api);
-        }
-        CliDone::Migrated(stats) => {
-            print_migrated(&stats);
             print_warnings(clean_api);
         }
         CliDone::ItemsSet(scope) => {
@@ -2750,25 +2551,6 @@ pub async fn run_cli() -> Result<()> {
         }
     }
     Ok(())
-}
-
-pub fn print_migrated(stats: &MigrateStats) {
-    println!(
-        "migrated: {} downloaded, {} replaced, {} already up to date{}",
-        stats.downloaded,
-        stats.replaced,
-        stats.unchanged,
-        if stats.unreadable > 0 {
-            format!(", {} unreadable and skipped", stats.unreadable)
-        } else {
-            String::new()
-        }
-    );
-    if stats.config {
-        println!(
-            "note: config.yaml was migrated without replacing this device's sync provider settings"
-        );
-    }
 }
 
 #[cfg(test)]
@@ -2829,7 +2611,29 @@ mod tests {
             .output()
             .unwrap();
         assert!(out.status.success());
+        // Test remotes start with the usual .item-settings selection.
+        seed_items_commit(&base, &remote, "chat\napi\nsystem\n", "main");
         (base, remote)
+    }
+
+    fn seed_items_commit(base: &Path, remote: &Path, items: &str, branch: &str) {
+        let seed = base.join(format!("seed-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&seed).unwrap();
+        git_plain(&["init", "--quiet", "."], &seed);
+        std::fs::write(seed.join(".item-settings"), items).unwrap();
+        git_plain(&["add", "-A"], &seed);
+        git_plain(&["commit", "--quiet", "-m", "seed items"], &seed);
+        git_plain(
+            &[
+                "push",
+                "--quiet",
+                "--force",
+                &remote.to_string_lossy(),
+                &format!("HEAD:refs/heads/{}", branch),
+            ],
+            &seed,
+        );
+        let _ = std::fs::remove_dir_all(&seed);
     }
 
     fn open_client(base: &Path, root: &Path, remote: &Path, gc: &GitSyncConfig) -> GitClient {
@@ -2944,11 +2748,8 @@ mod tests {
     fn clean_api_keys_defaults_true_and_items_parse_from_repo_settings() {
         let g = gc("file:///tmp/x");
         assert!(g.clean_api_keys, "API keys are cleaned by default");
-        // Legacy default includes chat + api + system; keys are cleaned by default.
-        assert_eq!(
-            scope_from_item_names(None).unwrap().names(),
-            vec!["chat", "api", "system"]
-        );
+        // No .item-settings file selects nothing; keys are cleaned by default.
+        assert!(scope_from_item_names(None).unwrap().names().is_empty());
         assert_eq!(
             parse_git_items_arg("chat, command_hist").unwrap().names(),
             vec!["chat", "command_hist"]
@@ -2959,7 +2760,7 @@ mod tests {
             parse_item_settings_bytes(&bytes).unwrap(),
             vec!["chat", "api", "system"]
         );
-        // Present but empty selects nothing, unlike an absent file.
+        // Present but empty selects nothing too.
         assert!(scope_from_item_names(Some(&[])).unwrap().names().is_empty());
     }
 
@@ -2971,9 +2772,10 @@ mod tests {
         write_root_file(&root_a, "characters/Tarpi.json", "{}", 1_000);
         write_root_file(&root_a, "command_history", "/help\nhello\n", 1_000);
 
-        // The legacy default (chat, api, system) leaves command_history local.
+        // Selecting chat leaves command_history local.
         let g = gc("unused");
         let mut a = open_client(&base.join("a"), &root_a, &remote, &g);
+        set_items(&mut a, &["chat"]);
         let s1 = a.cycle().unwrap();
         assert_eq!(s1.pushed, 1, "{s1:?}");
         let tree = git_plain(
@@ -3197,6 +2999,7 @@ mod tests {
         write_root_file(&root_a, "characters/Tarpi.json", "{}", 1_000);
         write_root_file(&root_a, "persona/user.yaml", "name: User\n", 1_000);
         let mut a = open_client(&base.join("a"), &root_a, &remote, &g);
+        set_items(&mut a, &["chat", "api", "system"]);
         let sa = a.cycle().unwrap();
         assert_eq!(sa.commits_pushed, 1, "{sa:?}");
         let names = git_plain(
@@ -3584,76 +3387,6 @@ mod tests {
         let _ = std::fs::remove_dir_all(&base);
     }
 
-    #[test]
-    fn migrate_is_one_way_and_keeps_local_conflict_copies() {
-        let (base, remote) = make_remote("migrate");
-        let root_a = base.join("a/tarpi");
-        std::fs::create_dir_all(&root_a).unwrap();
-        let g = gc("unused");
-        write_root_file(
-            &root_a,
-            "characters/Tarpi.json",
-            "{\"name\":\"Tarpi\"}",
-            1_000,
-        );
-        write_root_file(
-            &root_a,
-            "config.yaml",
-            "sync:\n  git:\n    remote: x\nchars_per_token: 3.2\n",
-            1_000,
-        );
-        let mut a = open_client(&base.join("a"), &root_a, &remote, &g);
-        set_items(&mut a, &["chat", "system", "config"]);
-        a.cycle().unwrap();
-
-        let root_b = base.join("b/tarpi");
-        std::fs::create_dir_all(&root_b).unwrap();
-        write_root_file(
-            &root_b,
-            "characters/Tarpi.json",
-            "{\"name\":\"Local\"}",
-            1_000,
-        );
-        let gb = g.clone();
-        let mut b = open_client(&base.join("b"), &root_b, &remote, &gb);
-        let stats = b.migrate().unwrap();
-        assert_eq!(stats.downloaded, 2, "{stats:?}");
-        assert_eq!(stats.replaced, 1, "{stats:?}");
-        assert_eq!(stats.blobs_fetched, 2, "{stats:?}");
-        assert!(stats.config);
-        assert_eq!(
-            std::fs::read_to_string(root_b.join("characters/Tarpi.json")).unwrap(),
-            "{\"name\":\"Tarpi\"}"
-        );
-        // Conflict copy of local file exists.
-        let names: Vec<_> = std::fs::read_dir(root_b.join("characters"))
-            .unwrap()
-            .flatten()
-            .map(|e| e.file_name().to_string_lossy().to_string())
-            .collect();
-        assert!(names.iter().any(|n| n.contains(".conflict-")), "{names:?}");
-        // Repeated migrate is a no-op: config.yaml is unchanged once its local
-        // sync block is excluded, and no extra conflict copy appears.
-        let conflicts_before = std::fs::read_dir(&root_b)
-            .unwrap()
-            .flatten()
-            .filter(|e| e.file_name().to_string_lossy().contains(".conflict-"))
-            .count();
-        let stats2 = b.migrate().unwrap();
-        assert_eq!(stats2.downloaded, 0, "{stats2:?}");
-        assert_eq!(stats2.replaced, 0, "{stats2:?}");
-        assert_eq!(stats2.blobs_fetched, 0, "{stats2:?}");
-        assert!(!stats2.config);
-        let conflicts_after = std::fs::read_dir(&root_b)
-            .unwrap()
-            .flatten()
-            .filter(|e| e.file_name().to_string_lossy().contains(".conflict-"))
-            .count();
-        assert_eq!(conflicts_before, conflicts_after);
-        let _ = gb;
-        let _ = std::fs::remove_dir_all(&base);
-    }
-
     #[cfg(unix)]
     #[test]
     fn unsupported_remote_entries_are_rejected() {
@@ -3661,6 +3394,7 @@ mod tests {
         let seed = base.join("seed");
         std::fs::create_dir_all(seed.join("chats/Tarpi")).unwrap();
         git_plain(&["init", "--quiet", "."], &seed);
+        std::fs::write(seed.join(".item-settings"), "chat\n").unwrap();
         std::os::unix::fs::symlink("other", seed.join("chats/Tarpi/link")).unwrap();
         git_plain(&["add", "-A"], &seed);
         git_plain(&["commit", "--quiet", "-m", "bad symlink"], &seed);
@@ -3668,6 +3402,7 @@ mod tests {
             &[
                 "push",
                 "--quiet",
+                "--force",
                 &remote.to_string_lossy(),
                 "HEAD:refs/heads/main",
             ],
@@ -3742,6 +3477,7 @@ mod tests {
             &["init", "--bare", "--quiet", remote2.to_str().unwrap()],
             &base,
         );
+        seed_items_commit(&base, &remote2, "chat\napi\nsystem\n", "main");
         let mut b = open_client(&base, &root, &remote2, &g);
         let s = b.cycle().unwrap();
         assert_eq!(s.pushed, 1, "new remote push: {s:?}");
@@ -3752,6 +3488,7 @@ mod tests {
         .contains("characters/Tarpi.json"));
 
         // Switching to a branch that does not exist yet also starts cleanly.
+        seed_items_commit(&base, &remote2, "chat\napi\nsystem\n", "other");
         let mut gb = g.clone();
         gb.branch = "other".into();
         let mut c = open_client(&base, &root, &remote2, &gb);
@@ -3768,6 +3505,7 @@ mod tests {
         let mut gp = g.clone();
         gp.path = Some("sub".into());
         let mut d = open_client(&base, &root, &remote2, &gp);
+        set_items(&mut d, &["chat", "api", "system"]);
         let s = d.cycle().unwrap();
         assert_eq!(s.pushed, 1, "new prefix push: {s:?}");
         let names = git_plain(
@@ -3934,12 +3672,14 @@ mod tests {
         git_plain(&["init", "--quiet", "."], &seed);
         let weird = OsString::from_vec(b"bad\xff.txt".to_vec());
         std::fs::write(seed.join(weird), "keep\n").unwrap();
+        std::fs::write(seed.join(".item-settings"), "chat\n").unwrap();
         git_plain(&["add", "-A"], &seed);
         git_plain(&["commit", "--quiet", "-m", "seed"], &seed);
         git_plain(
             &[
                 "push",
                 "--quiet",
+                "--force",
                 &remote.to_string_lossy(),
                 "HEAD:refs/heads/main",
             ],
@@ -4084,7 +3824,14 @@ mod tests {
 
     #[test]
     fn item_settings_live_under_the_configured_path_prefix() {
-        let (base, remote) = make_remote("itemprefix");
+        let base = temp_dir("itemprefix");
+        let remote = base.join("remote.git");
+        let out = Command::new("git")
+            .args(["init", "--bare", "--quiet"])
+            .arg(&remote)
+            .output()
+            .unwrap();
+        assert!(out.status.success());
         let root = base.join("a/tarpi");
         let mut g = gc("unused");
         g.path = Some("tarpi-data".into());
@@ -4125,34 +3872,22 @@ mod tests {
     }
 
     #[test]
-    fn remote_tree_cache_reads_old_and_new_entry_forms() {
-        // Old on-disk form: path -> [size, oid]. New form: path -> oid.
-        // Both must load (a reset base map would look like mass conflicts).
-        let old = r#"{"version":2,"remote_commit":"abc","base":{"api.yaml":"o1"},
+    fn remote_tree_cache_serializes_string_oids() {
+        let st: SyncState = serde_json::from_str(
+            r#"{"remote_commit":"abc","base":{"api.yaml":"o1"},
             "remote_tree":{"commit":"abc","commit_time_ms":5,"scope":["api"],
-            "entries":{"api.yaml":[99,"o1"],"chat.jsonl":[3,"o2"]}}}"#;
-        let st: SyncState = serde_json::from_str(old).unwrap();
-        let tree = st.remote_tree.as_ref().unwrap();
-        assert_eq!(tree.entries.get("api.yaml").map(String::as_str), Some("o1"));
-        assert_eq!(
-            tree.entries.get("chat.jsonl").map(String::as_str),
-            Some("o2")
-        );
-
-        let new = r#"{"version":2,"remote_commit":"abc","base":{"api.yaml":"o1"},
-            "remote_tree":{"commit":"abc","commit_time_ms":5,"scope":["api"],
-            "entries":{"api.yaml":"o1"}}}"#;
-        let st: SyncState = serde_json::from_str(new).unwrap();
+            "entries":{"api.yaml":"o1"}}}"#,
+        )
+        .unwrap();
         assert_eq!(
             st.remote_tree
+                .as_ref()
                 .unwrap()
                 .entries
                 .get("api.yaml")
                 .map(String::as_str),
             Some("o1")
         );
-
-        // Serializing writes the slim string form (no size tuples).
         let mut st = SyncState::default();
         st.remote_tree = Some(RemoteTreeCache {
             commit: "c".into(),
@@ -4162,7 +3897,6 @@ mod tests {
         });
         let text = serde_json::to_string(&st).unwrap();
         assert!(text.contains(r#""api.yaml":"oid""#), "{text}");
-        assert!(!text.contains("[99,"), "{text}");
     }
 
     #[test]
@@ -4212,6 +3946,8 @@ mod tests {
         write_root_file(&root, "characters/B.json", "{\"b\":1}", 1_000);
         let g = gc("unused");
         let mut c = open_client(&base, &root, &remote, &g);
+        let head = c.fetch_head().unwrap();
+        c.load_scope_for(head.as_deref()).unwrap();
         let mut scanner = Scanner::new(root.clone(), c.scope);
         let found = scanner.scan();
         assert_eq!(found.len(), 2, "{found:?}");

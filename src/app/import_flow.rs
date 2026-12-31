@@ -618,15 +618,15 @@ fn lore_after_save_in(
     let ask = card
         .as_ref()
         .and_then(|card| crate::lorestore::from_card(card, &saved.avatar, &saved.avatar).ok())
-        .filter(|imp| {
+        .filter(|_| {
             !books
                 .iter()
-                .any(|b| b.is_copy_of(&saved.avatar, &imp.book.name))
+                .any(|b| b.is_copy_of(&saved.avatar))
         })
         .map(|imp| (imp.book.name.clone(), imp.book.entries.len()));
     let outdated = card.as_ref().is_some_and(|card| {
         books.iter().any(|b| {
-            !b.source.is_empty() && b.is_copy_of(&saved.avatar, "") && b.card_book_changed(card)
+            b.is_copy_of(&saved.avatar) && b.card_book_changed(card)
         })
     });
     (ask, outdated)

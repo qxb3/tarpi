@@ -9,13 +9,13 @@
 //! lets either side see at once when the other is gone. The server's token is
 //! made the first time and kept in `~/.config/tarpi/serve-token`; a device
 //! proves it knows it with `auth` before anything else is answered. With
-//! `sync: serve_trust_all: true` in `config.yaml` no token is asked for at all.
+//! `sync.server.serve_trust_all: true` in `config.yaml` no token is asked for at all.
 //!
 //! Requests (the `"op"` of a message from the device):
 //!
 //! | op | Does |
 //! | --- | --- |
-//! | `hello` | `{"proto"}`: answered even before `auth`: `{"tarpi": version, "proto": 3, "token": bool, "sync": [items]}` (does this server want a token; which kinds of files it offers — its `sync: items:`)
+//! | `hello` | `{"proto"}`: answered even before `auth`: `{"tarpi": version, "proto": 3, "token": bool, "sync": [items]}` (does this server want a token; which kinds of files it offers — its `sync.server.items`)
 //! | `auth` | `{"token"}`, or `{"proof"}` on an encrypted link (see `wire::proof`): `ok` (with the server's own `proof` on an encrypted link), or `401` and the server closes the link |
 //! | `manifest` | every shared file: path, size, modification time, hash (the body is the JSON list) |
 //! | `get` | `{"path"}`: the file's bytes in the body, its time in `mtime` |
@@ -28,7 +28,7 @@
 //! authenticated device when a shared file changes here or through another
 //! device, so each syncs at once.
 //!
-//! Only the files the serving machine offers (its `sync: items:`, see
+//! Only the files the serving machine offers (its `sync.server.items`, see
 //! `mirror::Scope`) can be reached; any other path is refused. The link is
 //! plain TCP: use it on a network you trust, or with
 //! `--local` through an SSH tunnel.
@@ -55,13 +55,13 @@ use tokio::net::{TcpListener, TcpStream};
                   screen: the command just runs until you stop it with Ctrl+C. By default \
                   it listens on every network interface; --local limits it to this \
                   machine. Clients need the token it prints (kept in \
-                  ~/.config/tarpi/serve-token), unless `serve_trust_all: true` is set under `sync:` in \
+                  ~/.config/tarpi/serve-token), unless `serve_trust_all: true` is set under `sync.server:` in \
                   config.yaml: then anyone who can reach the port is let in. The \
                   connection is a plain, unencrypted TCP link, so only use it on a network you trust.",
     after_help = concat!(
         "EXAMPLES:\n",
         "  tarpi serve                 share on the network, port 7878\n",
-        "  (sync: items: [chat, api, formatting, system, config, preset, command_hist] in config.yaml chooses what is shared)\n",
+        "  (sync.server.items: [chat, api, formatting, system, config, preset, command_hist] in config.yaml chooses what is shared)\n",
         "  tarpi serve --local         this machine only (e.g. behind an SSH tunnel)\n",
         "  tarpi serve -p 9000         another port\n",
         "  tarpi serve --new-token     replace the token (connected devices must be given the new one)"
@@ -91,9 +91,9 @@ const SILENCE: Duration = Duration::from_secs(5);
 struct State {
     root: PathBuf,
     token: String,
-    /// `sync.serve_trust_all`: no token is asked for.
+    /// `sync.server.serve_trust_all`: no token is asked for.
     trust_all: bool,
-    /// `sync.encrypted`: the link to every device is encrypted.
+    /// `sync.server.encrypted`: the link to every device is encrypted.
     encrypted: bool,
     /// `sync.items`: the kinds of files this machine offers to connecting
     /// devices (the connecting side cannot choose more than this).
@@ -211,7 +211,7 @@ pub async fn run(services: std::sync::Arc<crate::services::Services>) -> Result<
         println!();
         println!("  connect  tarpi connect");
         println!(
-            "           sync: serve_url: {}:{}  serve_trust_all: true",
+            "           sync:\n             server:\n               serve_url: {}:{}\n               serve_trust_all: true",
             host, cli.port
         );
         println!("  warning  anyone who can reach this port can read and change everything shared");
@@ -223,21 +223,22 @@ pub async fn run(services: std::sync::Arc<crate::services::Services>) -> Result<
         println!();
         println!("  token    {}", token);
         println!("  connect  tarpi connect {}", token);
-        println!("           sync: serve_url: {}:{}", host, cli.port);
+        println!(
+            "           sync:\n             server:\n               serve_url: {}:{}",
+            host, cli.port
+        );
     }
     if encrypted {
-        println!("  link     encrypted (sync: encrypted: true)");
+        println!("  link     encrypted (sync.server.encrypted: true)");
     } else {
-        println!("  warning  the link is NOT encrypted (sync: encrypted: false): use it on a network you trust");
+        println!("  warning  the link is NOT encrypted (sync.server.encrypted: false): use it on a network you trust");
     }
     if !clean_api_keys {
         println!(
             "  warning  sync.server.clean_api_keys is false: raw API keys in api.yaml/embeddings.yaml are shared with connecting devices"
         );
     }
-    if offer != mirror::Scope::LEGACY {
-        println!("  shares   {}  (sync: items)", offer.names().join(", "));
-    }
+    println!("  shares   {}  (sync.server.items)", offer.names().join(", "));
     println!();
     println!("Ctrl+C to stop\n");
 
@@ -345,7 +346,7 @@ async fn session(mut sock: TcpStream, peer: SocketAddr, st: Arc<State>) {
                 match op.as_str() {
                     // Always answered, so the device learns whether a token is wanted.
                     "hello" => {
-                        // What this machine offers (its `sync: items:`): the
+                        // What this machine offers (its `sync.server.items`): the
                         // connecting device syncs exactly this and cannot
                         // ask for more.
                         tx.send_async(Message::ok(
@@ -535,7 +536,7 @@ async fn manifest(st: &Arc<State>, id: u32) -> Message {
         Ok((files, unreadable)) => {
             // What could not be read is told too: a file missing from the list
             // for that reason is not a file that was deleted here. Only what
-            // this machine offers (`sync: items:`) is listed at all.
+            // this machine offers (`sync.server.items`) is listed at all.
             let files: Vec<Entry> = files
                 .into_iter()
                 .filter(|e| st.offer.includes(&e.path))
@@ -552,7 +553,7 @@ async fn manifest(st: &Arc<State>, id: u32) -> Message {
 }
 
 /// The `path` of a request, if it names a file this machine offers
-/// (`sync: items:`): the connecting side cannot reach anything else, even
+/// (`sync.server.items`): the connecting side cannot reach anything else, even
 /// a path that could be shared in principle.
 fn shared_path(m: &Message, offer: mirror::Scope) -> std::result::Result<String, Message> {
     match m.str("path") {

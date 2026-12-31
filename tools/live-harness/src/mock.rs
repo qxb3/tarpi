@@ -336,13 +336,18 @@ impl MockServer {
                 }
                 _ => self.send_json(stream, 404, &json!({})),
             },
-            "preset-llamacpp" => {
-                self.send_json(
+            "preset-llamacpp" => match path {
+                "/v1/models" => self.send_json(
+                    stream,
+                    200,
+                    &json!({"data": [{"id": "mock-llama", "context_length": 32768}]}),
+                ),
+                _ => self.send_json(
                     stream,
                     200,
                     &json!({"model_alias": "mock-llama", "default_generation_settings": {"n_ctx": 32768}}),
-                );
-            }
+                ),
+            },
             "preset-chat" => {
                 self.send_json(
                     stream,
@@ -407,6 +412,14 @@ impl MockServer {
                                 {"id": "mock-or/image", "architecture": {"output_modalities": ["image"]}},
                             ]}),
                         );
+                    } else if self.kind == "ollama" {
+                        self.send_json(
+                            stream,
+                            200,
+                            &json!({"data": [
+                                {"id": "mock-ollama:latest", "context_length": 32768},
+                            ]}),
+                        );
                     } else {
                         self.send_json(
                             stream,
@@ -466,21 +479,13 @@ impl MockServer {
                     );
                     return;
                 }
-                if path != "/completion" {
+                if path != "/v1/chat/completions" {
                     self.send_json(stream, 404, &json!({"error": "nope"}));
                     return;
                 }
                 let reply = self.reply();
-                if body.get("stream").and_then(|v| v.as_bool()).unwrap_or(true) {
-                    let mut lines: Vec<String> = pieces(&reply, 7)
-                        .iter()
-                        .map(|pc| json!({"content": pc, "stop": false}).to_string())
-                        .collect();
-                    lines.push(r#"{"content":"","stop":true}"#.to_string());
-                    self.send_sse(stream, &lines);
-                } else {
-                    self.send_json(stream, 200, &json!({"content": reply, "stop": true}));
-                }
+                let stream_flag = body.get("stream").and_then(|v| v.as_bool()).unwrap_or(true);
+                self.chat(stream, &reply, stream_flag);
             }
             "preset-chat" => {
                 if path != "/v1/chat/completions" {
@@ -550,28 +555,11 @@ impl MockServer {
                 }
                 let reply = self.reply();
                 let stream_flag = body.get("stream").and_then(|v| v.as_bool()).unwrap_or(true);
+                if path.ends_with("/chat/completions") {
+                    self.chat(stream, &reply, stream_flag);
+                    return;
+                }
                 match self.kind.as_str() {
-                    "ollama" => self.ollama(stream, &reply, stream_flag),
-                    "chat" => self.chat(stream, &reply, stream_flag),
-                    "llamacpp" => {
-                        if stream_flag {
-                            let mut lines: Vec<String> = pieces(&reply, 5)
-                                .iter()
-                                .map(|pc| json!({"content": pc, "stop": false}).to_string())
-                                .collect();
-                            lines.push(
-                                json!({"content": "", "stop": true, "timings": {"prompt_n": 11, "predicted_n": 7}})
-                                    .to_string(),
-                            );
-                            self.send_sse(stream, &lines);
-                        } else {
-                            self.send_json(
-                                stream,
-                                200,
-                                &json!({"content": reply, "stop": true, "timings": {"prompt_n": 11, "predicted_n": 7}}),
-                            );
-                        }
-                    }
                     _ => {
                         if stream_flag {
                             let mut lines: Vec<String> = pieces(&reply, 5)
@@ -998,17 +986,17 @@ impl MockServer {
 
     fn chat(&self, stream: &mut TcpStream, reply: &str, stream_flag: bool) {
         let reason = self.reason();
+        let include_usage = self.kind != "llamacpp";
         if !stream_flag {
             let mut msg = json!({"role": "assistant", "content": reply});
             if !reason.is_empty() {
                 msg["reasoning_content"] = json!(reason);
             }
-            self.send_json(
-                stream,
-                200,
-                &json!({"choices": [{"message": msg, "finish_reason": "stop"}],
-                       "usage": {"prompt_tokens": 10, "completion_tokens": 5}}),
-            );
+            let mut obj = json!({"choices": [{"message": msg, "finish_reason": "stop"}]});
+            if include_usage {
+                obj["usage"] = json!({"prompt_tokens": 10, "completion_tokens": 5});
+            }
+            self.send_json(stream, 200, &obj);
             return;
         }
         let mut lines: Vec<String> = Vec::new();
@@ -1026,40 +1014,16 @@ impl MockServer {
             );
         }
         lines.push(r#"{"choices":[{"delta":{},"finish_reason":"stop"}]}"#.to_string());
-        lines.push(
-            r#"{"choices":[],"usage":{"prompt_tokens":10,"completion_tokens":5}}"#.to_string(),
-        );
+        if include_usage {
+            lines.push(
+                r#"{"choices":[],"usage":{"prompt_tokens":10,"completion_tokens":5}}"#.to_string(),
+            );
+        }
         lines.push("[DONE]".to_string());
         self.send_sse(stream, &lines);
     }
 
-    fn ollama(&self, stream: &mut TcpStream, reply: &str, stream_flag: bool) {
-        if !stream_flag {
-            self.send_json(
-                stream,
-                200,
-                &json!({"response": reply, "done": true, "prompt_eval_count": 9, "eval_count": 4}),
-            );
-            return;
-        }
-        let _ = write!(
-            stream,
-            "HTTP/1.1 200 OK\r\nContent-Type: application/x-ndjson\r\nConnection: close\r\n\r\n"
-        );
-        for pc in pieces(reply, 5) {
-            if writeln!(stream, "{}", json!({"response": pc, "done": false})).is_err() {
-                return;
-            }
-            let _ = stream.flush();
-            self.pace(stream);
-        }
-        let _ = writeln!(
-            stream,
-            "{}",
-            json!({"response": "", "done": true, "done_reason": "stop", "prompt_eval_count": 9, "eval_count": 4})
-        );
-        let _ = stream.flush();
-    }
+
 }
 
 fn fnv1a(text: &str) -> u64 {

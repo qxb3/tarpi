@@ -1,6 +1,6 @@
 //! Local Model2Vec embeddings backed by user-supplied `.m2v` files.
 //!
-//! The user downloads a model or converts one with `tarpi m2v convert`; tarpi
+//! The user supplies a pre-packed `.m2v` model file; tarpi
 //! never downloads models. Loaded embedders are cached per path + file
 //! metadata, so repeated prompts only memory-map the model once.
 
@@ -291,12 +291,11 @@ pub fn validate(raw_path: &str) -> Result<ModelInfo, String> {
             }
         }
     }
-    // A changed file must not keep serving the old mmap within its refresh TTL.
+    // A changed file must not keep serving the old mmap within its refresh TTL,
+    // even if the handle was cached under a different spelling/alias of the path.
     {
         let mut map = cache_lock();
-        if map.get(&path).is_some_and(|h| h.stamp != stamp) {
-            map.remove(&path);
-        }
+        map.retain(|_, h| h.canonical != key || h.stamp == stamp);
     }
     let result = read_header(&path).and_then(|(dims, _)| {
         if !SUPPORTED_DIMS.contains(&dims) {
@@ -310,7 +309,8 @@ pub fn validate(raw_path: &str) -> Result<ModelInfo, String> {
         })
     });
     if result.is_err() {
-        cache_lock().remove(&path);
+        let mut map = cache_lock();
+        map.retain(|_, h| h.canonical != key);
     }
     {
         let mut map = validation_lock();
@@ -380,14 +380,14 @@ fn load_blocking(path: PathBuf) -> Result<ModelHandle, String> {
     let (dims, header_crc) = match read_header(&path) {
         Ok(header) => header,
         Err(e) => {
-            cache_lock().remove(&path);
+            cache_lock().retain(|_, h| h.canonical != canonical);
             set_validation_error(&canonical, stamp, e.clone());
             return Err(e);
         }
     };
     let previous = {
         let map = cache_lock();
-        map.get(&path).cloned()
+        map.get(&path).or_else(|| map.get(&canonical)).cloned()
     };
     if let Some(prev) = previous {
         if prev.stamp == stamp && prev.canonical == canonical && prev.header_crc == header_crc {
@@ -398,6 +398,8 @@ fn load_blocking(path: PathBuf) -> Result<ModelHandle, String> {
             insert_handle(path, handle.clone());
             return Ok(handle);
         }
+        // Drop stale handles cached under other path spellings for this file.
+        cache_lock().retain(|_, h| h.canonical != canonical);
     }
     let result = open_embedder_unchecked(&path, dims).map(|loaded| {
         let version = model_version(&canonical, &stamp, header_crc);
@@ -418,7 +420,7 @@ fn load_blocking(path: PathBuf) -> Result<ModelHandle, String> {
         Err(e) => {
             // Forget any previously cached model for this path and surface the
             // full-load error in the UI's cached validation status too.
-            cache_lock().remove(&path);
+            cache_lock().retain(|_, h| h.canonical != canonical);
             set_validation_error(&canonical, stamp, e.clone());
             Err(e)
         }
@@ -719,6 +721,29 @@ mod tests {
         };
         assert!(load_err.contains("local embedding model"), "{load_err}");
         assert_eq!(validate(raw).unwrap_err(), load_err);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn validate_through_canonical_path_invalidates_cached_alias_handle() {
+        let dir =
+            std::env::temp_dir().join(format!("tarpi-localm2v-alias-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("m.m2v");
+        write_m2v(&path, 256);
+        let alias = dir.join(".").join("m.m2v");
+        let h1 = resolve(alias.to_str().unwrap()).await.unwrap();
+        assert_eq!(h1.embed_vecs(&["hello"])[0].len(), 256);
+        #[cfg(windows)]
+        {
+            drop(h1);
+            cache_lock().clear();
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        write_m2v(&path, 384);
+        assert_eq!(validate(path.to_str().unwrap()).unwrap().dims, 384);
+        let h2 = resolve(alias.to_str().unwrap()).await.unwrap();
+        assert_eq!(h2.embed_vecs(&["hello"])[0].len(), 384);
         let _ = std::fs::remove_dir_all(dir);
     }
 

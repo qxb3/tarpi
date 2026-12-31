@@ -55,7 +55,6 @@ tarpi import-st <url>    # copy characters, chats, personas, prompts and presets
 tarpi serve              # share your data with other devices (short: s)
 tarpi connect [token]    # sync with the provider chosen by `sync: use:` (short: c)
 tarpi git-sync           # sync local data with the Git repository set under `sync.git:`
-tarpi m2v convert <dir> <out.m2v>   # pack a Model2Vec model for LocalM2v embeddings
 ```
 
 Character names match the card name or file name, ignoring case. A unique part of the name is enough. Chats are numbered per character (`Tarpi01`, `Tarpi02`, ...), and you can give a number, an exact name, or part of a name.
@@ -236,7 +235,7 @@ A folder is filled in as `folder/`, and spaces as `\ `, so the box always holds 
 
 ### Command history
 
-tarpi remembers every command it understood, with its arguments, and every message you sent. These are stored newest last in `~/.config/tarpi/command_history`, the last 200 entries, one per line. The history survives quitting, switching chats or characters, and is shared between terminals. Delete the file to clear it. Unknown commands are not stored. With `command_hist` in `sync: items:`, the file is also shared between synced devices (`tarpi connect` uses the shared copy).
+tarpi remembers every command it understood, with its arguments, and every message you sent. These are stored newest last in `~/.config/tarpi/command_history`, the last 200 entries, one per line. The history survives quitting, switching chats or characters, and is shared between terminals. Delete the file to clear it. Unknown commands are not stored. With `command_hist` in `sync.server.items`, the file is also shared between synced devices (`tarpi connect` uses the shared copy).
 
 - **Up** in INSERT mode puts the newest entry in the box, whether the box is empty, holds a one-line draft, or holds only `/`. Press Up again to go further back. **Down** moves forward, and past the newest entry it brings back your draft.
 - A half-typed `/word` belongs to the command menu, so Up and Down cycle through matching commands while the menu is open.
@@ -385,7 +384,7 @@ Text settings open in the shared text editor when you press Enter. Single-line f
 - *Context size* is how much history tarpi sends. Keep it at or below the server's own limit (for llama.cpp, the `-c` value).
 - *Extra stop strings* takes a JSON list of strings, and *Extra request fields* takes a JSON object. Invalid values are refused when you press Enter.
 
-**Connection setup and migration.** `api.yaml` records a `schema: 3` marker. Older files are migrated once, on load, and saved back. Connections with kind `chat` whose address matches a catalog profile become that profile. Kinds `openrouter`, `llamacpp` and `ollama` become `openrouter_chat`, `llamacpp_server` and `ollama_chat`. Names, keys, addresses and settings are kept (legacy `n_predict`/`num_predict` become `max_tokens`, and `repeat_penalty` becomes `repetition_penalty`). Files marked `schema: 3` are not migrated again.
+**Connection kinds.** `api.yaml` stores each connection with its current `kind`; generic text completion is `openai`, generic chat completion is `chat`, and catalog profiles use their profile id (`llamacpp_server`, `ollama_chat`, `openrouter_chat`, …). Changing an address does not change a connection's kind; create a new connection of the wanted profile instead.
 
 ### Presets and samplers
 
@@ -464,7 +463,7 @@ Press `c` to copy a known context length into *Context size*, then `s` to save. 
 
 ### Ollama
 
-The `ollama_chat` profile (labelled **Ollama (chat compat)**) talks to Ollama's OpenAI-compatible `/v1/chat/completions`, at `http://127.0.0.1:11434` by default. Old native Ollama connections migrate to this profile on load. An API key is needed only for a proxy or hosted Ollama. Model lists come from `/v1/models` and are enriched by calling `POST /api/show` for each model; the thinking values it reports fill the **Reasoning effort** selector. Reasoning effort is sent as `reasoning_effort` (with `off` sent as `none`), and an empty value sends nothing. Ollama has no tokenizer count route, so counts come from the reply's `usage`.
+The `ollama_chat` profile (labelled **Ollama (chat compat)**) talks to Ollama's OpenAI-compatible `/v1/chat/completions`, at `http://127.0.0.1:11434` by default. An API key is needed only for a proxy or hosted Ollama. Model lists come from `/v1/models` and are enriched by calling `POST /api/show` for each model; the thinking values it reports fill the **Reasoning effort** selector. Reasoning effort is sent as `reasoning_effort` (with `off` sent as `none`), and an empty value sends nothing. Ollama has no tokenizer count route, so counts come from the reply's `usage`.
 
 ### Token counts
 
@@ -733,23 +732,7 @@ tarpi has two local embedding backends with no separate service. LocalM2v and th
 
 A LocalM2v connection runs a Model2Vec `.m2v` file. The dimensions supported are 256, 384 and 512. The runtime uses AVX2 and FMA on x86_64, NEON on aarch64, and a portable scalar path on 32-bit ARMv7.
 
-**Converting a model.** You download a Model2Vec model directory yourself. It must contain `model.safetensors` (or `0_StaticEmbedding/model.safetensors`), `tokenizer.json` and, optionally, `config.json`. tarpi never touches the network to convert it.
-
-```
-tarpi m2v convert <model-dir> <output.m2v> [--verify] [--split-camel] [--force]
-```
-
-- `--verify` reopens the output, checks that the tokenizer produces the expected token IDs, and checks cosine parity against the source vectors.
-- `--split-camel` splits camelCase and PascalCase words, which helps code-oriented tokenizers.
-- `--force` overwrites an existing output file. Without it, an existing file is never replaced.
-
-Only plain Model2Vec F32 or F16 embedding tensors with a WordPiece tokenizer are supported. The converter rejects other dtypes, extra tensors, other tokenizer types, and a `config.json` that does not match. The source file is memory-mapped and converted row by row, so a 512-dimension model converts with modest RAM. `.m2v` v1 files support a vocabulary of up to 65,535 rows, and each input uses up to 512 tokens.
-
-If you cloned a Hugging Face repository with plain `git clone`, `model.safetensors` may be a tiny Git LFS pointer of about 130 bytes instead of the real weights. The converter detects this and explains how to fix it. Fetch the real file with `git lfs pull`, or with curl. On Termux, for example:
-
-```
-curl -L -o blink-8M/model.safetensors https://huggingface.co/minishlab/blink-8M/resolve/main/model.safetensors
-```
+Use a pre-packed Model2Vec `.m2v` file. tarpi does not download or convert models. Only plain Model2Vec `.m2v` v1 files with 256, 384 or 512 dimensions are supported; each file holds up to 65,535 vocabulary rows, and each input uses up to 512 tokens.
 
 Then, in `/embedding`, press `n` and choose **LocalM2v**, set **Model file** to the `.m2v` path, and select the connection for Lorebooks and Vector memory. Model files are local to each device and are not synced.
 
@@ -764,7 +747,7 @@ Then, in `/embedding`, press `n` and choose **LocalM2v**, set **Model file** to 
 | ARM and Termux phones | `blink-8m-256.m2v` from [dataDaemon/m2v-models](https://huggingface.co/dataDaemon/m2v-models) | Pre-packed, 8.6 MB, 256-dimension, about 12 MB of memory. Source model: [minishlab/blink-8M](https://huggingface.co/minishlab/blink-8M). |
 | | `blink-code-16m-256.m2v` | Next smallest pre-packed option at 17.9 MB. |
 
-For 512-dimension models, which are about 124 MB as f32 source, convert on a computer and copy the `.m2v` file to the phone.
+For 512-dimension models, copy the `.m2v` file to the phone.
 
 #### LocalOnnx (ONNX transformer models)
 
@@ -819,7 +802,7 @@ By default, matching uses a hashed bag of words, which works offline with no mod
 
 Each chat is a `.jsonl` file in `~/.config/tarpi/chats/<Name>/`, in a folder named after the character's file. The first line is a header, and each message follows on its own line. Unknown fields are kept. You can open, copy or back up a chat as plain text.
 
-A message's current text is stored in `mes`. Its swipes are stored in `tarpi_swipes` as differences from `mes`, with a hash of the base text. If you hand-edit `mes`, the hash makes tarpi discard outdated alternatives instead of rebuilding wrong text. Standard SillyTavern `swipes` arrays are still read on load. Swipes belong to each message separately: older replies keep their alternatives and swipe position as new messages are added, so `/undo` back to an older reply shows and cycles the swipes it already had.
+A message's current text is stored in `mes`, and its alternatives are stored in the standard SillyTavern `swipes` array. Swipes belong to each message separately: older replies keep their alternatives and swipe position as new messages are added, so `/undo` back to an older reply shows and cycles the swipes it already had.
 
 Saving refuses to overwrite a file that another terminal has changed since it was loaded, which is recorded in `chat_metadata.integrity`. Reopen tarpi to load the newer version. A chat open on two devices behaves like two terminals sharing one file. Saving the stale copy is refused, and nothing is lost.
 
@@ -854,7 +837,6 @@ Details:
 - Before anything changes, the full chat is saved as `<chat>_before-summary`, or `...2` and `...3` for later copies. This copy is a normal chat file and is not listed by `/chats`. If the copy cannot be saved, nothing changes.
 - Branches are stored in the chat file's first message as `tarpi_branch`, so the file stays a normal `.jsonl`.
 - Summaries are written by the model, so check the result. Branch 1 and the backup copy still contain everything.
-- Chats summarised by older versions, where the summary was stored as a second swipe, behave as normal chats. Run `/summarize` again to create branches.
 
 ---
 
@@ -919,7 +901,7 @@ sync:
   #   interval_secs: 60
 ```
 
-`tarpi connect` uses the provider named by `sync.use`, and `server` is the default when that is missing. `tarpi connect --use server` or `--use git` changes the provider for one run. `tarpi serve` always uses the server provider. Older flat `sync:` keys are still read.
+`tarpi connect` uses the provider named by `sync.use`, and `server` is the default when that is missing. `tarpi connect --use server` or `--use git` changes the provider for one run. `tarpi serve` always uses the server provider.
 
 ### Server provider
 
@@ -938,12 +920,11 @@ tarpi connect                # uses sync.use
 tarpi connect --use server   # force the server provider for this run
 tarpi connect --use git      # force the Git provider for this run
 tarpi connect --local-api    # keep this device's own API connection
-tarpi connect --migrate      # one-way: download what the provider offers, then exit
 ```
 
-`TARPI_TOKEN` can supply the token instead. `serve_url` is `host:port`, and an old-style `http://` prefix is ignored. The port can be left out when it is 7878.
+`TARPI_TOKEN` can supply the token instead. `serve_url` is `host:port` (an `http://` prefix is ignored). The port can be left out when it is 7878.
 
-**What is shared.** The serving machine decides what is shared. A device syncs exactly what the server offers and cannot ask for more. Set the list under `sync.server.items` in the server's `config.yaml`. If you leave it out, the server shares `chat`, `api` and `system`.
+**What is shared.** The serving machine decides what is shared. A device syncs exactly what the server offers and cannot ask for more. Set the list under `sync.server.items` in the server's `config.yaml`. If you leave it out, the server shares nothing until items are listed.
 
 | Item | Files | Notes |
 | --- | --- | --- |
@@ -969,7 +950,6 @@ tarpi connect --migrate      # one-way: download what the provider offers, then 
 - **Token counts** are requested from the server's backend through `tarpi serve`, so the address in the shared connection does not need to be reachable from this device. An address of `127.0.0.1`, `localhost` or `0.0.0.0` is read as the server's host on the same port. For that to work, llama.cpp must listen on a network address, such as `--host 0.0.0.0`.
 - **One connection.** `connect` keeps a single TCP connection to `serve` for the whole session. Sync, token counts, log notes and change notices all use it. Both sides send a small heartbeat when idle. If `serve` stops, the machine goes away, or the network drops, `connect` quits at once. Both machines must run the same tarpi version, and an older `serve` is refused with a message.
 - **`--local-api`** keeps `api.yaml` on this device. A phone usually cannot reach the server's `127.0.0.1:8080`, so give it its own connection in `/api`.
-- **`--migrate`** is a one-way copy rather than a sync. It downloads everything the server offers into this device's own `~/.config/tarpi/`, then exits. Nothing is uploaded, and nothing here is deleted. If a file already exists locally and differs, the local copy is kept beside it as `<file>.conflict-<time>`. `config.yaml` is migrated last. If `config` is offered, the migrated file replaces this device's own, so you may need to point its `sync:` block back at the server before the next `connect`.
 - **Lorebooks** are shared like everything else. A new book's file name ends in six random characters, so two devices creating a book with the same name never write the same file.
 - **The same chat open on two devices** behaves like two terminals on one file. Saving the stale version is refused with `save refused ... Reopen tarpi`. Reopen the chat to load the other version.
 
@@ -984,14 +964,13 @@ tarpi git-sync --once       # one two-way sync round (the default)
 tarpi git-sync --pull       # one-way: remote changes into local data
 tarpi git-sync --push       # one-way: local changes to the remote
 tarpi git-sync --status     # provider, branch, path, scope, key cleaning, last commit
-tarpi git-sync --migrate    # one-way: download everything the remote offers
 tarpi git-sync --set-items chat,api,formatting,system,config,preset,command_hist
                             # save the items every client syncs in .item-settings
 ```
 
 `git-sync` syncs this device's own `~/.config/tarpi` data, and keeps its cache in `~/.config/tarpi/remote/git/repo.git`.
 
-**What is synced.** The items a Git repository syncs are stored in the repository itself as `.item-settings` (under `path:` when a path is configured), not in each device's `config.yaml`. Set them once with `tarpi git-sync --set-items chat,api,formatting`; every client reads that file and uses the same selection. Valid names are `chat`, `api`, `formatting`, `system`, `config`, `preset`, and `command_hist`. A missing `.item-settings` keeps the legacy default (`chat`, `api`, `system`); an empty file selects nothing. Changing `.item-settings` takes effect on every client's next sync round, without deleting local files that are no longer selected. `--set-items` writes one commit containing `.item-settings` and does not sync files in the same command; run `tarpi git-sync --once` (or let a connected session sync) afterwards.
+**What is synced.** The items a Git repository syncs are stored in the repository itself as `.item-settings` (under `path:` when a path is configured), not in each device's `config.yaml`. Set them once with `tarpi git-sync --set-items chat,api,formatting`; every client reads that file and uses the same selection. Valid names are `chat`, `api`, `formatting`, `system`, `config`, `preset`, and `command_hist`. A missing or empty `.item-settings` selects nothing. Changing `.item-settings` takes effect on every client's next sync round, without deleting local files that are no longer selected. `--set-items` writes one commit containing `.item-settings` and does not sync files in the same command; run `tarpi git-sync --once` (or let a connected session sync) afterwards.
 
 **Connected sessions.** `tarpi connect --use git` works on a separate copy under `~/.config/tarpi/remote/git-<hash>/`, one for each remote, branch and path. This keeps a plain session and a connected session from sharing chat files. A new copy is seeded from local data only when the repository has no files in scope yet. Otherwise the repository's data wins. Before the chat opens, the copy runs an initial sync. If that fails, `connect --use git` stops. A connected session syncs in the background while the chat runs. The scanner notices saves and starts a round after about 350 ms. A timer, set by `interval_secs` (default 60), runs rounds as a safety net. Setting it to `0` turns off only the timer. Quitting does **not** run a final round. Anything not yet synced goes out at the next session, so quitting never waits on the network. Every Git command has a time limit: 30 seconds for network operations and 60 seconds for local ones.
 
@@ -1045,13 +1024,13 @@ Setting `sync.git.remote` turns Git sync on. `sync.use: git` only chooses Git as
 
 1. **At startup.** `tarpi connect --use git` prepares the copy and runs its first round before the chat opens. A failed first round stops the command. The round reads `.item-settings` from the repository to decide what to sync; if the repository has no files yet in that scope, the copy is seeded from local data. Otherwise the repository is pulled. A connected chat keeps its copy if a round fails, and it retries in the background. A configuration error, such as a missing token variable, is printed and auto-sync stays off until it is fixed. If both providers are configured and `connect` uses the server, the Git provider also runs for that session.
 2. **While chatting.** Local saves trigger rounds, and a timer runs them periodically. Each round checks `.item-settings` when the remote head changes, compares files with the saved state, uploads only what changed, and commits and pushes only when something was uploaded. When both providers are configured, a shared lock makes them take turns, so their changes converge instead of racing.
-3. **Manual control.** `tarpi git-sync --once` runs the same two-way round and exits. The `--pull`, `--push`, `--status`, `--migrate` and `--set-items` options are optional extras, not a required part of the flow.
+3. **Manual control.** `tarpi git-sync --once` runs the same two-way round and exits. The `--pull`, `--push`, `--status` and `--set-items` options are optional extras, not a required part of the flow.
 
 ### Security
 
-- `serve_trust_all` (in `sync:`, default `false`) decides whether a token is needed. With `false`, `serve` creates a token and requires it, and `connect` asks for it. With `true`, **anyone who can reach the port gets in without a token**. Only use that on a network you fully trust. `connect` needs no setting, because it asks the server.
-- `sync.server.encrypted` (default `true`; legacy flat `sync: encrypted` is also read) encrypts the whole link. Each connection gets fresh keys, so nobody on the network can read chats, characters, settings, or API keys when `clean_api_keys` is off. Altered, dropped or repeated messages end the link. The token is not sent over the wire. Each side proves it knows the token, bound to that connection's keys. **Set `encrypted` to the same value on both devices.** If they differ, nothing connects. `connect` prints `encryption settings do not match` with both values, and `serve` logs `refused: encryption mismatch`. `serve` reads the setting at startup, so restart it after changing it. Versions of tarpi from before this setting cannot connect to an encrypted server, so update both sides.
-- With `encrypted: false`, the connection is plain TCP. Use it only on a network you trust. Otherwise run `serve --local` and reach it through an SSH tunnel, such as `ssh -L 7878:127.0.0.1:7878 server`. Then set `serve_url: 127.0.0.1:7878`.
+- `sync.server.serve_trust_all` (default `false`) decides whether a token is needed. With `false`, `serve` creates a token and requires it, and `connect` asks for it. With `true`, **anyone who can reach the port gets in without a token**. Only use that on a network you fully trust. `connect` needs no setting, because it asks the server.
+- `sync.server.encrypted` (default `true`) encrypts the whole link. Each connection gets fresh keys, so nobody on the network can read chats, characters, settings, or API keys when `clean_api_keys` is off. Altered, dropped or repeated messages end the link. The token is not sent over the wire. Each side proves it knows the token, bound to that connection's keys. **Set `encrypted` to the same value on both devices.** If they differ, nothing connects. `connect` prints `encryption settings do not match` with both values, and `serve` logs `refused: encryption mismatch`. `serve` reads the setting at startup, so restart it after changing it. Versions of tarpi from before this setting cannot connect to an encrypted server, so update both sides.
+- With `sync.server.encrypted: false`, the connection is plain TCP. Use it only on a network you trust. Otherwise run `serve --local` and reach it through an SSH tunnel, such as `ssh -L 7878:127.0.0.1:7878 server`. Then set `sync.server.serve_url: 127.0.0.1:7878`.
 - Anyone with the token can read and change every shared file. API keys are cleaned by default. Setting `clean_api_keys: false` shares raw keys, including over the server link or in a Git repository.
 - `--new-token` locks out every device until each one gets the new token.
 - If another device cannot reach the port, check the serving machine's firewall.
@@ -1060,7 +1039,7 @@ Setting `sync.git.remote` turns Git sync on. `sync.use: git` only chooses Git as
 
 ## Placeholders and macros
 
-- `{{user}}`, `{{char}}`, and the older `<USER>`, `<BOT>`, `<CHAR>` and `<GROUP>` are replaced in greetings when a chat is created, and in every message shown on screen.
+- `{{user}}` and `{{char}}` are replaced in greetings when a chat is created, and in every message shown on screen.
 - When you send a message, these macros are filled in: `{{roll:1d6}}`, `{{random::a::b}}`, `{{time}}`, `{{date}}`, `{{time_UTC+2}}`, `{{newline}}`, `{{trim}}` and `{{//comment}}`. Unknown macros are left as typed.
 - Messages you send or edit, and replies, are trimmed. There are no spaces or blank lines at the start or end, and no trailing spaces on lines.
 
@@ -1106,7 +1085,7 @@ tarpi fits terminals as small as about 10 columns by 6 rows. Below that, it show
 
 ### config.yaml
 
-Settings live in `~/.config/tarpi/config.yaml`. Edit them with `/config`, or open the file in any editor. The first run creates the file with every option written and commented out. A `config.toml` with the same keys is still read when there is no `config.yaml`. Every setting is optional.
+Settings live in `~/.config/tarpi/config.yaml`. Edit them with `/config`, or open the file in any editor. The first run creates the file with every option written and commented out. Every setting is optional.
 
 Ctrl+S (or `:w`) checks the YAML, saves it and applies it at once. A YAML error is reported and nothing is written. Unknown keys are refused, at any level. A typo such as `editor.vim.enable` is reported with a suggestion for the correct key. `chars_per_token` must be a positive number. Settings under `sync:` are read when `serve`, `connect` or `git-sync` starts.
 
@@ -1128,12 +1107,12 @@ The main settings are:
 | `editor.vim.enabled` | `true` | Vim-style INSERT, NORMAL and VISUAL modes. `false` gives plain text editing. |
 | `editor.vim.normal_mode_keys` | `qq` | Keys typed quickly in INSERT mode to enter NORMAL mode. Any sequence of 2 or more characters works, such as `jk`. |
 | `editor.vim.leader` | `space` | The leader key for mappings. One character, or the word `space`. |
-| `msg_seperator.enabled` | `true` | Draws a faint line under each message. Also accepted as `msg_separator`. |
-| `msg_seperator.char` | `╌` | The character used for that line. Exactly one character, in quotes. |
+| `msg_separator.enabled` | `true` | Draws a faint line under each message. |
+| `msg_separator.char` | `╌` | The character used for that line. Exactly one character, in quotes. |
 | `tools` | see [Model tools](#model-tools) | `enabled`, `max_rounds`, `max_result_chars`, `hide` |
 | `keybinds` | see [Keybinds](#keybinds) | Remaps chat shortcuts |
 
-**Command history** always works, whatever `command_menu` is set to. Changes to `msg_seperator` apply to the open chat at once, but the file itself is never rewritten. To add that section, edit the file by hand.
+**Command history** always works, whatever `command_menu` is set to. Changes to `msg_separator` apply to the open chat at once, but the file itself is never rewritten. To add that section, edit the file by hand.
 
 ### Keybinds
 

@@ -276,25 +276,6 @@ pub(crate) fn chat_delta(delta: &Value, body: &Value) -> (Vec<Piece>, bool) {
                 });
             }
         }
-    } else if let Some(fc) = delta.get("function_call") {
-        // Deprecated single function_call delta.
-        let name = fc
-            .get("name")
-            .and_then(Value::as_str)
-            .filter(|s| !s.is_empty())
-            .map(str::to_string);
-        let arguments = fc
-            .get("arguments")
-            .and_then(Value::as_str)
-            .map(str::to_string);
-        if name.is_some() || arguments.is_some() {
-            pieces.push(Piece::ToolCallDelta {
-                index: Some(0),
-                id: None,
-                name,
-                arguments,
-            });
-        }
     }
     let raw_finish = body.pointer("/choices/0/finish_reason");
     let finished = raw_finish.map(|r| !r.is_null()).unwrap_or(false);

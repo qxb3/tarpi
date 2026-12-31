@@ -3,7 +3,7 @@
 //! do with each one.
 //!
 //! The shared files are the ones in `~/.config/tarpi/` that hold your data,
-//! grouped into the `sync: items:` categories a serving machine chooses
+//! grouped into the `sync.server.items` categories a serving machine chooses
 //! between (see [`Scope`]): `chat` (`characters/`, `chats/`, `persona/`,
 //! `lorebooks/`), `api` (`api.yaml`), `formatting` (`formatting.yaml`),
 //! `system` (`system-prompt.jsonl`, `vector-memory.yaml`, `embeddings.yaml`,
@@ -12,7 +12,7 @@
 //! pointer stays on each machine) and `command_hist` (`command_history`).
 //! Only the serving machine's list counts: a device syncs what the server
 //! offers and cannot ask for more. Left out (the default), a server shares
-//! `chat`, `api` and `system` as it always has. `dictionary.txt` and
+//! nothing until items are listed. `dictionary.txt` and
 //! `serve-token` belong to the machine and are never shared.
 //!
 //! Files are identified by a path relative to that folder, always written with
@@ -26,8 +26,8 @@ use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 /// Version of the serve / connect protocol (the `hello` request, see `wire`).
-/// 1 was HTTP; 2 is the persistent TCP link; 3 changed chat swipe storage to
-/// compact diffs, which a v2 build would read without its alternatives.
+/// 1 was HTTP; 2 is the persistent TCP link; 3 is the current protocol
+/// (the server advertises the items it shares).
 pub const PROTO: u32 = 3;
 /// Port `tarpi serve` listens on unless told otherwise.
 pub const DEFAULT_PORT: u16 = 7878;
@@ -45,7 +45,7 @@ const FILES: &[&str] = &[
     "config.yaml",
     "command_history",
 ];
-/// What a shared path belongs to: one of the `sync: items:` names.
+/// What a shared path belongs to: one of the `sync.server.items` names.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Category {
     Chat,
@@ -75,7 +75,7 @@ fn category_of(path: &str) -> Option<Category> {
 }
 
 /// Which of the seven kinds of shared files are being shared: the serving
-/// machine's `sync: items:` list (`tarpi serve` offers these, `tarpi connect`
+/// machine's `sync.server.items` list (`tarpi serve` offers these, `tarpi connect`
 /// syncs exactly these). The names, in the order they are written and
 /// announced: `chat` (chats, characters, lorebooks and personas together),
 /// `api`, `formatting`, `system`, `config`, `preset` and `command_hist`.
@@ -91,16 +91,6 @@ pub struct Scope {
 }
 
 impl Scope {
-    /// What a server shares when it lists nothing: the files it always has.
-    pub const LEGACY: Scope = Scope {
-        chat: true,
-        api: true,
-        formatting: false,
-        system: true,
-        config: false,
-        preset: false,
-        command_hist: false,
-    };
     /// Every category (test helper: production builds pick explicit scopes).
     #[cfg(test)]
     pub const ALL: Scope = Scope {
@@ -545,58 +535,24 @@ fn is_api_key_field(k: &str) -> bool {
     k == "api_key" || k.ends_with("_api_key")
 }
 
-/// Copy local API-key values into `remote` at matching YAML paths, skipping
-/// `connections` lists (those are matched by connection name/id).
-fn overlay_local_api_keys(local: &serde_yaml::Value, remote: &mut serde_yaml::Value) {
-    match (local, remote) {
-        (serde_yaml::Value::Mapping(lmap), serde_yaml::Value::Mapping(rmap)) => {
-            let keys: Vec<serde_yaml::Value> = rmap.keys().cloned().collect();
-            for key in keys {
-                let Some(ks) = key.as_str() else { continue };
-                if ks == "connections" {
-                    continue;
-                }
-                if is_api_key_field(ks) {
-                    if let Some(lv) = lmap.get(&key) {
-                        if lv.as_str().is_some_and(|s| !s.is_empty()) {
-                            rmap.insert(key, lv.clone());
-                        }
-                    }
-                } else if let (Some(lv), Some(rv)) = (lmap.get(&key), rmap.get_mut(&key)) {
-                    overlay_local_api_keys(lv, rv);
-                }
-            }
-        }
-        (serde_yaml::Value::Sequence(lseq), serde_yaml::Value::Sequence(rseq))
-            if lseq.len() == rseq.len() =>
-        {
-            for (lv, rv) in lseq.iter().zip(rseq.iter_mut()) {
-                overlay_local_api_keys(lv, rv);
-            }
-        }
-        _ => {}
-    }
+#[derive(Default)]
+struct ConnectionFields {
+    by_id: HashMap<String, HashMap<String, serde_yaml::Value>>,
+    by_name: HashMap<String, HashMap<String, serde_yaml::Value>>,
 }
 
-fn connection_ident(v: &serde_yaml::Value) -> Option<String> {
-    let map = v.as_mapping()?;
-    for key in ["name", "id"] {
-        if let Some(s) = map
-            .get(serde_yaml::Value::String(key.to_string()))
-            .and_then(|v| v.as_str())
-            .filter(|s| !s.is_empty())
-        {
-            return Some(s.to_string());
-        }
-    }
-    None
+fn connection_field_value(map: &serde_yaml::Mapping, key: &str) -> Option<String> {
+    map.get(serde_yaml::Value::String(key.to_string()))
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
 }
 
 fn connection_fields(
     v: &serde_yaml::Value,
     include: impl Fn(&str, &serde_yaml::Value) -> bool,
-) -> HashMap<String, serde_yaml::Value> {
-    let mut fields = HashMap::new();
+) -> ConnectionFields {
+    let mut fields = ConnectionFields::default();
     let Some(map) = v.as_mapping() else {
         return fields;
     };
@@ -607,37 +563,43 @@ fn connection_fields(
         return fields;
     };
     for conn in conns {
-        let Some(id) = connection_ident(conn) else {
-            continue;
-        };
         let Some(cmap) = conn.as_mapping() else {
             continue;
         };
+        let id = connection_field_value(cmap, "id");
+        let name = connection_field_value(cmap, "name");
+        if id.is_none() && name.is_none() {
+            continue;
+        }
+        let mut picked = HashMap::new();
         for (k, val) in cmap {
             let Some(ks) = k.as_str() else { continue };
             if include(ks, val) {
-                fields.insert(format!("{id}\u{0}{ks}"), val.clone());
+                picked.insert(ks.to_string(), val.clone());
             }
+        }
+        if let Some(id) = id {
+            fields.by_id.insert(id, picked.clone());
+        }
+        if let Some(name) = name {
+            fields.by_name.insert(name, picked);
         }
     }
     fields
 }
 
-fn connection_api_keys(v: &serde_yaml::Value) -> HashMap<String, serde_yaml::Value> {
+fn connection_api_keys(v: &serde_yaml::Value) -> ConnectionFields {
     connection_fields(v, |key, val| {
         is_api_key_field(key) && val.as_str().is_some_and(|s| !s.is_empty())
     })
 }
 
-fn connection_embedding_local_fields(v: &serde_yaml::Value) -> HashMap<String, serde_yaml::Value> {
+fn connection_embedding_local_fields(v: &serde_yaml::Value) -> ConnectionFields {
     connection_fields(v, |key, _| matches!(key, "model_path" | "onnx_device"))
 }
 
-fn overlay_connection_fields(
-    remote: &mut serde_yaml::Value,
-    fields: &HashMap<String, serde_yaml::Value>,
-) {
-    if fields.is_empty() {
+fn overlay_connection_fields(remote: &mut serde_yaml::Value, fields: &ConnectionFields) {
+    if fields.by_id.is_empty() && fields.by_name.is_empty() {
         return;
     }
     let Some(conns) = remote
@@ -648,17 +610,28 @@ fn overlay_connection_fields(
         return;
     };
     for conn in conns {
-        let Some(id) = connection_ident(conn) else {
+        // The id is the stable identity; names can be edited or swapped
+        // between connections. Only fall back to the name when the id has no
+        // matching local connection (independently created same-named
+        // connections).
+        let id = conn
+            .as_mapping()
+            .and_then(|map| connection_field_value(map, "id"));
+        let name = conn
+            .as_mapping()
+            .and_then(|map| connection_field_value(map, "name"));
+        let picked = id
+            .as_deref()
+            .and_then(|id| fields.by_id.get(id))
+            .or_else(|| name.as_deref().and_then(|name| fields.by_name.get(name)));
+        let Some(picked) = picked else {
             continue;
         };
-        let prefix = format!("{id}\u{0}");
         let Some(cmap) = conn.as_mapping_mut() else {
             continue;
         };
-        for (key, value) in fields {
-            if let Some(field) = key.strip_prefix(&prefix) {
-                cmap.insert(serde_yaml::Value::String(field.to_string()), value.clone());
-            }
+        for (field, value) in picked {
+            cmap.insert(serde_yaml::Value::String(field.clone()), value.clone());
         }
     }
 }
@@ -677,9 +650,6 @@ pub fn merge_api_keys(local: Option<&[u8]>, remote: &[u8]) -> Vec<u8> {
         .as_ref()
         .map(connection_api_keys)
         .unwrap_or_default();
-    if let Some(lv) = local_val.as_ref() {
-        overlay_local_api_keys(lv, &mut remote_val);
-    }
     overlay_connection_fields(&mut remote_val, &local_keys);
     serde_yaml::to_string(&remote_val)
         .map(String::into_bytes)
@@ -706,7 +676,6 @@ pub fn merge_embeddings_bytes(
         let local_fields = connection_embedding_local_fields(lv);
         overlay_connection_fields(&mut remote_val, &local_fields);
         if clean_api_keys {
-            overlay_local_api_keys(lv, &mut remote_val);
             let local_keys = connection_api_keys(lv);
             overlay_connection_fields(&mut remote_val, &local_keys);
         }
@@ -1353,23 +1322,21 @@ mod tests {
             ]
         );
         assert!(all.includes("presets/voyage.json"));
-        assert!(!Scope::LEGACY.includes("presets/voyage.json"));
         assert!(all.includes("api.yaml"));
         assert!(all.includes("formatting.yaml"));
         assert!(all.includes("config.yaml"));
         assert!(all.includes("vector-memory.yaml"));
         assert!(all.includes("embeddings.yaml"));
         assert!(all.includes("command_history"));
-        assert!(Scope::LEGACY.includes("embeddings.yaml"));
-        assert!(!Scope::LEGACY.includes("command_history"));
         // Unreadable folders are named by their prefix.
         assert!(all.includes("chats/Tarpi/"));
 
-        // The default offer is what servers have always shared.
-        assert_eq!(Scope::LEGACY.names(), ["chat", "api", "system"]);
-        assert!(!Scope::LEGACY.includes("formatting.yaml"));
-        assert!(!Scope::LEGACY.includes("config.yaml"));
-        assert!(!Scope::LEGACY.includes("command_history"));
+        // The default scope offers nothing.
+        assert!(Scope::default().names().is_empty());
+        assert!(!Scope::default().includes("api.yaml"));
+        assert!(!Scope::default().includes("formatting.yaml"));
+        assert!(!Scope::default().includes("config.yaml"));
+        assert!(!Scope::default().includes("command_history"));
         let hist = Scope::parse(&["command_hist".into()]).unwrap();
         assert_eq!(hist.names(), ["command_hist"]);
         assert!(hist.includes("command_history"));
@@ -1556,8 +1523,11 @@ mod tests {
         assert!(!valid_path("presets/active"));
         assert!(!valid_path("presets/notes.txt"));
         assert_eq!(describe("presets/voyage.json"), "rp preset voyage");
-        // The legacy offer stays silent about presets.
-        let mut sc = Scanner::new(root.clone(), Scope::LEGACY);
+        // A scope without presets stays silent about them.
+        let mut sc = Scanner::new(
+            root.clone(),
+            Scope::parse(&["chat".into(), "api".into(), "system".into()]).unwrap(),
+        );
         assert!(sc.scan().is_empty());
         let _ = std::fs::remove_dir_all(&root);
     }
@@ -1615,7 +1585,10 @@ mod tests {
         let mut sc = Scanner::new(root.clone(), Scope::parse(&["api".into()]).unwrap());
         let found: Vec<String> = sc.scan().into_iter().map(|e| e.path).collect();
         assert_eq!(found, ["api.yaml"]);
-        let mut sc = Scanner::new(root.clone(), Scope::LEGACY);
+        let mut sc = Scanner::new(
+            root.clone(),
+            Scope::parse(&["chat".into(), "api".into()]).unwrap(),
+        );
         let found: Vec<String> = sc.scan().into_iter().map(|e| e.path).collect();
         assert_eq!(found, ["api.yaml", "chats/Tarpi/Tarpi01.jsonl"]);
         let _ = std::fs::remove_dir_all(&root);
@@ -1834,16 +1807,6 @@ mod tests {
         assert!(!text.contains("OTHER-SECRET"), "{text}");
         assert!(!text.contains("REMOTE-SECRET"), "{text}");
 
-        // Legacy top-level embeddings key fields are preserved too.
-        let local_emb = b"enabled: true\nurl: http://lore:1/v1\napi_key: LEGACY-LOCAL\nmemory_url: http://mem:1/v1\nmemory_api_key: MEMORY-LOCAL\n";
-        let remote_emb = b"enabled: true\nurl: http://lore:2/v1\napi_key: LEGACY-REMOTE\nmemory_url: http://mem:2/v1\nmemory_api_key: MEMORY-REMOTE\n";
-        let merged = merge_api_keys(Some(local_emb), remote_emb);
-        let text = String::from_utf8(merged).unwrap();
-        assert!(text.contains("http://lore:2/v1"), "{text}");
-        assert!(text.contains("LEGACY-LOCAL"), "{text}");
-        assert!(text.contains("MEMORY-LOCAL"), "{text}");
-        assert!(!text.contains("LEGACY-REMOTE"), "{text}");
-        assert!(!text.contains("MEMORY-REMOTE"), "{text}");
     }
 
     #[test]
@@ -1977,6 +1940,41 @@ mod tests {
             get(conn(&raw_val, "c2"), "model_path").and_then(|v| v.as_str()),
             Some("/models/old.m2v")
         );
+    }
+
+    #[test]
+    fn embeddings_local_fields_follow_connection_id_across_renames() {
+        let local = b"connections:\n  - id: c1\n    name: Old Name\n    kind: local_onnx\n    model_path: /local/one\n    onnx_device: gpu\n  - id: c2\n    name: New Name\n    kind: local_onnx\n    model_path: /local/two\n    onnx_device: cpu\n";
+        // Names are swapped on the remote side while ids stay stable.
+        let remote = b"connections:\n  - id: c2\n    name: Old Name\n    kind: local_onnx\n    runtime: tract\n  - id: c1\n    name: New Name\n    kind: local_onnx\n    runtime: ort\n";
+        let merged = merge_embeddings_bytes(Some(local), remote, true);
+        let value: serde_yaml::Value = serde_yaml::from_slice(&merged).unwrap();
+        let get = |id: &str, key: &str| -> Option<String> {
+            value
+                .get("connections")?
+                .as_sequence()?
+                .iter()
+                .find(|c| c.get("id").and_then(|v| v.as_str()) == Some(id))?
+                .get(key)?
+                .as_str()
+                .map(str::to_string)
+        };
+        assert_eq!(get("c1", "model_path").as_deref(), Some("/local/one"));
+        assert_eq!(get("c2", "model_path").as_deref(), Some("/local/two"));
+        assert_eq!(get("c1", "onnx_device").as_deref(), Some("gpu"));
+        assert_eq!(get("c2", "onnx_device").as_deref(), Some("cpu"));
+
+        // Independently created connections with the same name but different
+        // ids still share their local fields by name fallback.
+        let local = b"connections:\n  - id: c1\n    name: API\n    kind: local_onnx\n    model_path: /local/shared\n    onnx_device: gpu\n";
+        let remote =
+            b"connections:\n  - id: c2\n    name: API\n    kind: local_onnx\n    runtime: ort\n";
+        let merged = merge_embeddings_bytes(Some(local), remote, true);
+        let value: serde_yaml::Value = serde_yaml::from_slice(&merged).unwrap();
+        let conn = &value["connections"][0];
+        assert_eq!(conn["id"].as_str(), Some("c2"));
+        assert_eq!(conn["model_path"].as_str(), Some("/local/shared"));
+        assert_eq!(conn["onnx_device"].as_str(), Some("gpu"));
     }
 
     #[test]

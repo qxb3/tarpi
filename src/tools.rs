@@ -981,16 +981,6 @@ pub fn parse_openai_tool_calls(body: &Value) -> Vec<ToolCall> {
             }
         }
     }
-    // Deprecated single `function_call` shape.
-    if out.is_empty() {
-        if let Some(f) = body.pointer("/choices/0/message/function_call") {
-            if let Some(mut c) = ToolCall::from_wire_value(&json!({ "function": f })) {
-                c.id = ToolCall::new_id();
-                c.synthetic_id = true;
-                out.push(c);
-            }
-        }
-    }
     out
 }
 

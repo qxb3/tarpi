@@ -278,9 +278,15 @@ mod tests {
             "power_user": {"persona_description": ""}
         });
         let card = json!({
+            "spec": "chara_card_v2",
+            "spec_version": "2.0",
             "name": "Tarpi",
             "first_mes": "*waves.* \"Hello there.\"",
-            "avatar": "Tarpi.png"
+            "avatar": "Tarpi.png",
+            "data": {
+                "name": "Tarpi",
+                "first_mes": "*waves.* \"Hello there.\""
+            }
         });
         let character = crate::character::Card::from_raw(&card, "Tarpi.png").into_character();
         let mut state = ChatState::new_empty("Tarpi.png", "Tarpi", "Tarpi01");

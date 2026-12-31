@@ -713,7 +713,12 @@ mod tests {
         let root = crate::config::StorageRoot::for_root(dir.clone());
         let mut app = chat_app(&dir);
         for (stem, name) in [("Al", "Al"), ("Bo", "Bo")] {
-            let card = json!({ "name": name, "description": "A character." });
+            let card = json!({
+                "spec": "chara_card_v2",
+                "spec_version": "2.0",
+                "name": name,
+                "data": { "name": name, "description": "A character." }
+            });
             crate::charstore::save_in(
                 &root,
                 &serde_json::to_vec(&card).unwrap(),

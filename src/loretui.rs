@@ -924,14 +924,10 @@ impl Tui {
 
     /// Was the lorebook of this card already copied? Books made here remember
     /// their character, and that is what counts: two characters whose books
-    /// share a name are two books. Only older copies, which remember nothing,
-    /// are recognised by the name.
+    /// share a name are two books.
     fn already_imported(&self, card: &crate::character::Card) -> bool {
         let avatar = card.avatar().to_string();
-        let name = lorestore::from_card(card, &avatar, &avatar)
-            .map(|imp| imp.book.name)
-            .unwrap_or_default();
-        self.books.iter().any(|b| b.is_copy_of(&avatar, &name))
+        self.books.iter().any(|b| b.is_copy_of(&avatar))
     }
 
     /// `c`: pick a character whose card carries a lorebook that is not in

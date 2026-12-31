@@ -35,20 +35,6 @@ pub fn jbool(v: &Value, key: &str, default: bool) -> bool {
     }
 }
 
-/// Like [`jbool`], but also accepts the strings a hand-edited SillyTavern
-/// settings file carries: `"true"`, `"on"`, `"yes"` (any case), and their
-/// negatives. Anything else falls back to `default`.
-pub fn jlenient_bool(v: &Value, key: &str, default: bool) -> bool {
-    match v.get(key) {
-        Some(Value::String(s)) => match s.trim().to_ascii_lowercase().as_str() {
-            "true" | "on" | "yes" | "1" => true,
-            "false" | "off" | "no" | "0" => false,
-            _ => default,
-        },
-        _ => jbool(v, key, default),
-    }
-}
-
 // ------------------------------------------------------------------- writes
 
 /// `v` as an object, replacing a non-object (and a null) with `{}`; returns it
@@ -82,21 +68,6 @@ mod tests {
         assert_eq!(ji64(&v, "n", 0), 3);
         assert_eq!(ji64(&v, "missing", 7), 7);
         assert!(jbool(&v, "b", false));
-    }
-
-    #[test]
-    fn lenient_bools_accept_hand_written_strings() {
-        let v = json!({"a": " true ", "b": "ON", "c": "no", "d": true, "e": 0, "f": "?"});
-        assert!(jlenient_bool(&v, "a", false));
-        assert!(jlenient_bool(&v, "b", false));
-        assert!(!jlenient_bool(&v, "c", true));
-        assert!(jlenient_bool(&v, "d", false));
-        assert!(!jlenient_bool(&v, "e", true));
-        assert!(
-            jlenient_bool(&v, "f", true),
-            "an unknown string keeps the default"
-        );
-        assert!(!jlenient_bool(&v, "missing", false));
     }
 
     #[test]
