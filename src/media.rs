@@ -13,7 +13,6 @@ use crate::prompt::ChatMsg;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::io::Read;
-use std::path::PathBuf;
 use std::time::Duration;
 
 /// Largest single image sent inline.
@@ -123,7 +122,7 @@ pub fn looks_like_image_source(text: &str) -> bool {
         let path = lower.split(['?', '#']).next().unwrap_or(&lower);
         return IMAGE_EXTENSIONS.iter().any(|ext| path.ends_with(ext));
     }
-    let path = local_path(t);
+    let path = crate::import::expand_existing_path(t);
     if is_image_path(&path) {
         return true;
     }
@@ -412,11 +411,6 @@ pub(crate) fn detect_mime(bytes: &[u8]) -> Option<&'static str> {
     None
 }
 
-/// A local image source as typed, escaped, quoted, `file://`, or `~`-prefixed.
-pub(crate) fn local_path(src: &str) -> PathBuf {
-    crate::import::expand_path(src)
-}
-
 /// Load a local path or `data:` URI synchronously. Remote URLs are refused
 /// here; use [`fetch_remote`] on the prompt worker.
 pub fn load_sync(src: &str) -> Result<InlineMedia, String> {
@@ -431,7 +425,7 @@ pub fn load_sync(src: &str) -> Result<InlineMedia, String> {
     if is_remote(src) {
         return Err("remote image not fetched".to_string());
     }
-    let path = local_path(src);
+    let path = crate::import::expand_existing_path(src);
     if !path.is_file() {
         let decoded = crate::import::percent_decode(src);
         if decoded != src {

@@ -503,7 +503,7 @@ pub fn prepare_pasted(pasted: &crate::attach::Pasted) -> PreparedPaste {
             let path = if literal.is_file() {
                 literal.to_path_buf()
             } else {
-                crate::import::expand_path(&img.src)
+                crate::import::expand_existing_path(&img.src)
             };
             prepare_image_file(&path).map(|mut att| {
                 if let StoredAttachment::Image { alt, .. } = &mut att {

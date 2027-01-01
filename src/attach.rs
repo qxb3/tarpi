@@ -87,7 +87,7 @@ pub fn classify(text: &str) -> Option<Pasted> {
     // A single dragged path may contain unescaped spaces when copied by a
     // file manager or pasted from an old terminal; try the whole string first.
     if !trimmed.contains('\n') {
-        let whole = crate::import::expand_path(trimmed);
+        let whole = crate::import::expand_existing_path(trimmed);
         if whole.is_file() {
             return Some(pasted_from_path(whole));
         }
@@ -104,7 +104,7 @@ pub fn classify(text: &str) -> Option<Pasted> {
         }
         let paths: Vec<PathBuf> = lines
             .iter()
-            .map(|l| crate::import::expand_path(l))
+            .map(|l| crate::import::expand_existing_path(l))
             .collect();
         if !paths.is_empty() && paths.iter().all(|p| p.is_file()) {
             let mut out = Pasted::default();
@@ -147,7 +147,7 @@ pub fn classify(text: &str) -> Option<Pasted> {
             });
             continue;
         }
-        let path = crate::import::expand_path(&token);
+        let path = crate::import::expand_existing_path(&token);
         if !path.is_file() {
             return None;
         }
@@ -441,7 +441,7 @@ pub fn command_image_source(raw: &str) -> String {
     if t.starts_with("data:") || media::is_remote(t) {
         return markdown_destination(t);
     }
-    let path = crate::import::expand_path(t);
+    let path = crate::import::expand_existing_path(t);
     if path.is_file() {
         return markdown_destination(&path.to_string_lossy());
     }

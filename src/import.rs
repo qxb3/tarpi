@@ -251,6 +251,24 @@ pub(crate) fn expand_path(t: &str) -> PathBuf {
     PathBuf::from(s)
 }
 
+/// Expand a path argument that is meant to point at an existing file or directory.
+/// On Windows a backslash is the path separator, but terminal drag-and-drop and
+/// shell snippets may still escape a space as `\ `; fall back to the unescaped
+/// form when the literal path does not exist.
+pub(crate) fn expand_existing_path(t: &str) -> PathBuf {
+    let path = expand_path(t);
+    if path.exists() {
+        return path;
+    }
+    if t.contains("\\ ") {
+        let unescaped = expand_path(&t.replace("\\ ", " "));
+        if unescaped.exists() {
+            return unescaped;
+        }
+    }
+    path
+}
+
 /// Decide what `arg` is: JSON text, a URL, or a file.
 fn classify(arg: &str) -> Result<Source> {
     let t = arg.trim();
@@ -261,7 +279,7 @@ fn classify(arg: &str) -> Result<Source> {
     if lower.starts_with("http://") || lower.starts_with("https://") {
         return Ok(Source::Url(t.to_string()));
     }
-    let path = expand_path(t);
+    let path = expand_existing_path(t);
     if path.is_file() {
         return Ok(Source::File(path));
     }
@@ -817,6 +835,23 @@ mod tests {
         }
         // Not a home directory reference.
         assert_eq!(expand_path("~x/a.png"), PathBuf::from("~x/a.png"));
+    }
+
+    #[test]
+    fn escaped_paths_resolve_to_existing_files_everywhere() {
+        let dir = std::env::temp_dir().join(format!(
+            "tarpi-import-escaped-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        let spaced = dir.join("with space");
+        std::fs::create_dir_all(&spaced).unwrap();
+        let file = spaced.join("pic.png");
+        std::fs::write(&file, b"data").unwrap();
+        let raw = file.to_string_lossy().into_owned();
+        assert_eq!(expand_existing_path(&raw), file);
+        let escaped = raw.replace(' ', "\\ ");
+        assert_eq!(expand_existing_path(&escaped), file);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
