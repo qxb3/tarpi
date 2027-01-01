@@ -38,6 +38,14 @@ pub fn sections(kb: &Keybinds) -> Vec<HelpSection> {
                     "send (saves while editing a message); also accepts menus",
                 ),
                 entry(kb.compact(Action::Newline), "new line in the composer"),
+                entry(
+                    kb.compact(Action::PasteClipboard),
+                    "paste clipboard text, file paths or an image as an attachment",
+                ),
+                entry(
+                    "drag & drop",
+                    "drop images or files into the box to attach them",
+                ),
                 entry("empty box", "an empty send asks the character to reply"),
                 entry(
                     kb.compact(Action::Continue),
@@ -276,7 +284,7 @@ pub fn sections(kb: &Keybinds) -> Vec<HelpSection> {
                 ),
                 entry(
                     "/image (/attach)",
-                    "attach an image to your next message: path or URL [description]",
+                    "attach an image to your next message: path, URL or pasted image [description]",
                 ),
                 entry(
                     "/tools",

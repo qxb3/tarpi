@@ -22,6 +22,7 @@ keybinds:
   edit_last: f9
   edit_user: f10
   save_card: f11
+  paste_clipboard: alt+v
   help: f12
   swipe_prev: ctrl+b
   swipe_next: ctrl+f
@@ -421,6 +422,16 @@ async fn configured_editing_keys_take_effect() {
     set(&mut a, "abc", 3);
     press(&mut a, "ctrl+v").await;
     assert_eq!(a.chat_session.input.text, "ab", "Ctrl+V is backspace");
+    // Clipboard paste uses its remapped key (Alt+V), not Ctrl+V.
+    let before = a.runtime.effects.len();
+    press(&mut a, "alt+v").await;
+    assert!(
+        matches!(
+            a.runtime.effects.get(before),
+            Some(crate::services::Effect::ReadClipboard(_))
+        ),
+        "Alt+V requests a clipboard read"
+    );
     set(&mut a, "abc", 0);
     press(&mut a, "ctrl+w").await;
     assert_eq!(a.chat_session.input.text, "bc", "Ctrl+W is delete forward");

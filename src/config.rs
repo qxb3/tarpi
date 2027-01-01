@@ -741,6 +741,7 @@ keybinds:
   edit_last: ctrl+p           # edit the character's last reply
   edit_user: ctrl+o           # edit your own last message
   save_card: ctrl+s           # save an edited greeting to the card
+  paste_clipboard: ctrl+v     # paste clipboard text, file paths or an image
   help: f1                    # open the help reference
   # navigation
   swipe_prev: left            # previous swipe/greeting (empty box)

@@ -880,7 +880,20 @@ fn read_source(src: &str) -> Result<Vec<u8>, String> {
         let home = dirs::home_dir().unwrap_or_default();
         home.join(rest)
     } else {
-        PathBuf::from(src)
+        // Markdown turns spaces in `<local path>` destinations into `%20`
+        // before they reach us; prefer a literal file if one exists, then
+        // try the percent-decoded path.
+        let direct = PathBuf::from(src);
+        if direct.exists() {
+            direct
+        } else {
+            let decoded = percent_decode_str(src);
+            if decoded != src {
+                PathBuf::from(decoded)
+            } else {
+                direct
+            }
+        }
     };
     let file = std::fs::File::open(&path).map_err(|e| format!("image {}: {e}", path.display()))?;
     if let Ok(meta) = file.metadata() {
@@ -1154,6 +1167,28 @@ mod tests {
                 _ => panic!("expected pixel block"),
             }
         }
+    }
+
+    #[test]
+    fn percent_encoded_local_paths_from_markdown_are_read() {
+        let dir = std::env::temp_dir().join(format!(
+            "tarpi-inline-space-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("my shot.png");
+        let bytes = b"\x89PNG\r\n\x1a\nrest";
+        std::fs::write(&path, bytes).unwrap();
+        let encoded = path.to_string_lossy().replace(' ', "%20");
+        assert_eq!(read_source(&encoded).unwrap(), bytes);
+        // A literal `%20` filename wins over decoding when it exists.
+        let literal = dir.join("a%20b.png");
+        std::fs::write(&literal, b"literal").unwrap();
+        assert_eq!(
+            read_source(&literal.to_string_lossy()).unwrap(),
+            b"literal"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

@@ -66,6 +66,8 @@ pub enum UiMsg {
     EmbeddingTest(u64, Result<crate::embeddings::EmbeddingTestResult, String>),
     /// An External-lane clipboard job finished: (tool, char count) or the error.
     ClipboardDone(Result<(&'static str, usize), String>),
+    /// An External-lane clipboard read finished for a stamped chat screen.
+    ClipboardPasteReady(Stamp, Result<crate::clipboard::Paste, String>),
     /// A lane formatting-save finished.
     FormattingSaved(Result<crate::formatting::Formatting, String>),
     /// A background regex-engine build finished.
@@ -140,6 +142,8 @@ pub enum Effect {
     ClearScreen,
     WriteBytes(Vec<u8>),
     CopyClipboard(String),
+    /// Read the system clipboard (image, file list or text) for this screen stamp.
+    ReadClipboard(Stamp),
 }
 
 // ------------------------------------------------------------------ session

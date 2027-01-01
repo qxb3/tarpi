@@ -46,6 +46,15 @@ impl App {
                         return Some((3, pos.y, 0));
                     }
                 }
+                if let Some(&(r, _)) = self
+                    .ui
+                    .layout
+                    .attachment_hits
+                    .iter()
+                    .find(|(r, _)| r.contains(pos))
+                {
+                    return Some((9, r.x, r.y));
+                }
                 button(self.ui.layout.send_btn)
                     .or_else(|| button(self.ui.layout.card_btn))
                     .or_else(|| button(self.ui.layout.scroll_below_area))
@@ -193,6 +202,22 @@ impl App {
             MouseEventKind::Down(MouseButton::Left) => {
                 self.ui.pointer.clear_press();
                 let pos = Position::new(m.column, m.row);
+                // Clicking an attachment chip removes it from the draft.
+                if let Some(&(_, idx)) = self
+                    .ui
+                    .layout
+                    .attachment_hits
+                    .iter()
+                    .find(|(r, _)| r.contains(pos))
+                {
+                    if let Some(att) = self.chat_session.attachments.remove(idx) {
+                        self.set_status(
+                            format!("removed {} {}", att.kind_label(), att.name()),
+                            false,
+                        );
+                    }
+                    return;
+                }
                 // Pressing outside the input box ends its mouse selection
                 // (inside the box, `mouse_press` does the same).
                 if !self.ui.layout.input_text_area.contains(pos) {

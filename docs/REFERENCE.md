@@ -172,7 +172,7 @@ Type these in the message box, or type `/` to open the command menu. Arguments i
 | `/continue`, `/c` | Keep writing the last reply. |
 | `/undo [n]`, `/u [n]` | Delete the last message, or the last `n`. Stops at the first message of a branched chat. |
 | `/impersonate`, `/imp` | Have the model write your next message. It streams into the input box, and Esc stops it and keeps what has arrived. Nothing is saved to the chat. |
-| `/image <path-or-url> [description]`, `/attach` | Attach a picture to your next message. Pasting a single image path, image URL or `data:image` URI does the same. The picture is sent only when the active preset allows media and the connection's vision switch is on. |
+| `/image <path-or-url> [description]`, `/attach` | Attach a picture to your next message. Dragging or pasting images or files (quoted, escaped or `file://` paths, one or several) prepares them as attachments shown in a strip at the top of the input box; they are sent with your next message. Attachments are removed by clicking their chip or pressing Backspace in an empty box. Ctrl+V reads a clipboard image or copied files/text as attachments. |
 | `/search [text]`, `/find` | Search this chat's messages. Enter jumps to a message. |
 | `/prompt` | Show the exact prompt the next reply will use. See [Prompt window](#prompt-window). |
 | `/note`, `/an` | Edit this chat's Author's Note. See [Author's Note](#authors-note). |
@@ -607,7 +607,7 @@ While a preset is active, the story string and `/formatting`'s context template 
 
 **Injection triggers.** A block with no `injection_trigger` is included in every generation. Otherwise it is included only when its list contains the current mode. The modes are `normal`, `continue`, `impersonate`, `swipe`, `regenerate` and `quiet`. `/regen` and `/swipe` are treated as different modes. Unknown names are skipped and noted on the lint page. `/summarize` uses the `quiet` mode, so only blocks with that trigger join a summary request.
 
-**Media.** When `media_inlining` is on (the default in SillyTavern presets), `![alt](src)` and `<img src=...>` references in chat, card and prompt text become picture parts for chat-completion connections. Each connection has an **Image input (vision)** switch under `/api`, which is off by default. Turn it on for a vision-capable model. Text-completion connections and Cohere never inline pictures. Pictures from `data:` URIs need no network. Local file paths are read only from your own chat messages, never from card, lorebook or preset text. Remote http and https pictures are fetched only when the preset's `request_images` is `true`, which is off by default. Private, loopback and link-local addresses are refused. Up to 8 pictures can be sent per request, each up to 5 MB and 16 MB in total. The newest pictures get priority. Other references stay as text with a warning.
+**Media.** When `media_inlining` is on (the default in SillyTavern presets), `![alt](src)` and `<img src=...>` references in chat, card and prompt text become picture parts for chat-completion connections. Prepared attachments (dropped/pasted files, clipboard images) are sent directly with their message as image parts, even when a preset is off or `media_inlining` is off; files are sent as labelled blocks (UTF-8 text as-is, binary as base64). Each connection has an **Image input (vision)** switch under `/api`, which is off by default. Turn it on for a vision-capable model. Text-completion connections and Cohere never inline pictures. Pictures from `data:` URIs need no network. Local file paths are read only from your own chat messages, never from card, lorebook or preset text. Remote http and https pictures are fetched only when the preset's `request_images` is `true`, which is off by default. Private, loopback and link-local addresses are refused. Up to 8 pictures can be sent per request, each up to 5 MB and 16 MB in total. The newest pictures get priority. Other references stay as text with a warning.
 
 **Samplers.** Activating a preset can copy its sampler fields — `temperature`, `top_p`, `top_k`, `min_p`, `typical_p`, `top_a`, `repetition_penalty`, `frequency_penalty`, `presence_penalty`, `seed`, plus its max context/token, stream, reasoning effort, verbosity and logit bias fields where the connection supports them — into the active connection, adjusted to that kind's allowed ranges. The status line reports how many were set, clamped or dropped. Turn this off with **Apply samplers on activation** on the preset's form. Settings with no equivalent on a connection are reported as dropped, never sent silently. Activating a different preset first clears the previous preset's applied sampler values, which fall back to provider defaults rather than restoring earlier values. Changing a sampler by hand in `/api` also ends the preset's ownership of the connection's samplers.
 
@@ -1078,6 +1078,7 @@ Some keys are resolved by context. For example, `send` also accepts a highlighte
 | `edit_last` | `ctrl+p` | Edit the character's last reply |
 | `edit_user` | `ctrl+o` | Edit your last message |
 | `save_card` | `ctrl+s` | Save an edited greeting to the card |
+| `paste_clipboard` | `ctrl+v` | Attach clipboard image/files, or paste clipboard text into the box |
 | `help` | `f1` | Open the help reference |
 | `swipe_prev`, `swipe_next` | `left`, `right` | Previous or next swipe or greeting, with an empty box |
 | `branch_prev`, `branch_next` | `ctrl+left`, `ctrl+right` | Previous or next summary branch, with an empty box |
@@ -1093,6 +1094,8 @@ Some keys are resolved by context. For example, `send` also accepts a highlighte
 | `clear_line` | `ctrl+u` | Clear the draft or command line |
 | `delete_word` | `ctrl+w` | Delete the word before the cursor |
 | `half_page_up`, `half_page_down` | `ctrl+u`, `ctrl+d` | Move half a box up or down in NORMAL and VISUAL mode |
+
+`paste_clipboard` asks the system clipboard for an image first, then a file list (`text/uri-list`, as copied in a file manager), then text. Images and file paths are prepared as attachments in the strip at the top of the input box; plain text is inserted into the box. It uses `wl-paste` (wl-clipboard) or `xclip`/`xsel` on Linux, `pngpaste` (optional), `osascript` and `pbpaste` on macOS, PowerShell on Windows and WSL, and `termux-clipboard-get` on Termux. Linux is read over the link tarpi was started under (`WAYLAND_DISPLAY` or `DISPLAY`). A terminal paste (usually Ctrl+Shift+V, or Cmd+V on macOS) arrives as a bracketed paste and handles dragged paths the same way without calling a tool.
 
 ### Data files
 

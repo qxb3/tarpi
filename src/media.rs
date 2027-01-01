@@ -85,9 +85,31 @@ pub fn is_remote(src: &str) -> bool {
     l.starts_with("http://") || l.starts_with("https://")
 }
 
+/// Image extensions accepted for local files and remote image links.
+const IMAGE_EXTENSIONS: [&str; 5] = [".png", ".jpg", ".jpeg", ".webp", ".gif"];
+
+/// Whether an existing local path names a supported image (by extension or
+/// by its magic bytes when the extension is missing or unusual).
+pub(crate) fn is_image_path(path: &std::path::Path) -> bool {
+    if !path.is_file() {
+        return false;
+    }
+    let lower = path.to_string_lossy().to_ascii_lowercase();
+    if IMAGE_EXTENSIONS.iter().any(|ext| lower.ends_with(ext)) {
+        return true;
+    }
+    let mut head = [0u8; 12];
+    let Ok(mut f) = std::fs::File::open(path) else {
+        return false;
+    };
+    let n = f.read(&mut head).unwrap_or(0);
+    detect_mime(&head[..n]).is_some()
+}
+
 /// Whether pasted text looks like a single image reference that should be
 /// attached rather than pasted literally (a `data:image` URI, an image URL,
-/// or an existing local image file path).
+/// or an existing local image file path). Local paths may be quoted, use
+/// `\ ` for spaces, be a `file://` URL or start with `~`.
 pub fn looks_like_image_source(text: &str) -> bool {
     let t = text.trim();
     if t.is_empty() || t.contains('\n') || t.starts_with("![") || t.starts_with("<img") {
@@ -99,26 +121,10 @@ pub fn looks_like_image_source(text: &str) -> bool {
     let lower = t.to_ascii_lowercase();
     if is_remote(t) {
         let path = lower.split('?').next().unwrap_or(&lower);
-        return [".png", ".jpg", ".jpeg", ".webp", ".gif"]
-            .iter()
-            .any(|ext| path.ends_with(ext));
+        return IMAGE_EXTENSIONS.iter().any(|ext| path.ends_with(ext));
     }
     let path = local_path(t);
-    if !path.is_file() {
-        return false;
-    }
-    let ext_ok = [".png", ".jpg", ".jpeg", ".webp", ".gif"]
-        .iter()
-        .any(|ext| lower.ends_with(ext));
-    if ext_ok {
-        return true;
-    }
-    let mut head = [0u8; 12];
-    let Ok(mut f) = std::fs::File::open(&path) else {
-        return false;
-    };
-    let n = f.read(&mut head).unwrap_or(0);
-    detect_mime(&head[..n]).is_some()
+    is_image_path(&path)
 }
 
 fn find_ci(hay: &str, needle: &str, from: usize) -> Option<usize> {
@@ -366,37 +372,33 @@ fn parse_data_uri(src: &str) -> Result<(String, Vec<u8>), String> {
     let mime = if mime.starts_with("image/") {
         mime
     } else {
-        detect_mime(&bytes).ok_or_else(|| "not a supported image".to_string())?
+        detect_mime(&bytes)
+            .ok_or_else(|| "not a supported image".to_string())?
+            .to_string()
     };
     Ok((mime, bytes))
 }
 
-fn detect_mime(bytes: &[u8]) -> Option<String> {
+/// Sniff the supported image formats from their leading bytes.
+pub(crate) fn detect_mime(bytes: &[u8]) -> Option<&'static str> {
     if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
-        return Some("image/png".to_string());
+        return Some("image/png");
     }
     if bytes.starts_with(b"\xff\xd8\xff") {
-        return Some("image/jpeg".to_string());
+        return Some("image/jpeg");
     }
     if bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a") {
-        return Some("image/gif".to_string());
+        return Some("image/gif");
     }
     if bytes.len() >= 12 && &bytes[..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
-        return Some("image/webp".to_string());
+        return Some("image/webp");
     }
     None
 }
 
-fn local_path(src: &str) -> PathBuf {
-    if let Some(rest) = src.strip_prefix("file://") {
-        return PathBuf::from(rest);
-    }
-    if let Some(rest) = src.strip_prefix("~/") {
-        if let Some(home) = dirs::home_dir() {
-            return home.join(rest);
-        }
-    }
-    PathBuf::from(src)
+/// A local image source as typed, escaped, quoted, `file://`, or `~`-prefixed.
+pub(crate) fn local_path(src: &str) -> PathBuf {
+    crate::import::expand_path(src)
 }
 
 /// Load a local path or `data:` URI synchronously. Remote URLs are refused
@@ -413,8 +415,12 @@ pub fn load_sync(src: &str) -> Result<InlineMedia, String> {
     if is_remote(src) {
         return Err("remote image not fetched".to_string());
     }
-    let path = local_path(src);
-    let file = std::fs::File::open(&path).map_err(|e| format!("image {}: {e}", path.display()))?;
+    load_local_path(&local_path(src))
+}
+
+/// Load one local image file, bounded to [`MAX_IMAGE_BYTES`].
+pub(crate) fn load_local_path(path: &std::path::Path) -> Result<InlineMedia, String> {
+    let file = std::fs::File::open(path).map_err(|e| format!("image {}: {e}", path.display()))?;
     if let Ok(meta) = file.metadata() {
         if meta.len() as usize > MAX_IMAGE_BYTES {
             return Err("image is too large".to_string());
@@ -427,8 +433,32 @@ pub fn load_sync(src: &str) -> Result<InlineMedia, String> {
     if bytes.len() > MAX_IMAGE_BYTES {
         return Err("image is too large".to_string());
     }
-    let mime = detect_mime(&bytes).ok_or_else(|| "not a supported image".to_string())?;
+    let mime = detect_mime(&bytes)
+        .ok_or_else(|| "not a supported image".to_string())?
+        .to_string();
     Ok(InlineMedia::new(mime, bytes))
+}
+
+/// Read at most `limit` bytes of a local file (used for text attachments).
+pub(crate) fn read_bounded(
+    path: &std::path::Path,
+    limit: usize,
+    what: &str,
+) -> Result<Vec<u8>, String> {
+    let file = std::fs::File::open(path).map_err(|e| format!("{what} {}: {e}", path.display()))?;
+    if let Ok(meta) = file.metadata() {
+        if meta.len() as usize > limit {
+            return Err("file is too large".to_string());
+        }
+    }
+    let mut bytes = Vec::new();
+    file.take((limit + 1) as u64)
+        .read_to_end(&mut bytes)
+        .map_err(|e| format!("{what} read: {e}"))?;
+    if bytes.len() > limit {
+        return Err("file is too large".to_string());
+    }
+    Ok(bytes)
 }
 
 fn ip_blocked(ip: std::net::IpAddr) -> bool {
@@ -566,7 +596,9 @@ async fn fetch_remote_inner(
             Err(e) => return Err(format!("image fetch: {e}")),
         }
     }
-    let mime = detect_mime(&bytes).ok_or_else(|| "not a supported image".to_string())?;
+    let mime = detect_mime(&bytes)
+        .ok_or_else(|| "not a supported image".to_string())?
+        .to_string();
     Ok(InlineMedia::new(mime, bytes))
 }
 
@@ -689,7 +721,7 @@ pub fn inline_chat_messages(
         out.push_str(&original[last..]);
         if !attachments.is_empty() {
             messages[mi].content = out;
-            messages[mi].attachments = attachments;
+            messages[mi].attachments.extend(attachments);
         }
     }
     warnings
@@ -769,6 +801,64 @@ mod tests {
         assert!(looks_like_image_source("data:image/png;base64,AAAA"));
         assert!(!looks_like_image_source("hello world"));
         assert!(!looks_like_image_source("https://example.test/page"));
+
+        let dir = std::env::temp_dir().join(format!(
+            "tarpi-media-paste-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        let spaced_dir = dir.join("with space");
+        std::fs::create_dir_all(&spaced_dir).unwrap();
+        let path = spaced_dir.join("pic.png");
+        std::fs::write(&path, b"\x89PNG\r\n\x1a\nrest").unwrap();
+        let raw = path.to_string_lossy().into_owned();
+        assert!(looks_like_image_source(&raw), "raw path");
+        assert!(
+            looks_like_image_source(&format!("'{raw}'")),
+            "single-quoted path"
+        );
+        assert!(
+            looks_like_image_source(&format!("\"{raw}\"")),
+            "double-quoted path"
+        );
+        assert!(
+            looks_like_image_source(&raw.replace(' ', "\\ ")),
+            "backslash-escaped path"
+        );
+        let uri = format!("file://{}", raw.replace(' ', "%20"));
+        assert!(looks_like_image_source(&uri), "file URI");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn pasted_image_paths_with_spaces_inline_from_user_messages() {
+        let dir = std::env::temp_dir().join(format!(
+            "tarpi-media-inline-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        let spaced = dir.join("my pictures");
+        std::fs::create_dir_all(&spaced).unwrap();
+        let path = spaced.join("shot one.png");
+        std::fs::write(&path, b"\x89PNG\r\n\x1a\nrest").unwrap();
+        let preset = Preset::default();
+        let angle = format!("![shot](<{}>)", path.display());
+        let uri = format!("file://{}", path.display().to_string().replace(' ', "%20"));
+        let mut msgs = vec![ChatMsg {
+            role: "user".into(),
+            content: format!("{angle} and ![uri]({uri})"),
+            name: None,
+            tool_calls: Vec::new(),
+            tool_call_id: None,
+            tool_name: None,
+            tool_error: false,
+            attachments: Vec::new(),
+            local_media_trusted: true,
+        }];
+        let warns = inline_chat_messages(&mut msgs, Some(&preset), None, true);
+        assert!(warns.is_empty(), "{warns:?}");
+        assert_eq!(msgs[0].attachments.len(), 2);
+        assert!(msgs[0].content.contains("[image: shot]"));
+        assert!(msgs[0].content.contains("[image: uri]"));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

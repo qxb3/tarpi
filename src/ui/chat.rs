@@ -323,6 +323,7 @@ pub struct InputBox<'a> {
     cur_col: usize,
     visible: usize,
     chrome: u16,
+    has_attachments: bool,
     first_row: usize,
     selection: Option<(usize, usize)>,
     found: Vec<(usize, usize)>,
@@ -342,9 +343,13 @@ impl<'a> InputBox<'a> {
         };
         let (lines, (cur_row, cur_col), starts) =
             layout_input(&view_text, app.chat_session.input.cursor, inner_w);
+        let has_attachments = app.chat_session.attachments.len() > 0;
+        let strip_rows = usize::from(has_attachments);
         // Editing an existing message gets a taller box, but never so tall
         // that fewer than two message rows are left.
-        let room = (height as usize).saturating_sub(6).max(1);
+        let room = (height as usize)
+            .saturating_sub(6 + strip_rows)
+            .max(1);
         let wanted_rows = if app.is_editing() {
             ((height as usize).saturating_sub(5) * 2 / 3).max(6)
         } else {
@@ -354,7 +359,7 @@ impl<'a> InputBox<'a> {
         let wanted_min = if app.is_editing() { 4 } else { 1 };
         let min_rows = wanted_min.min(max_rows);
         let visible = lines.len().clamp(min_rows, max_rows);
-        let chrome = 2;
+        let chrome = 2 + strip_rows as u16;
         let selection = app.chat_session.input.selection();
         let found: Vec<(usize, usize)> = live.as_ref().map(|l| l.marks.clone()).unwrap_or_default();
         let replaced = live.as_ref().is_some_and(|l| l.text.is_some());
@@ -377,6 +382,7 @@ impl<'a> InputBox<'a> {
             cur_col,
             visible,
             chrome,
+            has_attachments,
             first_row: 0,
             selection,
             found,
@@ -472,7 +478,21 @@ impl InputBox<'_> {
             .borders(Borders::ALL)
             .border_type(self.theme.border)
             .border_style(self.theme.window_border(true));
-        let text_area = self.theme.input_inner(area);
+        // The attachment chips sit as a row above the composer box; the box
+        // itself takes the rows below it.
+        let strip_rows = if self.has_attachments {
+            1u16.min(area.height)
+        } else {
+            0
+        };
+        let attachment_area = Rect::new(area.x, area.y, area.width, strip_rows);
+        let box_area = Rect::new(
+            area.x,
+            area.y + strip_rows,
+            area.width,
+            area.height.saturating_sub(strip_rows),
+        );
+        let text_area = self.theme.input_inner(box_area);
         let max_first = self.lines.len().saturating_sub(self.visible);
         let first_row = match self.app.input_scroll() {
             Some(s) => s.min(max_first),
@@ -505,7 +525,59 @@ impl InputBox<'_> {
                 _ => Line::from(""),
             })
             .collect();
-        f.render_widget(block, area);
+        f.render_widget(block, box_area);
+        layout.attachment_area = attachment_area;
+        layout.attachment_hits.clear();
+        if strip_rows > 0 {
+            let chips_theme = theme::current();
+            let hover = self.app.hover_pos();
+            let items = self.app.chat_session.attachments.items();
+            let avail = attachment_area.width as usize;
+            let mut spans: Vec<Span<'static>> = Vec::new();
+            let mut x = 0usize;
+            for (i, att) in items.iter().enumerate() {
+                let label_w = cols_of(att.kind_label()) + 3 + cols_of(att.name()) + 3;
+                if x + label_w > avail {
+                    let rest = items.len() - i;
+                    let more = format!("+{rest} more");
+                    if x + cols_of(&more) <= avail {
+                        spans.push(Span::styled(more, chips_theme.muted_style()));
+                    }
+                    break;
+                }
+                let rect = Rect::new(
+                    attachment_area.x + x as u16,
+                    attachment_area.y,
+                    label_w as u16,
+                    1,
+                );
+                let hovered = is_hovered(rect, hover);
+                let kind_style = if hovered {
+                    Style::default().add_modifier(Modifier::REVERSED)
+                } else if att.is_image() {
+                    Style::default()
+                        .fg(chips_theme.accent)
+                        .add_modifier(Modifier::BOLD)
+                } else {
+                    Style::default()
+                        .fg(chips_theme.info)
+                        .add_modifier(Modifier::BOLD)
+                };
+                let name_style = if hovered {
+                    Style::default().add_modifier(Modifier::REVERSED)
+                } else {
+                    Style::default().fg(chips_theme.fg)
+                };
+                spans.push(Span::styled(
+                    format!("[{}] ", att.kind_label()),
+                    kind_style,
+                ));
+                spans.push(Span::styled(format!("{} × ", att.name()), name_style));
+                layout.attachment_hits.push((rect, i));
+                x += label_w;
+            }
+            f.render_widget(Paragraph::new(Line::from(spans)), attachment_area);
+        }
         f.render_widget(Paragraph::new(shown), text_area);
         layout.input_area = area;
         layout.input_text_area = text_area;
@@ -514,7 +586,7 @@ impl InputBox<'_> {
         layout.card_btn = Rect::default();
 
         // Border actions: only the essentials live here.
-        let inner_w = area.width.saturating_sub(2) as usize;
+        let inner_w = box_area.width.saturating_sub(2) as usize;
         if inner_w == 0 {
             return;
         }
@@ -530,7 +602,7 @@ impl InputBox<'_> {
         }
         let mut right = cols_of(action);
         let action_start = inner_w.saturating_sub(right);
-        let action_rect = Self::border_rect(area, action_start, action);
+        let action_rect = Self::border_rect(box_area, action_start, action);
         let mut action_button =
             Button::primary(action, self.action_color()).hovered(is_hovered(action_rect, hover));
         action_button.render(f, action_rect);
@@ -544,7 +616,7 @@ impl InputBox<'_> {
             let padding = 1usize;
             if right >= cols_of(card) + padding + 2 {
                 let start = right - padding - cols_of(card);
-                let rect = Self::border_rect(area, start, card);
+                let rect = Self::border_rect(box_area, start, card);
                 let mut card_button =
                     Button::primary(card, self.theme.accent).hovered(is_hovered(rect, hover));
                 card_button.render(f, rect);
@@ -558,7 +630,7 @@ impl InputBox<'_> {
             let label = format!(" {tag} ");
             if cols_of(&label) + 3 <= right {
                 let style = Style::default().fg(color).add_modifier(Modifier::BOLD);
-                Self::border_label(f, area, 1, &label, style);
+                Self::border_label(f, box_area, 1, &label, style);
             }
         }
     }

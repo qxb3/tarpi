@@ -229,7 +229,12 @@ pub(crate) fn expand_path(t: &str) -> PathBuf {
         s = s[1..s.len() - 1].to_string();
     }
     if let Some(rest) = s.strip_prefix("file://") {
-        s = percent_decode(rest);
+        let decoded = percent_decode(rest);
+        s = if let Some(local) = decoded.strip_prefix("localhost/") {
+            format!("/{local}")
+        } else {
+            decoded
+        };
     } else if !cfg!(windows) {
         // `\ ` is how terminals escape a dragged path's spaces; on Windows
         // backslash is the separator, so it is not an escape.
@@ -797,6 +802,10 @@ mod tests {
         assert_eq!(expand_path("/tmp/a\\ b.png"), PathBuf::from(escaped));
         assert_eq!(
             expand_path("file:///tmp/a%20b.png"),
+            PathBuf::from("/tmp/a b.png")
+        );
+        assert_eq!(
+            expand_path("file://localhost/tmp/a%20b.png"),
             PathBuf::from("/tmp/a b.png")
         );
         if let Some(home) = dirs::home_dir() {

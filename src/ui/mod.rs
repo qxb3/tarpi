@@ -316,6 +316,41 @@ mod tests {
     }
 
     #[test]
+    fn composer_shows_a_prepared_attachment_strip_with_chips() {
+        let _guard = THEME_LOCK.lock().unwrap();
+        let mut app = sample_app();
+        let img = crate::attachment::prepare_image_bytes(
+            "shot",
+            b"\x89PNG\r\n\x1a\nrest",
+            "shot",
+        )
+        .unwrap();
+        let file = crate::attachment::StoredAttachment::File {
+            name: "notes.txt".into(),
+            mime: "text/plain".into(),
+            text: "hello".into(),
+            encoding: crate::attachment::FileEncoding::Text,
+        };
+        app.chat_session.attachments.push(img).unwrap();
+        app.chat_session.attachments.push(file).unwrap();
+        let text = screen(&mut app, 100, 30);
+        assert!(text.contains("[image] shot.png"), "{text}");
+        assert!(text.contains("[file] notes.txt"), "{text}");
+        assert_eq!(app.ui.layout.attachment_area.height, 1);
+        assert_eq!(app.ui.layout.attachment_hits.len(), 2);
+        assert_eq!(
+            app.ui.layout.input_text_area.y,
+            app.ui.layout.attachment_area.y + 2,
+            "chips sit on the row above the box border, text inside it"
+        );
+        assert!(
+            app.ui.layout.input_area.height
+                >= app.ui.layout.input_text_area.height + 3,
+            "composer grew for the chips row"
+        );
+    }
+
+    #[test]
     fn inline_chat_pictures_have_click_targets() {
         let _guard = THEME_LOCK.lock().unwrap();
         let mut img = image::RgbImage::new(4, 2);

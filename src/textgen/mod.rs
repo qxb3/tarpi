@@ -1239,6 +1239,7 @@ mod tests {
             tool_call_id: None,
             tool_name: None,
             tool_error: false,
+            attachments: Vec::new(),
         };
         // Sizes (content + role + 4): each ST example block (heading +
         // example_user + example_assistant) is 53 chars, the history message
@@ -3132,6 +3133,53 @@ mod tests {
     }
 
     #[test]
+    fn explicit_attachments_reach_chat_prompts_even_with_media_inlining_off() {
+        let mut m = chat::user_message("Bob", "read this");
+        let img = crate::attachment::prepare_image_bytes(
+            "shot",
+            b"\x89PNG\r\n\x1a\nrest",
+            "shot",
+        )
+        .unwrap();
+        let file = crate::attachment::StoredAttachment::File {
+            name: "notes.txt".into(),
+            mime: "text/plain".into(),
+            text: "FILE BODY".into(),
+            encoding: crate::attachment::FileEncoding::Text,
+        };
+        crate::attachment::set_message_attachments(&mut m, &[img, file]);
+        let h = vec![m, chat::assistant_message("Tarpi", "ok", "m", "t", "t")];
+        let mut v = mini_voyage();
+        v["media_inlining"] = json!(false);
+        let p = preset_build_with(
+            &chat_settings("{{description}}"),
+            &card(),
+            &h,
+            &preset_of(v),
+            None,
+            false,
+        );
+        let user = p.messages.iter().find(|m| m.role == "user").unwrap();
+        assert_eq!(user.attachments.len(), 1);
+        assert_eq!(user.attachments[0].mime, "image/png");
+        assert!(user.content.contains("[image: shot]"), "{}", user.content);
+        assert!(user.content.contains("FILE BODY"), "{}", user.content);
+        assert!(user.content.contains("notes.txt"), "{}", user.content);
+        assert!(p.prompt.contains("FILE BODY"), "{}", p.prompt);
+        let wire = serde_json::to_value(user).unwrap();
+        let parts = wire["content"].as_array().expect("multipart wire content");
+        assert!(
+            parts.iter().any(|p| p["type"] == "image_url"),
+            "image part on the wire: {parts:?}"
+        );
+        assert!(
+            parts.iter().any(|p| p["type"] == "text"
+                && p["text"].as_str().is_some_and(|t| t.contains("FILE BODY"))),
+            "file text on the wire: {parts:?}"
+        );
+    }
+
+    #[test]
     fn local_images_inline_only_from_user_history_not_card_text() {
         let dir = std::env::temp_dir().join(format!("tarpi-media-user-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();
@@ -3600,6 +3648,7 @@ mod tests {
             tool_call_id: None,
             tool_name: None,
             tool_error: false,
+            attachments: Vec::new(),
         })
         .collect::<Vec<_>>();
         let injects = vec![

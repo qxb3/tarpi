@@ -73,7 +73,7 @@ ALLOW: list[tuple[str, str, str]] = [
     ("src/pathcomp.rs", "std::fs", "completion directory probes (stat-sized, measured cheap)"),
     ("src/main.rs", "std::fs", "formatting-save job backup copy (spawn_blocking section)"),
     ("src/embeddings.rs", "std::fs", "tiny embeddings.yaml config read for /embedding settings"),
-    ("src/media.rs", "std::fs", "local image path/header probe in UI paste check and bounded read in prompt media inlining (path/stat/12-byte header checks, size-capped file read on the generation path)"),
+    ("src/media.rs", "std::fs", "local image path/header probe in UI paste check, bounded read in prompt media inlining (size-capped image read), and bounded text-file read for prepared attachments"),
     ("src/localm2v.rs", "std::fs", "local .m2v header/stat checks for UI status + blocking-worker model load (small bounded files)"),
     ("src/onnxembed.rs", "std::fs", "onnx metadata/config/stat checks for UI status + blocking-worker model/tokenizer load (small bounded files)"),
     ("src/m2vpack.rs", "std::fs", "m2v convert CLI subcommand runs synchronously before any chat loop"),

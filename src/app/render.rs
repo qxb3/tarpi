@@ -519,7 +519,7 @@ impl App {
             // is left alone, so editing still shows what was written).
             // The message being edited always shows its raw stored
             // markup, even when the chat renders or strips markup.
-            let text: String = if editing {
+            let base_text: String = if editing {
                 prompt::subst_display(
                     chat::mes(m),
                     self.runtime.config.user_name(),
@@ -556,6 +556,7 @@ impl App {
                     &self.chat_session.character.name,
                 )
             };
+            let text = crate::attachment::with_display_attachments(m, &base_text);
             let reasoning: std::sync::Arc<[Line<'static>]> = match stored_reasoning {
                 Some(r) => self.reasoning_lines(render, Some(idx), r, width),
                 None => std::sync::Arc::from(Vec::new()),

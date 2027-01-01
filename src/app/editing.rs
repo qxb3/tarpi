@@ -116,12 +116,20 @@ impl App {
             .count();
         let new_text = self.apply_stored_regex_at(&new_text, is_user, true, Some(depth));
         self.restore_draft(&e.draft);
+        let pending = self.chat_session.attachments.take();
+        let had_pending = !pending.is_empty();
         let changed = match self.chat_session.chat.message_mut(e.idx) {
-            Some(m) if chat::mes(m) != new_text => {
-                chat::set_text(m, &new_text);
-                true
+            Some(m) => {
+                let text_changed = chat::mes(m) != new_text;
+                if text_changed {
+                    chat::set_text(m, &new_text);
+                }
+                if had_pending {
+                    crate::attachment::append_message_attachments(m, pending);
+                }
+                text_changed || had_pending
             }
-            _ => false,
+            None => false,
         };
         if changed {
             self.save().await;

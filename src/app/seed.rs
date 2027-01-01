@@ -192,6 +192,7 @@ impl App {
                 character,
                 chat,
                 input: Input::default(),
+                attachments: crate::attachment::PendingAttachments::default(),
                 scroll: 0,
                 next_nudge: None,
                 next_impersonate: false,

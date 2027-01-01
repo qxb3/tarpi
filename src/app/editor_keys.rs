@@ -10,6 +10,13 @@ impl App {
         let page = self.ui.layout.viewport_h.saturating_sub(2).max(1);
         let mode = self.chat_session.input.mode;
 
+        // Ctrl+V: paste clipboard text, file paths or an image into the box
+        // (the terminal's own paste still arrives as a bracketed Paste event).
+        if self.is_key(Action::PasteClipboard, &k) {
+            self.request_clipboard_paste();
+            return;
+        }
+
         // COMMAND mode (`:` command line): keys edit the command, Enter runs
         // it, Esc / Backspace on an empty line leaves.
         if mode == Mode::Command {
@@ -284,6 +291,17 @@ impl App {
             return;
         }
         if self.is_key(Action::Backspace, &k) {
+            if self.chat_session.input.text.is_empty()
+                && self.chat_session.editing.is_none()
+            {
+                if let Some(att) = self.chat_session.attachments.pop() {
+                    self.set_status(
+                        format!("removed {} {}", att.kind_label(), att.name()),
+                        false,
+                    );
+                    return;
+                }
+            }
             self.chat_session.hist.clear_pos();
             self.chat_session.input.backspace();
             self.scroll_to_bottom();

@@ -1,6 +1,8 @@
 mod api;
 mod apitui;
 mod app;
+mod attach;
+mod attachment;
 mod base64;
 mod cache;
 mod cardedit;
@@ -667,6 +669,33 @@ fn drain_effects(
                         }
                     };
                     let _ = tx.send(UiMsg::ClipboardDone(out)).await;
+                });
+            }
+            Effect::ReadClipboard(stamp) => {
+                let tx = inbox_tx.clone();
+                let services = app.runtime.services.clone();
+                app.runtime.session.spawn(async move {
+                    let permit = services
+                        .lanes
+                        .acquire(Lane::External, &services.stats)
+                        .await;
+                    let mut handle = tokio::task::spawn_blocking(crate::clipboard::paste);
+                    let timed = tokio::time::timeout(Duration::from_secs(8), &mut handle).await;
+                    let out = match timed {
+                        Ok(Ok(res)) => res,
+                        Ok(Err(e)) => Err(format!(
+                            "clipboard {}",
+                            crate::services::describe_join_failure(e)
+                        )),
+                        Err(_) => {
+                            services.spawn_service(async move {
+                                let _permit = permit;
+                                let _ = handle.await;
+                            });
+                            Err("clipboard tool timed out".to_string())
+                        }
+                    };
+                    let _ = tx.send(UiMsg::ClipboardPasteReady(stamp, out)).await;
                 });
             }
         }
@@ -1398,6 +1427,11 @@ async fn run_tui(
                     Some(UiMsg::ClipboardDone(Err(e))) => {
                         app.show_status(e, true);
                         dirty = true;
+                    }
+                    Some(UiMsg::ClipboardPasteReady(stamp, res)) => {
+                        app.apply_clipboard_paste(stamp, res);
+                        dirty = true;
+                        bypass = true;
                     }
                     Some(UiMsg::TokenError(e)) => {
                         app.show_status(

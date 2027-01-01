@@ -568,6 +568,8 @@ pub(super) struct HMsg {
     pub(super) tool_call_id: Option<String>,
     pub(super) tool_name: Option<String>,
     pub(super) tool_error: bool,
+    /// Explicit image attachments saved on a history user message.
+    pub(super) attachments: Vec<crate::media::MediaAttachment>,
 }
 
 pub(super) struct Inject {
@@ -658,6 +660,7 @@ pub(super) fn inject_into_chat(msgs: &mut Vec<HMsg>, injects: &[Inject], user: &
                     tool_call_id: None,
                     tool_name: None,
                     tool_error: false,
+                    attachments: Vec::new(),
                 });
             }
         }
@@ -707,6 +710,7 @@ mod tool_inject_tests {
             tool_call_id: tool_call_id.map(str::to_string),
             tool_name: tool_call_id.map(|_| "roll_dice".to_string()),
             tool_error: false,
+            attachments: Vec::new(),
         }
     }
 

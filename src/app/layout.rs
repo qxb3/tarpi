@@ -25,6 +25,10 @@ pub struct Layout {
     pub input_area: Rect,
     /// Where the text itself starts inside the input box.
     pub input_text_area: Rect,
+    /// The attachment strip at the top of the composer (empty when none).
+    pub attachment_area: Rect,
+    /// Clickable attachment chips `(rect, index)` at the last draw.
+    pub attachment_hits: Vec<(Rect, usize)>,
     /// The completion menu, border included (empty when it is shut).
     pub comp_area: Rect,
     /// The spelling menu, border included (empty when it is shut).
@@ -80,6 +84,8 @@ impl Default for Layout {
             card_btn: Rect::default(),
             input_area: Rect::default(),
             input_text_area: Rect::default(),
+            attachment_area: Rect::default(),
+            attachment_hits: Vec::new(),
             comp_area: Rect::default(),
             spell_area: Rect::default(),
             scroll_below_area: Rect::default(),

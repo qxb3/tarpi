@@ -269,6 +269,7 @@ pub enum Action {
     EditLast,
     EditUser,
     SaveCard,
+    PasteClipboard,
     Help,
     SwipePrev,
     SwipeNext,
@@ -371,6 +372,12 @@ pub const ACTIONS: &[ActionDef] = &[
         name: "save_card",
         desc: "save an edited greeting to the card",
         defaults: &["ctrl+s"],
+    },
+    ActionDef {
+        action: Action::PasteClipboard,
+        name: "paste_clipboard",
+        desc: "paste clipboard text, file paths or an image",
+        defaults: &["ctrl+v"],
     },
     ActionDef {
         action: Action::Help,
@@ -826,6 +833,7 @@ mod tests {
         assert_eq!(kb.compact(Action::EditLast), "Ctrl+P");
         assert_eq!(kb.compact(Action::EditUser), "Ctrl+O");
         assert_eq!(kb.compact(Action::SaveCard), "Ctrl+S");
+        assert_eq!(kb.compact(Action::PasteClipboard), "Ctrl+V");
         assert_eq!(kb.compact(Action::Stop), "Esc");
         assert_eq!(kb.compact(Action::QuitOrClear), "Ctrl+C");
         assert_eq!(kb.compact(Action::Help), "F1");

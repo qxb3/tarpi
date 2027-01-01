@@ -800,6 +800,7 @@ fn build_prompt_inner(
                 tool_call_id: chat::tool_call_id(m).map(str::to_string),
                 tool_name: Some(chat::tool_name(m).to_string()),
                 tool_error: chat::tool_error(m),
+                attachments: Vec::new(),
             });
             continue;
         }
@@ -819,6 +820,7 @@ fn build_prompt_inner(
                 tool_call_id: None,
                 tool_name: None,
                 tool_error: false,
+                attachments: Vec::new(),
             });
             continue;
         }
@@ -837,18 +839,21 @@ fn build_prompt_inner(
             .get("force_avatar")
             .and_then(|v| v.as_bool())
             .unwrap_or(false);
+        let (mes, attachments) =
+            crate::attachment::fold_prompt_attachments(m, subst(chat::mes(m), &ctx));
         msgs.push(HMsg {
             name,
             is_user,
             narrator: false,
             role: if is_user { "user" } else { "assistant" },
-            mes: subst(chat::mes(m), &ctx),
+            mes,
             injected: false,
             force_avatar,
             tool_calls: Vec::new(),
             tool_call_id: None,
             tool_name: None,
             tool_error: false,
+            attachments,
         });
     }
     inject_into_chat(&mut msgs, &injects, user, chn);
@@ -872,6 +877,7 @@ fn build_prompt_inner(
             tool_call_id: None,
             tool_name: None,
             tool_error: false,
+            attachments: Vec::new(),
         });
     }
     if !post_history.trim().is_empty() {
@@ -889,6 +895,7 @@ fn build_prompt_inner(
             tool_call_id: None,
             tool_name: None,
             tool_error: false,
+            attachments: Vec::new(),
         });
     }
     if let Some(n) = a.nudge {
@@ -906,6 +913,7 @@ fn build_prompt_inner(
                 tool_call_id: None,
                 tool_name: None,
                 tool_error: false,
+                attachments: Vec::new(),
             });
         }
     }
@@ -929,6 +937,7 @@ fn build_prompt_inner(
                     tool_call_id: None,
                     tool_name: None,
                     tool_error: false,
+                    attachments: Vec::new(),
                 });
             } else {
                 msgs.push(HMsg {
@@ -943,6 +952,7 @@ fn build_prompt_inner(
                     tool_call_id: None,
                     tool_name: None,
                     tool_error: false,
+                    attachments: Vec::new(),
                 });
             }
         }

@@ -64,13 +64,14 @@ pub(super) fn sanitize_name(name: &str) -> String {
 /// A fixed prompt block or depth injection as a chat message. ST does not
 /// apply `names_behavior` or trailing-whitespace trimming to these.
 pub(super) fn fixed_to_chat(m: &HMsg) -> Option<ChatMsg> {
-    if m.mes.is_empty() {
+    if m.mes.is_empty() && m.attachments.is_empty() {
         return None;
     }
     let mut msg = chat_msg(m.role, &m.mes);
     // Fixed blocks never get names_behavior, but an explicit name (narrator
     // etc.) is not set by ST either; keep it empty.
     msg.name = None;
+    msg.attachments = m.attachments.clone();
     Some(msg)
 }
 
@@ -113,7 +114,7 @@ pub(super) fn history_to_chat(
             tool_call_id: None,
             tool_name: None,
             tool_error: false,
-            attachments: Vec::new(),
+            attachments: m.attachments.clone(),
             local_media_trusted: false,
         };
         if names_behavior == 1 {
@@ -124,7 +125,7 @@ pub(super) fn history_to_chat(
         }
         return Some(msg);
     }
-    if content.is_empty() {
+    if content.is_empty() && m.attachments.is_empty() {
         return None;
     }
     let raw_name = m.name.as_deref().unwrap_or("");
@@ -140,6 +141,7 @@ pub(super) fn history_to_chat(
     let trusted = m.is_user && !m.injected && m.role == "user";
     let mark = |mut msg: ChatMsg| {
         msg.local_media_trusted = trusted;
+        msg.attachments = m.attachments.clone();
         Some(msg)
     };
     match names_behavior {
@@ -453,6 +455,7 @@ mod tool_tests {
             tool_call_id: None,
             tool_name: None,
             tool_error: false,
+            attachments: Vec::new(),
         }
     }
 

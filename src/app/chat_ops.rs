@@ -159,6 +159,7 @@ impl App {
             state.push_message(g);
         }
         self.chat_session.chat = state;
+        self.chat_session.attachments.clear();
         self.bind_chat_writer();
         self.chat_session.scroll = 0;
         self.save().await;

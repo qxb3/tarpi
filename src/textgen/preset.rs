@@ -24,6 +24,7 @@ fn sys_hmsg(text: String) -> HMsg {
         tool_call_id: None,
         tool_name: None,
         tool_error: false,
+        attachments: Vec::new(),
     }
 }
 
@@ -41,6 +42,7 @@ fn role_hmsg(role: &str, text: String, user: &str, chn: &str) -> HMsg {
             tool_call_id: None,
             tool_name: None,
             tool_error: false,
+            attachments: Vec::new(),
         },
         "assistant" => HMsg {
             name: Some(chn.to_string()),
@@ -54,6 +56,7 @@ fn role_hmsg(role: &str, text: String, user: &str, chn: &str) -> HMsg {
             tool_call_id: None,
             tool_name: None,
             tool_error: false,
+            attachments: Vec::new(),
         },
         _ => sys_hmsg(text),
     }
@@ -556,6 +559,7 @@ pub(super) fn build_preset_prompt(
                 tool_call_id: chat::tool_call_id(m).map(str::to_string),
                 tool_name: Some(chat::tool_name(m).to_string()),
                 tool_error: chat::tool_error(m),
+                attachments: Vec::new(),
             });
             continue;
         }
@@ -579,6 +583,7 @@ pub(super) fn build_preset_prompt(
                 tool_call_id: None,
                 tool_name: None,
                 tool_error: false,
+                attachments: Vec::new(),
             });
             continue;
         }
@@ -601,6 +606,7 @@ pub(super) fn build_preset_prompt(
             ctx,
             &mut history_state,
         );
+        let (mes, attachments) = crate::attachment::fold_prompt_attachments(m, mes);
         let force_avatar = m
             .get("force_avatar")
             .and_then(|v| v.as_bool())
@@ -617,6 +623,7 @@ pub(super) fn build_preset_prompt(
             tool_call_id: None,
             tool_name: None,
             tool_error: false,
+            attachments,
         });
     }
     final_state.replace_maps_with(&history_state);
@@ -677,6 +684,7 @@ pub(super) fn build_preset_prompt(
                 tool_call_id: None,
                 tool_name: None,
                 tool_error: false,
+                attachments: Vec::new(),
             })
         }
     } else {

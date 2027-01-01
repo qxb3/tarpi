@@ -37,6 +37,8 @@ pub struct ChatSession {
     pub character: Character,
     pub chat: ChatState,
     pub input: Input,
+    /// Prepared images/text files waiting to be sent with the next message.
+    pub attachments: crate::attachment::PendingAttachments,
     /// Lines scrolled up from the bottom (0 = following the newest message).
     pub scroll: usize,
     /// `/regen <nudge>`: direction for the next generation only.

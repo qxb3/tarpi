@@ -2651,6 +2651,80 @@ pub fn sc_command_menu_history() {
     s.stop();
 }
 
+pub fn sc_attachment_paste_send() {
+    let mock = MockServer::start("chat", 10);
+    mock.set_scripted(vec!["Attachment reply.".into()]);
+    let (s, cfg) = launch_chat_simple("attach", Some(&mock), "chat");
+    let dir = std::env::temp_dir().join(format!(
+        "tarpi-live-attach-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let png = dir.join("my shot.png");
+    std::fs::write(&png, b"\x89PNG\r\n\x1a\nrest").unwrap();
+    let txt = dir.join("notes.txt");
+    std::fs::write(&txt, "ATTACHED FILE BODY 42").unwrap();
+    let pasted = format!("'{}'\n'{}'", png.display(), txt.display());
+    s.paste(&pasted);
+    check(
+        s.wait_for("notes.txt", "attachment chip"),
+        "dropped files appear as chips in the composer",
+    );
+    check(
+        wait_until(Duration::from_secs(3), || s.text().contains("my shot.png")),
+        "dropped image appears as a chip in the composer",
+    );
+    s.capture("attachment-chips");
+    type_line(&s, "please read");
+    let landed = wait_until(Duration::from_secs(10), || {
+        last_assistant(&cfg, "Tarpi", "Tarpi01")
+            .get("mes")
+            .and_then(|v| v.as_str())
+            == Some("Attachment reply.")
+    });
+    if landed && !s.text().contains("Attachment reply.") {
+        for _ in 0..6 {
+            s.key("PageDown");
+            if wait_until(Duration::from_millis(300), || {
+                s.text().contains("Attachment reply.")
+            }) {
+                break;
+            }
+        }
+    }
+    check(
+        landed && s.text().contains("Attachment reply."),
+        "attachment message reply lands",
+    );
+    let bodies = gen_bodies(&mock, "/v1/chat/completions");
+    let body = bodies.last().cloned().unwrap_or(Value::Null);
+    let body_s = serde_json::to_string(&body).unwrap_or_default();
+    check(
+        body_s.contains("image_url") && body_s.contains("data:image/png;base64,"),
+        "dropped image is sent as an image_url part",
+    );
+    check(
+        body_s.contains("ATTACHED FILE BODY 42"),
+        "dropped text file body is sent",
+    );
+    check(
+        body_s.contains("notes.txt"),
+        "dropped file name is sent",
+    );
+    let saved = chat_msgs(&cfg, "Tarpi", "Tarpi01");
+    check(
+        saved.iter().any(|m| {
+            m.get("extra")
+                .and_then(|e| e.get("tarpi_attachments"))
+                .is_some()
+        }),
+        "attachments are stored on the chat message",
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+    s.stop();
+}
+
 pub fn sc_input_paste_vim_substitute() {
     let mock = MockServer::start("llamacpp", 10);
     mock.set_scripted(vec!["Input test reply.".into()]);
@@ -7757,6 +7831,7 @@ pub const COMPONENTS: &[(&str, &[&str])] = &[
         "input",
         &[
             "input_paste_vim",
+            "attachment_paste",
             "command_menu_history",
             "command_history_persistence",
             "vim_text_objects_and_undo",
@@ -7883,6 +7958,7 @@ pub fn core_registry() -> Vec<(&'static str, crate::ScenarioFn)> {
         ("prompt_window", sc_prompt_window),
         ("command_menu_history", sc_command_menu_history),
         ("input_paste_vim", sc_input_paste_vim_substitute),
+        ("attachment_paste", sc_attachment_paste_send),
         ("small_input_editing", sc_small_input_editing),
         ("small_storage_pickers", sc_small_storage_and_pickers),
         ("spellcheck", sc_spellcheck),

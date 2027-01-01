@@ -68,7 +68,8 @@ impl App {
         }
         self.chat_session.hist.clear_pos();
 
-        if text.is_empty() {
+        let has_attachments = !self.chat_session.attachments.is_empty();
+        if text.is_empty() && !has_attachments {
             // Like the web UI: an empty send adds nothing to the chat, it just
             // asks the character to reply. (Chat Completion adds the "Replace
             // empty message" text from the prompt settings, or a short
@@ -120,17 +121,19 @@ impl App {
                 }
                 "image" | "attach" => {
                     let rest = args.to_string();
-                    if rest.is_empty() {
-                        self.chat_session.input.clear();
-                        self.set_status("usage: /image <path-or-url> [description]", true);
-                    } else {
-                        let mut parts = rest.splitn(2, char::is_whitespace);
-                        let src = parts.next().unwrap_or("").trim();
-                        let alt = parts.next().unwrap_or("").trim();
-                        let alt = if alt.is_empty() { "image" } else { alt };
-                        let alt = alt.replace(']', ")");
-                        self.set_input_text(&format!("![{alt}]({src}) "));
-                        self.set_status("image attached to the draft", false);
+                    match crate::attach::split_first_token(&rest) {
+                        Some((raw, description)) => {
+                            let src = crate::attach::command_image_source(&raw);
+                            let alt = description.trim();
+                            let alt = if alt.is_empty() { "image" } else { alt };
+                            let alt = alt.replace(']', ")");
+                            self.set_input_text(&format!("![{alt}]({src}) "));
+                            self.set_status("image attached to the draft", false);
+                        }
+                        None => {
+                            self.chat_session.input.clear();
+                            self.set_status("usage: /image <path-or-url> [description]", true);
+                        }
                     }
                 }
                 "quit" | "q" => {
@@ -422,7 +425,10 @@ impl App {
 
         // The message as typed goes in the history (before the macros below
         // are filled in), for Up / Down in the box.
-        self.chat_session.hist.add(&text);
+        if !text.is_empty() {
+            self.chat_session.hist.add(&text);
+        }
+        let pending_attachments = self.chat_session.attachments.take();
         let message = text;
         // ST applies plain regex scripts to stored user input before macro
         // substitution, then fills card macros.
@@ -436,7 +442,10 @@ impl App {
             &self.chat_session.character,
         ));
         self.chat_session.input.clear();
-        let user_msg = chat::user_message(self.runtime.config.user_name(), &message);
+        let mut user_msg = chat::user_message(self.runtime.config.user_name(), &message);
+        if !pending_attachments.is_empty() {
+            crate::attachment::set_message_attachments(&mut user_msg, &pending_attachments);
+        }
         let filtered_msg = crate::plugins::hooks::message_before(
             self,
             serde_json::to_value(&user_msg).unwrap_or_else(|_| serde_json::json!({})),

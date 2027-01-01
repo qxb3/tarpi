@@ -7,6 +7,7 @@ use super::KeyEvent;
 use super::KeyEventKind;
 use super::Mode;
 use super::PasteRoute;
+use super::Effect;
 
 /// Pasted text for a one-line query input (search / help): line breaks become
 /// spaces and other control characters are dropped.
@@ -73,34 +74,162 @@ impl App {
                 if self.impersonating() {
                     return;
                 }
-                self.ui.pointer.clear_input_scroll();
-                self.chat_session.hist.clear_pos();
+                self.begin_composer_paste();
                 if self.chat_session.input.mode == Mode::Command {
                     self.chat_session.input.command_paste(&s);
-                } else if crate::media::looks_like_image_source(&s) {
-                    let src = s.trim();
-                    let alt = src
-                        .rsplit('/')
-                        .next()
-                        .unwrap_or("image")
-                        .split('?')
-                        .next()
-                        .unwrap_or("image");
-                    self.chat_session
-                        .input
-                        .paste_text(&format!("![{}]({src})", alt.replace(']', ")")));
                 } else {
-                    self.chat_session.input.paste_text(&s);
+                    self.paste_into_composer(&s);
                 }
-                if self.ui.path.is_open()
-                    && crate::pathcomp::typed_arg(&self.chat_session.input.text).is_none()
-                {
-                    self.ui.path.set_open(false);
-                }
-                self.scroll_to_bottom();
+                self.finish_composer_paste();
             }
             Event::Mouse(m) => self.on_mouse(m).await,
             _ => {}
+        }
+    }
+
+    /// Reset the transient composer state before inserting pasted content.
+    fn begin_composer_paste(&mut self) {
+        self.ui.pointer.clear_input_scroll();
+        self.chat_session.hist.clear_pos();
+    }
+
+    /// Close a stale `/import` path menu and follow the insertion.
+    fn finish_composer_paste(&mut self) {
+        if self.ui.path.is_open()
+            && crate::pathcomp::typed_arg(&self.chat_session.input.text).is_none()
+        {
+            self.ui.path.set_open(false);
+        }
+        self.scroll_to_bottom();
+    }
+
+    /// Queue prepared attachments from a dragged/pasted file list.
+    fn queue_pasted(&mut self, pasted: &crate::attach::Pasted) {
+        let prep = crate::attachment::prepare_pasted(pasted);
+        let mut images = 0usize;
+        let mut files = 0usize;
+        let mut errors = prep.errors;
+        for att in prep.attachments {
+            let is_image = att.is_image();
+            match self.chat_session.attachments.push(att) {
+                Ok(()) => {
+                    if is_image {
+                        images += 1;
+                    } else {
+                        files += 1;
+                    }
+                }
+                Err(e) => errors.push(e),
+            }
+        }
+        if !prep.remote_markdown.is_empty() {
+            let md = prep.remote_markdown.join(" ");
+            let sep = {
+                let cur = &self.chat_session.input.text;
+                if cur.is_empty() || cur.ends_with([' ', '\n']) {
+                    ""
+                } else {
+                    " "
+                }
+            };
+            self.chat_session
+                .input
+                .paste_text(&format!("{sep}{md}"));
+        }
+        let added = images + files;
+        if added > 0 || !errors.is_empty() {
+            let mut parts: Vec<String> = Vec::new();
+            if added > 0 {
+                let text = match (images, files) {
+                    (1, 0) => "image attached to the draft".to_string(),
+                    (n, 0) => format!("{n} images attached to the draft"),
+                    (0, 1) => "file attached to the draft".to_string(),
+                    (0, n) => format!("{n} files attached to the draft"),
+                    (1, 1) => "image and file attached to the draft".to_string(),
+                    (1, f) => format!("image and {f} files attached to the draft"),
+                    (i, 1) => format!("{i} images and a file attached to the draft"),
+                    (i, f) => format!("{i} images and {f} files attached to the draft"),
+                };
+                parts.push(text);
+            }
+            parts.extend(errors);
+            self.set_status(parts.join("; "), added == 0);
+        }
+    }
+
+    /// Insert dropped/pasted files or text into the composer: files and
+    /// images are prepared and queued as attachments (shown above the box),
+    /// while a path typed after a slash command is inserted as an argument.
+    /// Ordinary text is pasted literally.
+    fn paste_into_composer(&mut self, text: &str) {
+        let command = {
+            let t = self.chat_session.input.text.trim_start();
+            t.starts_with('/') && !t.contains('\n')
+        };
+        if let Some(pasted) = crate::attach::classify(text) {
+            if command {
+                if let Some(draft) = pasted.argument_text() {
+                    self.chat_session.input.paste_text(&draft);
+                }
+            } else {
+                self.queue_pasted(&pasted);
+            }
+            return;
+        }
+        self.chat_session.input.paste_text(text);
+    }
+
+    /// Ctrl+V: ask the UI loop to read the system clipboard off-thread.
+    pub(super) fn request_clipboard_paste(&mut self) {
+        self.runtime
+            .effects
+            .push(Effect::ReadClipboard(self.current_stamp()));
+        self.set_status("reading the clipboard\u{2026}", false);
+    }
+
+    /// A finished clipboard read: attach image bytes, or run text/file
+    /// paths through the same paste handler as a terminal paste.
+    pub(crate) fn apply_clipboard_paste(
+        &mut self,
+        stamp: crate::services::Stamp,
+        res: Result<crate::clipboard::Paste, String>,
+    ) {
+        if !self.stamp_current(&stamp) {
+            return;
+        }
+        if self.ui.windows.active_modal().is_some()
+            || self.chat_session.pending_ask.is_some()
+            || self.impersonating()
+        {
+            return;
+        }
+        match res {
+            Ok(crate::clipboard::Paste::Image { mime: _, bytes }) => {
+                match crate::attachment::prepare_image_bytes("clipboard", &bytes, "clipboard") {
+                    Ok(att) => {
+                        self.begin_composer_paste();
+                        match self.chat_session.attachments.push(att) {
+                            Ok(()) => self.set_status("image pasted from clipboard", false),
+                            Err(e) => self.set_status(e, true),
+                        }
+                        self.finish_composer_paste();
+                    }
+                    Err(e) => self.set_status(e, true),
+                }
+            }
+            Ok(crate::clipboard::Paste::Text(text)) => {
+                self.begin_composer_paste();
+                if self.chat_session.input.mode == Mode::Command {
+                    self.chat_session.input.command_paste(&text);
+                } else {
+                    self.paste_into_composer(&text);
+                }
+                self.finish_composer_paste();
+            }
+            Ok(crate::clipboard::Paste::Empty) => {
+                self.set_status("clipboard is empty", false);
+            }
+            Err(e) => self.set_status(e, true),
         }
     }
 
@@ -1810,6 +1939,242 @@ mod tests {
         ] {
             assert_eq!(modal.paste_route(), crate::app::PasteRoute::Swallow);
         }
+    }
+
+    #[tokio::test]
+    async fn dragging_image_files_attaches_them_and_keeps_other_paths() {
+        let dir = std::env::temp_dir().join(format!(
+            "tarpi-paste-files-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let png = dir.join("my shot.png");
+        std::fs::write(&png, b"\x89PNG\r\n\x1a\nrest").unwrap();
+        let other = dir.join("notes.txt");
+        std::fs::write(&other, "hello").unwrap();
+        let mut a = app();
+        a.chat_session.scroll = 12;
+        let pasted = format!(
+            "'{}'\n{}",
+            png.display(),
+            other.display().to_string().replace(' ', "\\ ")
+        );
+        a.on_event(crossterm::event::Event::Paste(pasted)).await;
+        assert_eq!(a.chat_session.input.text, "", "attachments are chips, not text");
+        assert_eq!(a.chat_session.attachments.len(), 2);
+        let names: Vec<&str> = a
+            .chat_session
+            .attachments
+            .items()
+            .iter()
+            .map(|x| x.name())
+            .collect();
+        assert_eq!(names, vec!["my shot.png", "notes.txt"]);
+        assert_eq!(a.chat_session.scroll, 0, "paste returns to the newest line");
+        let status = a
+            .ui
+            .status
+            .as_ref()
+            .map(|s| s.0.clone())
+            .unwrap_or_default();
+        assert!(
+            status.contains("image") && status.contains("file") && status.contains("attached"),
+            "{status}"
+        );
+
+        // A single raw path with spaces (file-manager copy) also queues.
+        let mut a = app();
+        a.on_event(crossterm::event::Event::Paste(png.to_string_lossy().into_owned()))
+            .await;
+        assert_eq!(a.chat_session.attachments.len(), 1);
+        assert_eq!(a.chat_session.attachments.items()[0].name(), "my shot.png");
+        assert!(a.chat_session.input.text.is_empty());
+
+        // A single image URL keeps the old markdown behaviour; a data URI is
+        // prepared as a real image attachment.
+        let mut a = app();
+        a.on_event(crossterm::event::Event::Paste(
+            "https://example.test/a.png?x=1".to_string(),
+        ))
+        .await;
+        assert_eq!(
+            a.chat_session.input.text,
+            "![a.png](https://example.test/a.png?x=1)"
+        );
+        let mut a = app();
+        a.on_event(crossterm::event::Event::Paste(
+            "data:image/png;base64,iVBORw0KGgo=".to_string(),
+        ))
+        .await;
+        assert!(a.chat_session.input.text.is_empty());
+        assert_eq!(a.chat_session.attachments.len(), 1);
+        assert_eq!(a.chat_session.attachments.items()[0].name(), "pasted.png");
+        // Pasting a dropped image path after `/import ` keeps it as an
+        // argument instead of inserting Markdown image syntax.
+        let mut a = app();
+        a.chat_session.input.insert_str("/import ");
+        a.on_event(crossterm::event::Event::Paste(format!(
+            "'{}'",
+            png.display()
+        )))
+        .await;
+        assert_eq!(
+            a.chat_session.input.text,
+            format!("/import '{}'", png.display()),
+            "a path argument stays a path"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn ctrl_v_reads_the_clipboard_and_applies_text_paths_or_images() {
+        let mut a = app();
+        a.on_key(KeyEvent::new(KeyCode::Char('v'), KeyModifiers::CONTROL))
+            .await;
+        assert_eq!(a.chat_session.input.text, "");
+        assert!(
+            matches!(a.runtime.effects.last(), Some(Effect::ReadClipboard(_))),
+            "Ctrl+V queues a clipboard read: {:?}",
+            a.runtime.effects
+        );
+
+        let stamp = a.current_stamp();
+        let png = b"\x89PNG\r\n\x1a\nrest".to_vec();
+        a.apply_clipboard_paste(
+            stamp,
+            Ok(crate::clipboard::Paste::Image {
+                mime: "image/png".into(),
+                bytes: png,
+            }),
+        );
+        assert!(a.chat_session.input.text.is_empty());
+        assert_eq!(a.chat_session.attachments.len(), 1);
+        assert_eq!(a.chat_session.attachments.items()[0].name(), "clipboard.png");
+        assert!(a
+            .ui
+            .status
+            .as_ref()
+            .is_some_and(|s| !s.1 && s.0.contains("image pasted")));
+
+        a.chat_session.input.clear();
+        a.apply_clipboard_paste(stamp, Ok(crate::clipboard::Paste::Text("hi\nthere".into())));
+        assert_eq!(a.chat_session.input.text, "hi\nthere");
+        a.apply_clipboard_paste(stamp, Ok(crate::clipboard::Paste::Empty));
+        assert!(a
+            .ui
+            .status
+            .as_ref()
+            .is_some_and(|s| !s.1 && s.0.contains("clipboard is empty")));
+
+        // A stale result for another chat is ignored.
+        let mut a = app();
+        a.apply_clipboard_paste(
+            crate::services::Stamp {
+                session: stamp.session + 1,
+                ..stamp
+            },
+            Ok(crate::clipboard::Paste::Text("old".into())),
+        );
+        assert_eq!(a.chat_session.input.text, "");
+    }
+
+    #[tokio::test]
+    async fn pending_attachments_are_saved_and_sent_with_the_message() {
+        let dir = std::env::temp_dir().join(format!(
+            "tarpi-paste-send-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let png = dir.join("shot.png");
+        std::fs::write(&png, b"\x89PNG\r\n\x1a\nrest").unwrap();
+        let txt = dir.join("notes.txt");
+        std::fs::write(&txt, "SECRET FILE BODY").unwrap();
+        let mut a = app();
+        a.chat_session.input.insert_str("look at these");
+        let pasted = format!("{}\n{}", png.display(), txt.display());
+        a.on_event(crossterm::event::Event::Paste(pasted)).await;
+        a.submit().await;
+        assert!(a.chat_session.attachments.is_empty());
+        assert!(a.chat_session.input.text.is_empty());
+        let last = a.chat_session.chat.last_message().expect("user message");
+        assert_eq!(chat::mes(last), "look at these");
+        let saved = crate::attachment::message_attachments(last);
+        assert_eq!(saved.len(), 2, "image and text file saved on the message");
+        assert!(saved[0].is_image());
+        assert_eq!(saved[1].name(), "notes.txt");
+
+        let history_len = a.chat_session.chat.messages().len();
+        let inputs = a.prompt_inputs(history_len, false, None, false, false);
+        let tp = crate::textgen::build_prompt_owned(&inputs);
+        assert!(tp.prompt.contains("SECRET FILE BODY"), "{}", tp.prompt);
+        assert!(tp.prompt.contains("[image: shot.png]"), "{}", tp.prompt);
+        let user = tp
+            .messages
+            .iter()
+            .find(|m| m.role == "user")
+            .expect("chat user message");
+        assert_eq!(user.attachments.len(), 1);
+        assert_eq!(user.attachments[0].mime, "image/png");
+        assert!(user.content.contains("SECRET FILE BODY"), "{}", user.content);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn backspace_and_chip_click_remove_pending_attachments() {
+        let mut a = app();
+        for name in ["one", "two"] {
+            let att = crate::attachment::prepare_image_bytes(
+                name,
+                b"\x89PNG\r\n\x1a\nrest",
+                name,
+            )
+            .unwrap();
+            a.chat_session.attachments.push(att).unwrap();
+        }
+        a.on_key(KeyEvent::new(KeyCode::Backspace, KeyModifiers::NONE))
+            .await;
+        assert_eq!(a.chat_session.attachments.len(), 1);
+        assert_eq!(a.chat_session.attachments.items()[0].name(), "one.png");
+
+        // Clicking the left chip removes that attachment.
+        a.ui.layout.attachment_hits = vec![(
+            ratatui::layout::Rect::new(2, 20, 12, 1),
+            0,
+        )];
+        let ev = crossterm::event::MouseEvent {
+            kind: crossterm::event::MouseEventKind::Down(crossterm::event::MouseButton::Left),
+            column: 3,
+            row: 20,
+            modifiers: KeyModifiers::NONE,
+        };
+        a.on_mouse(ev).await;
+        assert!(a.chat_session.attachments.is_empty());
+        assert!(a
+            .ui
+            .status
+            .as_ref()
+            .is_some_and(|s| s.0.contains("removed image one.png")));
+    }
+
+    #[tokio::test]
+    async fn sending_only_attachments_creates_a_message() {
+        let mut a = app();
+        let att = crate::attachment::prepare_image_bytes(
+            "clipboard",
+            b"\x89PNG\r\n\x1a\nrest",
+            "clipboard",
+        )
+        .unwrap();
+        a.chat_session.attachments.push(att).unwrap();
+        let before = a.chat_session.chat.messages().len();
+        a.submit().await;
+        assert_eq!(a.chat_session.chat.messages().len(), before + 1);
+        assert!(a.chat_session.attachments.is_empty());
+        let last = a.chat_session.chat.last_message().expect("user message");
+        assert_eq!(chat::mes(last), "");
+        let saved = crate::attachment::message_attachments(last);
+        assert_eq!(saved.len(), 1);
+        assert!(saved[0].is_image());
     }
 
     #[tokio::test]
