@@ -495,6 +495,53 @@ fn category_merge(
         })
 }
 
+/// `config.yaml` can be synced, but a device's own `sync:` provider block is
+/// machine-local: the shared copy never contains or replaces it.
+fn config_without_sync_bytes(bytes: &[u8]) -> Vec<u8> {
+    let text = match std::str::from_utf8(bytes) {
+        Ok(t) => t,
+        Err(_) => return bytes.to_vec(),
+    };
+    let Ok(mut value) = serde_yaml::from_str::<serde_yaml::Value>(text) else {
+        return bytes.to_vec();
+    };
+    if let serde_yaml::Value::Mapping(map) = &mut value {
+        map.remove(serde_yaml::Value::String("sync".to_string()));
+        if let Ok(out) = serde_yaml::to_string(&value) {
+            return out.into_bytes();
+        }
+    }
+    bytes.to_vec()
+}
+
+/// Put this device's local `sync:` block back into a pulled shared config.
+fn merge_config_sync_bytes(local: Option<&[u8]>, remote: &[u8]) -> Vec<u8> {
+    let local_sync = local
+        .and_then(|b| std::str::from_utf8(b).ok())
+        .and_then(|t| serde_yaml::from_str::<serde_yaml::Value>(t).ok())
+        .and_then(|v| match v {
+            serde_yaml::Value::Mapping(map) => {
+                map.get(serde_yaml::Value::String("sync".to_string())).cloned()
+            }
+            _ => None,
+        });
+    let Some(sync) = local_sync else {
+        return remote.to_vec();
+    };
+    let Ok(mut value) =
+        serde_yaml::from_str::<serde_yaml::Value>(std::str::from_utf8(remote).unwrap_or(""))
+    else {
+        return remote.to_vec();
+    };
+    if let serde_yaml::Value::Mapping(map) = &mut value {
+        map.insert(serde_yaml::Value::String("sync".to_string()), sync);
+        if let Ok(out) = serde_yaml::to_string(&value) {
+            return out.into_bytes();
+        }
+    }
+    remote.to_vec()
+}
+
 fn cleaned_bytes(
     rt: &mut SyncRuntime,
     cats: &[CategoryRoot],
@@ -505,7 +552,52 @@ fn cleaned_bytes(
     if category_for(cats, rel).is_some() {
         return category_clean(rt, cats, rel, bytes);
     }
+    if rel == "config.yaml" {
+        return config_without_sync_bytes(bytes);
+    }
     crate::mirror::clean_sync_bytes(rel, bytes, clean_api)
+}
+
+/// Bytes to write locally for a pulled shared file: merge device-local
+/// fields (API keys, embedding paths, the local `sync:` block) back in.
+fn merge_pulled_bytes(
+    rel: &str,
+    local: Option<&[u8]>,
+    remote: &[u8],
+    clean_api: bool,
+) -> Vec<u8> {
+    if rel == "config.yaml" {
+        merge_config_sync_bytes(local, remote)
+    } else {
+        crate::mirror::merge_sync_bytes(rel, local, remote, clean_api)
+    }
+}
+
+/// Whether the file at `path` still has the content hash recorded by this
+/// round's scan (after the same cleaning the scan applied). A change made
+/// after listing (for example a chat save while a pull is in flight) must
+/// not be overwritten or deleted; the next round sees both sides changed and
+/// resolves it with a conflict copy.
+fn local_matches_scan(
+    rt: &mut SyncRuntime,
+    cats: &[CategoryRoot],
+    rel: &str,
+    path: &Path,
+    scanned_hash: Option<&str>,
+    clean_api: bool,
+) -> bool {
+    match std::fs::read(path) {
+        Ok(raw) => {
+            let cleaned = cleaned_bytes(rt, cats, rel, &raw, clean_api);
+            scanned_hash.is_some_and(|h| h == crate::mirror::hash_bytes(&cleaned))
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => scanned_hash.is_none(),
+        Err(_) => false,
+    }
+}
+
+fn mtime_opt(ms: i64) -> Option<u64> {
+    u64::try_from(ms).ok().filter(|v| *v > 0)
 }
 
 fn scan_local(
@@ -741,6 +833,11 @@ pub fn sync_round(
     purpose: &str,
     requested_scope: Option<Scope>,
 ) -> Result<SyncStats, String> {
+    let local_root = local_dir(services)?;
+    // Serialize sync rounds across providers and processes (the server
+    // provider uses the same advisory lock file).
+    let _round_lock = crate::mirror::SyncLock::acquire(&local_root.join(".sync.lock"))
+        .map_err(|e| format!("locking sync round: {e}"))?;
     let opened = open_provider(
         services,
         rt,
@@ -762,13 +859,6 @@ pub fn sync_round(
     let root = data_root_override
         .map(Path::to_path_buf)
         .unwrap_or_else(|| data_root(services));
-    let _local = match local_dir(services) {
-        Ok(p) => p,
-        Err(e) => {
-            close_provider(rt, &opened);
-            return Err(e);
-        }
-    };
     let mut state = EngineState::load(&opened.state_dir);
     if state.base.is_empty() {
         // Legacy `.sync-state.json` base fallback.
@@ -944,7 +1034,10 @@ pub fn sync_round(
         };
         let mut puts: Vec<(String, Vec<u8>)> = Vec::new();
         let mut deletes: Vec<String> = Vec::new();
-        let mut touched: HashSet<String> = HashSet::new();
+        // Exact hashes both sides now agree on. A local edit that lands while
+        // this round runs must stay *outside* the base so the next round
+        // uploads it instead of treating the older remote copy as settled.
+        let mut base_updates: Vec<(String, Option<String>)> = Vec::new();
         let mut pulled_count = 0usize;
         let mut pushed_count = 0usize;
         let mut deleted_count = 0usize;
@@ -954,36 +1047,107 @@ pub fn sync_round(
             let p = a.path().to_string();
             match (a, mode) {
                 (Action::Settled(_), _) => {
-                    if let Some(e) = local_map.get(&p) {
-                        final_state.base.insert(p.clone(), e.hash.clone());
-                    } else {
-                        final_state.base.remove(&p);
-                    }
+                    base_updates.push((
+                        p.clone(),
+                        local_map.get(&p).map(|e| e.hash.clone()),
+                    ));
                 }
                 (Action::Pull(_), SyncMode::Once | SyncMode::Pull) => {
                     let Some(remote) = remote_bytes.get(&p) else {
                         continue;
                     };
-                    let local_old = local_fs_path(&root, &p, &cats);
-                    let local_bytes = std::fs::read(&local_old).ok();
-                    let new_bytes = if category_for(&cats, &p).is_some() {
-                        remote.clone()
-                    } else {
-                        crate::mirror::merge_sync_bytes(&p, local_bytes.as_deref(), remote, clean_api)
+                    let scanned = local_map.get(&p).map(|e| e.hash.clone());
+                    let mtime = mtime_opt(remote_map.get(&p).map(|e| e.mtime).unwrap_or(0));
+                    let fs = local_fs_path(&root, &p, &cats);
+                    let writer = rt.services().writer_for(&fs);
+                    let changed = writer
+                        .sync_modify_blocking(|path| {
+                            if !local_matches_scan(
+                                rt,
+                                &cats,
+                                &p,
+                                path,
+                                scanned.as_deref(),
+                                clean_api,
+                            ) {
+                                return Ok(false);
+                            }
+                            let local_bytes = std::fs::read(path).ok();
+                            let new_bytes = if category_for(&cats, &p).is_some() {
+                                remote.clone()
+                            } else {
+                                merge_pulled_bytes(
+                                    &p,
+                                    local_bytes.as_deref(),
+                                    remote,
+                                    clean_api,
+                                )
+                            };
+                            crate::mirror::write_atomic(path, &new_bytes, mtime)
+                                .map_err(crate::store::StorageError::from_anyhow)?;
+                            Ok(true)
+                        })
+                        .map_err(|e| e.to_string());
+                    let changed = match changed {
+                        Ok(changed) => changed,
+                        Err(e) => {
+                            let _ = sync_hook(rt, "sync.error", json!({"provider": provider_id, "error": e}));
+                            close_provider(rt, &opened);
+                            return Err(format!("writing {p}: {e}"));
+                        }
                     };
-                    if let Err(e) = tarpi_sync_core::write_atomic(&local_old, &new_bytes) {
-                        let _ = sync_hook(rt, "sync.error", json!({"provider": provider_id, "error": e.to_string()}));
-                        close_provider(rt, &opened);
-                        return Err(format!("writing {p}: {e}"));
+                    if !changed {
+                        // Saved here after this round's scan: leave it for the
+                        // next round, which plans both sides changed and keeps
+                        // a conflict copy instead of overwriting it.
+                        continue;
                     }
-                    touched.insert(p.clone());
+                    base_updates.push((
+                        p.clone(),
+                        Some(
+                            remote_map
+                                .get(&p)
+                                .map(|e| e.hash.clone())
+                                .unwrap_or_else(|| crate::mirror::hash_bytes(remote)),
+                        ),
+                    ));
                     pulled_count += 1;
                 }
                 (Action::DeleteLocal(_), SyncMode::Once | SyncMode::Pull) => {
                     let fs = local_fs_path(&root, &p, &cats);
-                    let _ = std::fs::remove_file(&fs);
-                    touched.insert(p.clone());
-                    deleted_count += 1;
+                    let scanned = local_map.get(&p).map(|e| e.hash.clone());
+                    let writer = rt.services().writer_for(&fs);
+                    let changed = writer
+                        .sync_modify_blocking(|path| {
+                            if !local_matches_scan(
+                                rt,
+                                &cats,
+                                &p,
+                                path,
+                                scanned.as_deref(),
+                                clean_api,
+                            ) {
+                                return Ok(false);
+                            }
+                            match std::fs::remove_file(path) {
+                                Ok(()) => Ok(true),
+                                Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(true),
+                                Err(e) => Err(crate::store::StorageError::io(path, &e)),
+                            }
+                        })
+                        .map_err(|e| e.to_string());
+                    match changed {
+                        Ok(true) => {
+                            base_updates.push((p.clone(), None));
+                            deleted_count += 1;
+                        }
+                        Ok(false) => continue,
+                        Err(e) => {
+                            let _ = sync_hook(rt, "sync.error", json!({"provider": provider_id, "error": e}));
+                            close_provider(rt, &opened);
+                            return Err(format!("deleting {p}: {e}"));
+                        }
+                    }
                 }
                 (Action::Push(_), SyncMode::Once | SyncMode::Push) => {
                     let fs = local_fs_path(&root, &p, &cats);
@@ -995,47 +1159,90 @@ pub fn sync_round(
                         }
                     };
                     let clean = cleaned_bytes(rt, &cats, &p, &bytes, clean_api);
+                    base_updates.push((
+                        p.clone(),
+                        Some(crate::mirror::hash_bytes(&clean)),
+                    ));
                     puts.push((p.clone(), clean));
-                    touched.insert(p.clone());
                     pushed_count += 1;
                 }
                 (Action::DeleteRemote(_), SyncMode::Once | SyncMode::Push) => {
                     deletes.push(p.clone());
-                    touched.insert(p.clone());
+                    base_updates.push((p.clone(), None));
                     deleted_count += 1;
                 }
                 (Action::ConflictPull(_), SyncMode::Once | SyncMode::Pull) => {
                     let Some(remote) = remote_bytes.get(&p) else {
                         continue;
                     };
+                    let scanned = local_map.get(&p).map(|e| e.hash.clone());
+                    let mtime = mtime_opt(remote_map.get(&p).map(|e| e.mtime).unwrap_or(0));
                     let fs = local_fs_path(&root, &p, &cats);
-                    let local_bytes = std::fs::read(&fs).ok();
-                    if let Some(local) = &local_bytes {
-                        if let Ok(conflict) = tarpi_sync_core::write_conflict_copy(&fs, local) {
-                            conflict_paths.push(conflict.to_string_lossy().into_owned());
+                    let writer = rt.services().writer_for(&fs);
+                    let changed = writer
+                        .sync_modify_blocking(|path| {
+                            if !local_matches_scan(
+                                rt,
+                                &cats,
+                                &p,
+                                path,
+                                scanned.as_deref(),
+                                clean_api,
+                            ) {
+                                return Ok(false);
+                            }
+                            let local_bytes = std::fs::read(path).ok();
+                            if let Some(local) = &local_bytes {
+                                let conflict = crate::mirror::write_conflict_copy(path, local)
+                                    .map_err(crate::store::StorageError::from_anyhow)?;
+                                conflict_paths.push(conflict.to_string_lossy().into_owned());
+                            }
+                            let new_bytes = if category_for(&cats, &p).is_some() {
+                                if let Some(merged) = category_merge(
+                                    rt,
+                                    &cats,
+                                    &p,
+                                    local_bytes.as_deref(),
+                                    remote,
+                                    None,
+                                ) {
+                                    merged
+                                } else {
+                                    remote.clone()
+                                }
+                            } else {
+                                merge_pulled_bytes(
+                                    &p,
+                                    local_bytes.as_deref(),
+                                    remote,
+                                    clean_api,
+                                )
+                            };
+                            crate::mirror::write_atomic(path, &new_bytes, mtime)
+                                .map_err(crate::store::StorageError::from_anyhow)?;
+                            Ok(true)
+                        })
+                        .map_err(|e| e.to_string());
+                    let changed = match changed {
+                        Ok(changed) => changed,
+                        Err(e) => {
+                            let _ = sync_hook(rt, "sync.error", json!({"provider": provider_id, "error": e}));
+                            close_provider(rt, &opened);
+                            return Err(format!("writing {p}: {e}"));
                         }
-                    }
-                    let new_bytes = if category_for(&cats, &p).is_some() {
-                        if let Some(merged) = category_merge(
-                            rt,
-                            &cats,
-                            &p,
-                            local_bytes.as_deref(),
-                            remote,
-                            None,
-                        ) {
-                            merged
-                        } else {
-                            remote.clone()
-                        }
-                    } else {
-                        crate::mirror::merge_sync_bytes(&p, local_bytes.as_deref(), remote, clean_api)
                     };
-                    if let Err(e) = tarpi_sync_core::write_atomic(&fs, &new_bytes) {
-                        close_provider(rt, &opened);
-                        return Err(format!("writing {p}: {e}"));
+                    if !changed {
+                        continue;
                     }
-                    touched.insert(p.clone());
+                    base_updates.push((
+                        p.clone(),
+                        Some(
+                            remote_map
+                                .get(&p)
+                                .map(|e| e.hash.clone())
+                                .unwrap_or_else(|| crate::mirror::hash_bytes(remote)),
+                        ),
+                    ));
                     conflict_count += 1;
                     let _ = sync_hook(rt, "sync.conflict", json!({"path": p, "resolution": "pull"}));
                 }
@@ -1045,15 +1252,18 @@ pub fn sync_round(
                     };
                     let fs = local_fs_path(&root, &p, &cats);
                     let local_bytes = std::fs::read(&fs).ok();
-                    if let Ok(conflict) = tarpi_sync_core::write_conflict_copy(&fs, remote) {
+                    if let Ok(conflict) = crate::mirror::write_conflict_copy(&fs, remote) {
                         conflict_paths.push(conflict.to_string_lossy().into_owned());
                     }
                     let clean = local_bytes
                         .as_deref()
                         .map(|b| cleaned_bytes(rt, &cats, &p, b, clean_api))
                         .unwrap_or_default();
+                    base_updates.push((
+                        p.clone(),
+                        Some(crate::mirror::hash_bytes(&clean)),
+                    ));
                     puts.push((p.clone(), clean));
-                    touched.insert(p.clone());
                     conflict_count += 1;
                     let _ = sync_hook(rt, "sync.conflict", json!({"path": p, "resolution": "push"}));
                 }
@@ -1123,17 +1333,16 @@ pub fn sync_round(
         if need_retry {
             continue;
         }
-        // Update base for touched paths from the resulting local state.
-        if !touched.is_empty() {
-            let (post_local, _) = scan_local(rt, &root, &current_scope, &cats, clean_api);
-            for p in &touched {
-                match post_local.get(p) {
-                    Some(e) => {
-                        final_state.base.insert(p.clone(), e.hash.clone());
-                    }
-                    None => {
-                        final_state.base.remove(p);
-                    }
+        // Advance the base to the exact agreed hashes from this round; do
+        // not rescan local files, which could fold a concurrent local save
+        // into the base and make the older remote copy look unchanged.
+        for (p, hash) in base_updates {
+            match hash {
+                Some(h) => {
+                    final_state.base.insert(p, h);
+                }
+                None => {
+                    final_state.base.remove(&p);
                 }
             }
         }
@@ -1468,13 +1677,73 @@ impl PluginSyncSession {
     }
 }
 
+async fn run_background_round(
+    services: Arc<Services>,
+    cfg: &FileConfig,
+    provider: &str,
+    announce: bool,
+) {
+    let res = tokio::task::spawn_blocking({
+        let services = services.clone();
+        let cfg = cfg.clone();
+        let provider = provider.to_string();
+        move || {
+            let mut rt = SyncRuntime::locked(&services);
+            sync_round(
+                &services,
+                &mut rt,
+                &cfg,
+                &provider,
+                SyncMode::Once,
+                None,
+                "background",
+                None,
+            )
+        }
+    })
+    .await;
+    if announce {
+        match res {
+            Ok(Ok(st)) => println!("{}", st.describe()),
+            Ok(Err(e)) => eprintln!(
+                "tarpi: sync `{provider}` failed: {e} (local changes kept; will retry)"
+            ),
+            Err(_) => {}
+        }
+    }
+}
+
 /// Start a background provider session for a chat/connect run. Missing or
 /// disabled providers report a warning and never break the chat.
+///
+/// `initial_done` is true when the caller already ran the strict startup
+/// round (`connect --use <provider>`): the loop then waits for local changes
+/// or the timer instead of running a duplicate round while the chat opens.
 pub async fn start_background(
     services: Arc<Services>,
     cfg: &FileConfig,
     provider_id: &str,
     announce: bool,
+) -> anyhow::Result<Option<PluginSyncSession>> {
+    start_background_inner(services, cfg, provider_id, announce, false).await
+}
+
+/// Variant used after `connect --use <provider>` already synced synchronously.
+pub async fn start_background_after_sync(
+    services: Arc<Services>,
+    cfg: &FileConfig,
+    provider_id: &str,
+    announce: bool,
+) -> anyhow::Result<Option<PluginSyncSession>> {
+    start_background_inner(services, cfg, provider_id, announce, true).await
+}
+
+async fn start_background_inner(
+    services: Arc<Services>,
+    cfg: &FileConfig,
+    provider_id: &str,
+    announce: bool,
+    initial_done: bool,
 ) -> anyhow::Result<Option<PluginSyncSession>> {
     if provider_id == "server" {
         return Ok(None);
@@ -1492,35 +1761,91 @@ pub async fn start_background(
     let provider = provider_id.to_string();
     let announce_copy = announce;
     // Probe once synchronously so install/config errors are visible now.
-    let interval = {
+    let interval_secs = {
         let mut rt = SyncRuntime::locked(&services);
         let opened = open_provider(&services, &mut rt, &cfg, &provider, "background", None, None)
             .map_err(|e| anyhow::anyhow!(e))?;
-        let interval = opened.session.interval_secs.unwrap_or(60).max(1);
+        let interval = opened.session.interval_secs.unwrap_or(60);
         close_provider(&mut rt, &opened);
         interval
     };
+    // Notice local saves (and sync writes) promptly. Watch every core shared
+    // path; provider-owned item settings narrow what a round actually syncs,
+    // so watching a wider set only adds cheap stat checks.
+    let scope = crate::mirror::Scope {
+        chat: true,
+        api: true,
+        formatting: true,
+        system: true,
+        config: true,
+        preset: true,
+        command_hist: true,
+    };
+    let root = data_root(&services);
+    let scanner = std::sync::Arc::new(std::sync::Mutex::new(crate::mirror::Scanner::new(
+        root, scope,
+    )));
+    let actor = crate::mirror::ScannerActor::spawn(scanner, services.clone());
+    let mut digest_rx = actor.digest_rx();
     let handle = services
         .spawn_service_handle(async move {
+            let _actor_keepalive = actor;
+            if !initial_done {
+                run_background_round(services_bg.clone(), &cfg, &provider, announce_copy).await;
+            }
+            // Pin the current local state as the no-change baseline, then
+            // debounce local saves (old Git sync used ~350 ms) into one round.
+            _actor_keepalive.request_scan();
+            let _ = tokio::time::timeout(
+                std::time::Duration::from_secs(2),
+                digest_rx.changed(),
+            )
+            .await;
+            while digest_rx.has_changed().unwrap_or(false) {
+                let _ = digest_rx.borrow_and_update();
+            }
+            let mut last = digest_rx.borrow().digest;
+            let mut timer = (interval_secs > 0).then(|| {
+                let mut iv = tokio::time::interval(std::time::Duration::from_secs(
+                    interval_secs.max(1),
+                ));
+                iv.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+                iv
+            });
+            if let Some(iv) = timer.as_mut() {
+                iv.tick().await; // consume the immediate first tick
+            }
             loop {
-                let res = tokio::task::spawn_blocking({
-                    let services = services_bg.clone();
-                    let cfg = cfg.clone();
-                    let provider = provider.clone();
-                    move || {
-                        let mut rt = SyncRuntime::locked(&services);
-                        sync_round(&services, &mut rt, &cfg, &provider, SyncMode::Once, None, "background", None)
+                tokio::select! {
+                    changed = digest_rx.changed() => {
+                        if changed.is_err() {
+                            break;
+                        }
+                        let now = digest_rx.borrow().digest;
+                        if now == last {
+                            continue;
+                        }
+                        // Coalesce a burst of local saves into one round.
+                        tokio::time::sleep(std::time::Duration::from_millis(350)).await;
+                        while digest_rx.has_changed().unwrap_or(false) {
+                            let _ = digest_rx.borrow_and_update();
+                        }
+                        let now = digest_rx.borrow().digest;
+                        if now == last {
+                            continue;
+                        }
+                        last = now;
                     }
-                })
-                .await;
-                if announce_copy {
-                    match res {
-                        Ok(Ok(st)) => println!("{}", st.describe()),
-                        Ok(Err(e)) => eprintln!("tarpi: sync `{provider}` failed: {e} (local changes kept; will retry)"),
-                        Err(_) => {}
-                    }
+                    _ = async {
+                        match timer.as_mut() {
+                            Some(iv) => {
+                                iv.tick().await;
+                            }
+                            None => std::future::pending::<()>().await,
+                        }
+                    } => {}
                 }
-                tokio::time::sleep(std::time::Duration::from_secs(interval)).await;
+                run_background_round(services_bg.clone(), &cfg, &provider, announce_copy).await;
             }
         })
         .ok_or_else(|| anyhow::anyhow!("background sync requires a tokio runtime"))?;
@@ -1842,5 +2167,22 @@ mod tests {
             assert!(msg.contains("install and enable a plugin"), "{msg}");
             assert!(!msg.contains("qxb3") && !msg.contains("tarpi-"), "{msg}");
         }
+    }
+
+    #[test]
+    fn config_sync_hides_and_restores_the_local_sync_block() {
+        let local = b"chars_per_token: 3.2\nsync:\n  use: git\n  git:\n    remote: file:///r.git\n";
+        let shared = config_without_sync_bytes(local);
+        let text = String::from_utf8(shared.clone()).unwrap();
+        assert!(text.contains("chars_per_token"), "{text}");
+        assert!(!text.contains("remote:"), "{text}");
+        let remote_newer = b"chars_per_token: 4.0\n";
+        let merged = merge_config_sync_bytes(Some(local), remote_newer);
+        let text = String::from_utf8(merged).unwrap();
+        assert!(text.contains("chars_per_token: 4.0"), "{text}");
+        assert!(text.contains("use: git"), "{text}");
+        assert!(text.contains("remote: file:///r.git"), "{text}");
+        // A device without the block takes the shared file as-is.
+        assert_eq!(merge_config_sync_bytes(None, remote_newer), remote_newer.to_vec());
     }
 }

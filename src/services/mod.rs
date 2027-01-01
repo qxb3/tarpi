@@ -728,6 +728,88 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn writer_resyncs_guard_after_a_sync_round_writes_the_file() {
+        let services = Services::new().unwrap();
+        let path = temp_file("syncwrite");
+        let _ = std::fs::remove_file(&path);
+        let w = services.writer_for(&path);
+        w.write_bytes_and_flush(b"local".to_vec(), Duration::from_secs(5))
+            .await
+            .unwrap();
+        // A sync round replaces the file under the shared per-path lock.
+        let changed = w
+            .sync_modify_blocking(|p| {
+                crate::store::write_atomic(p, b"pulled", None)
+                    .map_err(crate::store::StorageError::from_anyhow)?;
+                Ok(true)
+            })
+            .unwrap();
+        assert!(changed);
+        // The writer actor's hand-edit guard tracks the synced write rather
+        // than reporting a stale "changed on disk" conflict forever.
+        w.write_bytes_and_flush(b"local-next".to_vec(), Duration::from_secs(5))
+            .await
+            .unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), b"local-next");
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[tokio::test]
+    async fn synced_chat_pull_keeps_stale_open_chat_from_overwriting_the_remote_copy() {
+        let dir = std::env::temp_dir().join(format!(
+            "tarpi-sync-chat-guard-{}-{}",
+            std::process::id(),
+            uuid::Uuid::new_v4().simple()
+        ));
+        std::fs::create_dir_all(dir.join("chats/Tarpi")).unwrap();
+        let root = crate::config::StorageRoot::for_root(dir.clone());
+        let path = dir.join("chats/Tarpi/Tarpi01.jsonl");
+        let header = serde_json::json!({
+            "user_name": "User",
+            "character_name": "Tarpi",
+            "chat_metadata": {"integrity": "abc"}
+        });
+        let first = serde_json::json!({"name": "Tarpi", "mes": "hello"});
+        let remote_line = serde_json::json!({"name": "Tarpi", "mes": "from another device"});
+        std::fs::write(&path, format!("{header}\n{first}")).unwrap();
+        let services = Arc::new(Services::new().unwrap());
+        services.set_root(root);
+        let loaded = crate::chatstore::load_async(&services, "Tarpi.png", "Tarpi01")
+            .await
+            .unwrap();
+        assert_eq!(loaded.len(), 2);
+        let writer = services.writer_for(&path);
+        // The sync round replaces the file while the chat is open here.
+        let remote_text = format!("{header}\n{first}\n{remote_line}");
+        writer
+            .sync_modify_blocking(|p| {
+                crate::store::write_atomic(p, remote_text.as_bytes(), None)
+                    .map_err(crate::store::StorageError::from_anyhow)?;
+                Ok(true)
+            })
+            .unwrap();
+        // Saving the still-old screen must be refused by chatstore's seen
+        // hash (no silent overwrite), and must not report the stale writer
+        // hand-edit guard error after a sync-authored write.
+        let local_text = format!(
+            "{header}\n{first}\n{}",
+            serde_json::json!({"name": "User", "mes": "local draft"})
+        );
+        let err = writer
+            .write_snapshot_and_flush(
+                SnapshotData::ChatText(Arc::new(local_text)),
+                Duration::from_secs(2),
+            )
+            .await
+            .unwrap_err();
+        let msg = err.to_string();
+        assert!(msg.contains("save refused"), "{msg}");
+        assert!(!msg.contains("changed on disk"), "{msg}");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), remote_text);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
     async fn writer_publish_and_delete() {
         let services = Services::new().unwrap();
         let path = temp_file("modify");

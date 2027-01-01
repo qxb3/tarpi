@@ -1226,8 +1226,13 @@ pub async fn run(services: std::sync::Arc<crate::services::Services>) -> Result<
         }
         crate::plugins::sync::apply_connect_scope(&services, &stats.scope_names);
         println!("{}", stats.describe());
-        let session =
-            crate::plugins::sync::start_background(services.clone(), &cfg, &which, false).await?;
+        let session = crate::plugins::sync::start_background_after_sync(
+            services.clone(),
+            &cfg,
+            &which,
+            false,
+        )
+        .await?;
         let _ = crate::plugins::hooks::headless_hook(
             &services,
             "connect.after",

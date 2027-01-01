@@ -110,6 +110,14 @@ pub(super) struct WriterInner {
     lanes: Lanes,
     stats: Arc<Stats>,
     task_handles: Arc<StdMutex<Vec<tokio::task::JoinHandle<()>>>>,
+    /// The hand-edit stat fingerprint, shared with sync rounds that write
+    /// through [`WriterHandle::sync_modify_blocking`]. Kept in the handle so
+    /// a synced write can clear the stale guard without a round trip through
+    /// the actor's async mailbox.
+    guard: Arc<StdMutex<Option<(i64, u64)>>>,
+    /// Serializes guard checks + atomic replacements for this path between
+    /// the writer actor and sync-authored writes.
+    write_lock: Arc<StdMutex<()>>,
 }
 
 /// One file's writer actor handle: cloneable, cheap. The actor
@@ -148,6 +156,8 @@ impl WriterHandle {
                 lanes,
                 stats,
                 task_handles,
+                guard: Arc::new(StdMutex::new(None)),
+                write_lock: Arc::new(StdMutex::new(())),
             }),
         }
     }
@@ -175,8 +185,13 @@ impl WriterHandle {
         let err_tx = self.inner.err_tx.clone();
         let lanes = self.inner.lanes.clone();
         let stats = self.inner.stats.clone();
+        let guard = self.inner.guard.clone();
+        let write_lock = self.inner.write_lock.clone();
         let jh = handle.spawn(async move {
-            writer_loop(path, cmds_rx, mailbox_rx, ack_tx, err_tx, lanes, stats).await;
+            writer_loop(
+                path, cmds_rx, mailbox_rx, ack_tx, err_tx, lanes, stats, guard, write_lock,
+            )
+            .await;
         });
         self.inner
             .task_handles
@@ -198,6 +213,29 @@ impl WriterHandle {
     #[cfg(test)]
     pub fn publish_bytes(&self, rev: u64, bytes: Vec<u8>) {
         self.publish(rev, SnapshotData::Bytes(bytes));
+    }
+
+    /// Run a sync-authored local modification under this path's write lock.
+    /// `f` returns `Ok(true)` when it replaced or removed the file (the
+    /// hand-edit guard is then resynced to the resulting on-disk stat),
+    /// `Ok(false)` when it left the file alone, or an error. The closure runs
+    /// synchronously on the caller's blocking section (sync rounds / writer
+    /// blocking sections), never on the UI task.
+    pub fn sync_modify_blocking<F>(&self, f: F) -> Result<bool, crate::store::StorageError>
+    where
+        F: FnOnce(&Path) -> Result<bool, crate::store::StorageError>,
+    {
+        let _lock = self
+            .inner
+            .write_lock
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let changed = f(&self.inner.path)?;
+        if changed {
+            *self.inner.guard.lock().unwrap_or_else(|e| e.into_inner()) =
+                stat_guard(&self.inner.path);
+        }
+        Ok(changed)
     }
 
     /// Publish bytes under the next writer-local revision and return it
@@ -328,10 +366,13 @@ impl WriterHandle {
 async fn write_snapshot_blocking(
     path: PathBuf,
     data: SnapshotData,
-    expected: Option<(i64, u64)>,
-) -> Result<Option<(i64, u64)>, crate::store::StorageError> {
+    guard: Arc<StdMutex<Option<(i64, u64)>>>,
+    write_lock: Arc<StdMutex<()>>,
+) -> Result<(), crate::store::StorageError> {
     let err_path = path.clone();
     tokio::task::spawn_blocking(move || {
+        let _lock = write_lock.lock().unwrap_or_else(|e| e.into_inner());
+        let expected = *guard.lock().unwrap_or_else(|e| e.into_inner());
         if guard_changed(&path, expected) {
             return Err(crate::store::StorageError::Conflict(
                 "the file changed on disk since tarpi last read/wrote it; \
@@ -347,7 +388,8 @@ async fn write_snapshot_blocking(
             SnapshotData::ChatText(text) => crate::chatstore::write_guarded_text(&path, &text)
                 .map_err(crate::store::StorageError::from_anyhow)?,
         }
-        Ok(stat_guard(&path))
+        *guard.lock().unwrap_or_else(|e| e.into_inner()) = stat_guard(&path);
+        Ok(())
     })
     .await
     .map_err(|e| crate::store::StorageError::Io {
@@ -361,7 +403,8 @@ async fn flush_pending(
     path: &Path,
     mailbox: &mut watch::Receiver<Arc<Snapshot>>,
     mut acked: u64,
-    guard: &mut Option<(i64, u64)>,
+    guard: &Arc<StdMutex<Option<(i64, u64)>>>,
+    write_lock: &Arc<StdMutex<()>>,
     ack_tx: &watch::Sender<u64>,
     err_tx: &watch::Sender<Option<(u64, crate::store::StorageError)>>,
     lanes: &Lanes,
@@ -385,9 +428,9 @@ async fn flush_pending(
         return acked; // already consumed by a successful write
     };
     let _permit = lanes.acquire(Lane::Save, stats).await;
-    match write_snapshot_blocking(path.to_path_buf(), data, *guard).await {
-        Ok(new_guard) => {
-            *guard = new_guard;
+    match write_snapshot_blocking(path.to_path_buf(), data, guard.clone(), write_lock.clone()).await
+    {
+        Ok(()) => {
             let _ = err_tx.send_replace(None);
             {
                 let mut slot = snap.data.lock().unwrap_or_else(|e| e.into_inner());
@@ -412,9 +455,14 @@ async fn writer_loop(
     err_tx: watch::Sender<Option<(u64, crate::store::StorageError)>>,
     lanes: Lanes,
     stats: Arc<Stats>,
+    guard: Arc<StdMutex<Option<(i64, u64)>>>,
+    write_lock: Arc<StdMutex<()>>,
 ) {
     let mut acked = 0u64;
-    let mut guard = stat_guard(&path);
+    {
+        let _lock = write_lock.lock().unwrap_or_else(|e| e.into_inner());
+        *guard.lock().unwrap_or_else(|e| e.into_inner()) = stat_guard(&path);
+    }
     loop {
         tokio::select! {
             biased;
@@ -422,23 +470,29 @@ async fn writer_loop(
                 match cmd {
                     None => break,
                     Some(WriterCmd::Read { reply }) => {
-                        acked = flush_pending(&path, &mut mailbox, acked, &mut guard, &ack_tx, &err_tx, &lanes, &stats).await;
+                        acked = flush_pending(&path, &mut mailbox, acked, &guard, &write_lock, &ack_tx, &err_tx, &lanes, &stats).await;
                         let p = path.clone();
+                        let g = guard.clone();
+                        let l = write_lock.clone();
+                        let resync = mailbox.borrow().rev <= acked;
                         let res = tokio::task::spawn_blocking(move || {
-                            match std::fs::read(&p) {
+                            let _lock = l.lock().unwrap_or_else(|e| e.into_inner());
+                            let out = match std::fs::read(&p) {
                                 Ok(b) => Ok(Some(b)),
                                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
                                 Err(e) => Err(crate::store::StorageError::io(&p, &e)),
+                            };
+                            // A successful read sees whatever is on disk now, including
+                            // changes written outside this actor (e.g. `/api`'s direct
+                            // `Store::save` or a sync round). Resync the hand-edit
+                            // guard to that file so the caller's read-modify-write
+                            // from here is accepted; keep it when an older snapshot is
+                            // still pending/conflicted.
+                            if out.is_ok() && resync {
+                                *g.lock().unwrap_or_else(|e| e.into_inner()) = stat_guard(&p);
                             }
+                            out
                         }).await;
-                        // A successful read sees whatever is on disk now, including
-                        // changes written outside this actor (e.g. `/api`'s direct
-                        // `Store::save`). Resync the hand-edit guard to that file so
-                        // the caller's read-modify-write from here is accepted; keep
-                        // it when an older snapshot is still pending/conflicted.
-                        if matches!(res, Ok(Ok(_))) && mailbox.borrow().rev <= acked {
-                            guard = stat_guard(&path);
-                        }
                         let _ = reply.send(match res {
                             Ok(r) => r,
                             Err(e) => Err(crate::store::StorageError::Io {
@@ -448,21 +502,27 @@ async fn writer_loop(
                         });
                     }
                     Some(WriterCmd::Delete { reply }) => {
-                        acked = flush_pending(&path, &mut mailbox, acked, &mut guard, &ack_tx, &err_tx, &lanes, &stats).await;
+                        acked = flush_pending(&path, &mut mailbox, acked, &guard, &write_lock, &ack_tx, &err_tx, &lanes, &stats).await;
                         let p = path.clone();
+                        let g = guard.clone();
+                        let l = write_lock.clone();
                         let res = tokio::task::spawn_blocking(move || -> Result<(), crate::store::StorageError> {
-                            match std::fs::remove_file(&p) {
+                            let _lock = l.lock().unwrap_or_else(|e| e.into_inner());
+                            let out = match std::fs::remove_file(&p) {
                                 Ok(()) => Ok(()),
                                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
                                 Err(e) => Err(crate::store::StorageError::io(&p, &e)),
+                            };
+                            // Only a delete that actually succeeded may drop the
+                            // hand-edit guard and mark pending snapshots moot. A
+                            // failed delete leaves both the file and the pending
+                            // writes exactly as they were.
+                            if out.is_ok() {
+                                *g.lock().unwrap_or_else(|e| e.into_inner()) = None;
                             }
+                            out
                         }).await;
-                        // Only a delete that actually succeeded may drop the
-                        // hand-edit guard and mark pending snapshots moot. A
-                        // failed delete leaves both the file and the pending
-                        // writes exactly as they were.
                         if matches!(res, Ok(Ok(()))) {
-                            guard = None;
                             // Any pending snapshot is moot once the file is gone.
                             let latest = mailbox.borrow().rev;
                             if latest > acked {
@@ -481,7 +541,7 @@ async fn writer_loop(
                 }
             }
             _ = mailbox.changed() => {
-                acked = flush_pending(&path, &mut mailbox, acked, &mut guard, &ack_tx, &err_tx, &lanes, &stats).await;
+                acked = flush_pending(&path, &mut mailbox, acked, &guard, &write_lock, &ack_tx, &err_tx, &lanes, &stats).await;
             }
         }
     }
