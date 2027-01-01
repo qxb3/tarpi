@@ -782,8 +782,8 @@ pub fn write_conflict_copy(path: &Path, bytes: &[u8]) -> Result<std::path::PathB
 }
 
 /// Process-wide sync round lock (cross-process advisory `flock`). The server
-/// provider and Git provider use the same lock file so overlapping scopes
-/// never apply a round at the same time.
+/// provider and plugin sync providers use the same lock file so overlapping
+/// scopes never apply a round at the same time.
 pub struct SyncLock {
     file: std::fs::File,
 }

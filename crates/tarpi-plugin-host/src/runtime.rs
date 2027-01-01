@@ -1087,8 +1087,9 @@ impl PluginRuntime {
                             "plugin may not claim embedding kind `{kind}`"
                         )));
                     }
-                    if !matches!(kind.as_str(), "local_onnx" | "local_m2v") {
-                        validate_name("embedding kind", &kind)?;
+                    validate_name("embedding provider kind", &kind)?;
+                    if !runtime.is_empty() {
+                        validate_name("embedding provider runtime", &runtime)?;
                     }
                     let key = (kind.clone(), runtime.clone());
                     if new_index.embedding.contains_key(&key) {
@@ -2749,6 +2750,64 @@ mod tests {
         });
         rt.by_id.insert(id.to_string(), idx);
         idx
+    }
+
+    #[test]
+    fn embedding_provider_registration_is_plugin_defined_and_generic() {
+        let dir = std::env::temp_dir().join(format!(
+            "tarpi-host-embedding-kind-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let opts = LoadOptions {
+            disabled_by_gate: false,
+            master_enabled: true,
+            debug_logs: false,
+            slow_threshold_ms: 1000,
+            worker_limits: WorkerLimits::default(),
+            reserved_slash_commands: Vec::new(),
+        };
+        let mut rt = PluginRuntime::empty(dir.clone(), Arc::new(TestBridge), &opts);
+        let provider = |kind: &str, runtime: &str| {
+            Registration::EmbeddingProvider(EmbeddingProviderRegistration {
+                kind: kind.into(),
+                runtime: runtime.into(),
+                label: "Custom".into(),
+                description: "Custom runtime".into(),
+                fields: Vec::new(),
+                capabilities: Default::default(),
+                implementation: "test".into(),
+            })
+        };
+        let regs = Registrations {
+            entries: vec![provider("custom_embed", "custom_rt")],
+        };
+        rt.validate_and_add_registrations(0, "org.example.custom", &regs)
+            .expect("plugin-defined embedding kind/runtime is accepted");
+        assert!(rt.index.embedding.contains_key(&("custom_embed".into(), "custom_rt".into())));
+
+        let duplicate = Registrations {
+            entries: vec![provider("custom_embed", "custom_rt")],
+        };
+        let err = rt
+            .validate_and_add_registrations(1, "org.example.dup", &duplicate)
+            .unwrap_err();
+        assert!(err.message.contains("already claimed"), "{err:?}");
+
+        let reserved = Registrations {
+            entries: vec![provider("api", "")],
+        };
+        assert!(rt
+            .validate_and_add_registrations(2, "org.example.api", &reserved)
+            .is_err());
+        let invalid_runtime = Registrations {
+            entries: vec![provider("custom_embed", "../escape")],
+        };
+        assert!(rt
+            .validate_and_add_registrations(3, "org.example.bad", &invalid_runtime)
+            .is_err());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

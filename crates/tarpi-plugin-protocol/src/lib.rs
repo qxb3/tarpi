@@ -1274,9 +1274,9 @@ pub struct ModalRegistration {
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct EmbeddingProviderRegistration {
-    /// `local_onnx` or `local_m2v`.
+    /// Provider kind id (for example a host embedding connection kind).
     pub kind: String,
-    /// `tract`, `ort`, or empty for no runtime variant.
+    /// Optional runtime variant id, or empty for no runtime variant.
     #[serde(default)]
     pub runtime: String,
     pub label: String,

@@ -147,9 +147,9 @@ enum Arrival {
         "  /help           all keys and commands\n",
         "\nSHARING BETWEEN DEVICES:\n",
         "  tarpi serve (s)         share your characters, chats and settings on the network\n",
-        "  tarpi connect (c) [token]   sync with the provider chosen by `sync: use:` (server or git)\n",
-        "  tarpi connect --use server | --use git   pick a provider for this run only\n",
-        "  tarpi git-sync [--once|--pull|--push|--status|--set-items]   Git repository storage sync\n",
+        "  tarpi connect (c) [token]   sync with the provider chosen by `sync: use:` (server or plugin)\n",
+        "  tarpi connect --use <id>   pick server or a plugin provider for this run only\n",
+        "  tarpi git-sync [--once|--pull|--push|--status|--set-items]   Compatibility alias for provider `git` sync\n",
         "\nTyping / opens a command menu above the input box; the top entry is picked\n(Tab, Shift+Tab, Up, Down to change it, Enter to choose it).\nAfter /import, Tab opens a menu of the folders and card files of the path being\ntyped (Tab or Enter fills one in, a folder opens, a file is imported).\nWith only a / in the box, Up brings back the commands you ran before."
     )
 )]
@@ -193,10 +193,10 @@ enum Commands {
     /// Chat using the data of a machine that runs `tarpi serve`, keeping a copy in step
     #[command(disable_help_flag = true, visible_alias = "c")]
     Connect(Rest),
-    /// Sync locally with the Git repository configured under `sync.git:`
+    /// Compatibility alias for the plugin sync provider `git` configured under `sync.git:`
     #[command(disable_help_flag = true)]
     GitSync(Rest),
-    /// Sync using a configured provider (`server` or a plugin provider such as `git`)
+    /// Sync using a configured provider (`server` or a plugin provider id)
     #[command(disable_help_flag = true)]
     Sync(Rest),
     /// Install, remove, enable, disable, and list native plugins
@@ -2055,7 +2055,7 @@ async fn run() -> Result<()> {
     // `connect` is the chat CLI too, on a copy of another machine's data: it
     // syncs first (see `connect`), then you pick a character as usual.
     let mut sync_session: Option<connect::Session> = None;
-    let mut plugin_sync_session: Option<crate::plugins::sync::PluginSyncSession> = None;
+    let mut plugin_sync_sessions: Vec<crate::plugins::sync::PluginSyncSession> = Vec::new();
     // Process-wide services: one shared HTTP client,
     // lanes, model cache and stats, built once for every round (and
     // handed to serve/connect so their tasks/reporter live in it).
@@ -2111,7 +2111,7 @@ async fn run() -> Result<()> {
                 None
             }
             connect::ConnectRun::Plugin(s) => {
-                plugin_sync_session = Some(s);
+                plugin_sync_sessions.push(s);
                 None
             }
         },
@@ -2180,17 +2180,25 @@ async fn run() -> Result<()> {
         return Ok(());
     }
 
-    // Optional Git storage provider, alongside a `connect --use server`
-    // copy when both providers are configured (the shared round lock
-    // orders them): the background session starts only for connect runs —
-    // `connect --use git` already brought its own session above, and a
-    // plain `tarpi` never starts one, so an ordinary session never syncs
-    // in the background and quitting it never waits on the network.
-    if plugin_sync_session.is_none() && sync_session.is_some() {
-        if cfg.sync().provider_config("git").is_some() {
-            match plugins::sync::start_background(services.clone(), &cfg, "git", false).await {
-                Ok(s) => plugin_sync_session = s,
-                Err(e) => eprintln!("tarpi: git sync: {:#}", e),
+    // Optional plugin sync providers, alongside a `connect --use server`
+    // copy when both are configured (the shared round lock orders them): the
+    // background sessions start only for connect runs — `connect --use <id>`
+    // already brought its own session above, and a plain `tarpi` never starts
+    // one, so an ordinary session never syncs in the background and quitting
+    // it never waits on the network.
+    if plugin_sync_sessions.is_empty() && sync_session.is_some() {
+        for provider_id in cfg.sync().plugin_provider_ids() {
+            match plugins::sync::start_background(
+                services.clone(),
+                &cfg,
+                &provider_id,
+                false,
+            )
+            .await
+            {
+                Ok(Some(s)) => plugin_sync_sessions.push(s),
+                Ok(None) => {}
+                Err(e) => eprintln!("tarpi: sync provider `{provider_id}`: {e:#}"),
             }
         }
     }
@@ -2507,7 +2515,7 @@ async fn run() -> Result<()> {
     if let Some(session) = sync_session {
         session.finish().await;
     }
-    if let Some(session) = plugin_sync_session {
+    for session in plugin_sync_sessions {
         session.finish().await;
     }
     services.shutdown_workers();

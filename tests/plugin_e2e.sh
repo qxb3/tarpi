@@ -424,8 +424,9 @@ YAML
   "$BIN" sync --status >"$TMP/no-plugin" 2>&1; code=$?
   set -e
   [[ $code -ne 0 ]] || fail "git provider without plugin scored success"
-  grep -q "tarpi-git-sync" "$TMP/no-plugin" || fail "missing provider guidance"
-  pass "git plugin sync/status/connect-provider guidance"
+  grep -q "registers sync provider \`git\`" "$TMP/no-plugin" || fail "missing provider guidance"
+  ! grep -qE "tarpi-git-sync|qxb3/tarpi-plugins" "$TMP/no-plugin" || fail "guidance leaked plugin package detail"
+  pass "git plugin sync/status/provider-independent guidance"
 else
   echo "skip - git plugin repo not present at $GITPLUGIN"
 fi

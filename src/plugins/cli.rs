@@ -28,9 +28,9 @@ USAGE:
     tarpi plugin disable --all
 
 REPOS:
-    qxb3/tarpi-plugins
-    qxb3/tarpi-plugins:tarpi-git-sync
-    https://github.com/qxb3/tarpi-plugins
+    owner/repo
+    owner/repo:member
+    https://github.com/owner/repo
     file:///absolute/path/to/plugin
 
 GROUPED REPOSITORIES:
@@ -946,26 +946,26 @@ mod tests {
 
     #[test]
     fn selectors_use_repo_specs_and_group_member_paths() {
-        assert_eq!(split_selector("qxb3/tarpi-plugins").unwrap(), ("qxb3/tarpi-plugins".to_string(), None));
+        assert_eq!(split_selector("acme/plugins").unwrap(), ("acme/plugins".to_string(), None));
         assert_eq!(
-            split_selector("qxb3/tarpi-plugins:plugin1").unwrap(),
-            ("qxb3/tarpi-plugins".to_string(), Some("plugin1".to_string()))
+            split_selector("acme/plugins:plugin1").unwrap(),
+            ("acme/plugins".to_string(), Some("plugin1".to_string()))
         );
         assert_eq!(
-            split_selector("qxb3/tarpi-plugins/plugin1").unwrap(),
-            ("qxb3/tarpi-plugins".to_string(), Some("plugin1".to_string()))
+            split_selector("acme/plugins/plugin1").unwrap(),
+            ("acme/plugins".to_string(), Some("plugin1".to_string()))
         );
         assert_eq!(
-            split_selector("https://github.com/qxb3/tarpi-plugins").unwrap(),
-            ("https://github.com/qxb3/tarpi-plugins".to_string(), None)
+            split_selector("https://github.com/acme/plugins").unwrap(),
+            ("https://github.com/acme/plugins".to_string(), None)
         );
         assert_eq!(
-            split_selector("https://github.com/qxb3/tarpi-plugins:plugin1").unwrap(),
-            ("https://github.com/qxb3/tarpi-plugins".to_string(), Some("plugin1".to_string()))
+            split_selector("https://github.com/acme/plugins:plugin1").unwrap(),
+            ("https://github.com/acme/plugins".to_string(), Some("plugin1".to_string()))
         );
         assert_eq!(
-            split_selector("https://github.com:443/qxb3/tarpi-plugins").unwrap(),
-            ("https://github.com:443/qxb3/tarpi-plugins".to_string(), None)
+            split_selector("https://github.com:443/acme/plugins").unwrap(),
+            ("https://github.com:443/acme/plugins".to_string(), None)
         );
         assert_eq!(
             split_selector("file:///tmp/tarpi-plugins#plugin1").unwrap(),
@@ -976,16 +976,16 @@ mod tests {
             ("file:///tmp/tarpi-plugins".to_string(), Some("plugin1".to_string()))
         );
         assert_eq!(
-            split_add_selector("qxb3/tarpi-plugins:tarpi-git-sync").unwrap(),
-            ("qxb3/tarpi-plugins".to_string(), Some("tarpi-git-sync".to_string()))
+            split_add_selector("acme/plugins:member-one").unwrap(),
+            ("acme/plugins".to_string(), Some("member-one".to_string()))
         );
         assert_eq!(
-            split_add_selector("git@github.com:qxb3/tarpi-plugins").unwrap(),
-            ("git@github.com:qxb3/tarpi-plugins".to_string(), None)
+            split_add_selector("git@github.com:acme/plugins").unwrap(),
+            ("git@github.com:acme/plugins".to_string(), None)
         );
         assert_eq!(
-            split_add_selector("git@github.com:qxb3/tarpi-plugins:ext").unwrap(),
-            ("git@github.com:qxb3/tarpi-plugins".to_string(), Some("ext".to_string()))
+            split_add_selector("git@github.com:acme/plugins:ext").unwrap(),
+            ("git@github.com:acme/plugins".to_string(), Some("ext".to_string()))
         );
         assert_eq!(
             split_add_selector("file:///tmp/tarpi-plugins#main").unwrap(),
@@ -1013,7 +1013,7 @@ mod tests {
             abi: 1,
             name: "Test".into(),
             description: String::new(),
-            source: "https://github.com/qxb3/plugins".into(),
+            source: "https://github.com/acme/plugins".into(),
             source_path: path.map(str::to_string),
             requested_ref: None,
             commit: "a".repeat(40),
@@ -1039,12 +1039,12 @@ mod tests {
         reg.plugins.insert("org.example.one".into(), make("org.example.one", Some("one")));
         reg.plugins.insert("org.example.two".into(), make("org.example.two", Some("two")));
         tarpi_plugin_host::save_registry(&dir, &mut reg).unwrap();
-        let all = resolve_installed(&dir, "qxb3/plugins").unwrap();
+        let all = resolve_installed(&dir, "acme/plugins").unwrap();
         assert_eq!(all.len(), 2);
-        let one = resolve_installed(&dir, "https://github.com/qxb3/plugins#one").unwrap();
+        let one = resolve_installed(&dir, "https://github.com/acme/plugins#one").unwrap();
         assert_eq!(one.len(), 1);
         assert_eq!(one[0].id, "org.example.one");
-        let one_shorthand = resolve_installed(&dir, "qxb3/plugins/one").unwrap();
+        let one_shorthand = resolve_installed(&dir, "acme/plugins/one").unwrap();
         assert_eq!(one_shorthand.len(), 1);
         assert!(resolve_installed(&dir, "org.example.one").is_err());
         let mut out = Vec::new();
@@ -1052,7 +1052,7 @@ mod tests {
         let args: Vec<String> = vec!["list".into()];
         assert_eq!(run_with(&args, &dir, &mut out, &mut err).unwrap(), 0);
         let text = String::from_utf8(out).unwrap();
-        assert!(text.contains("qxb3/plugins/one"), "{text}");
+        assert!(text.contains("acme/plugins/one"), "{text}");
         assert!(!text.contains("org.example.one"), "{text}");
         let _ = std::fs::remove_dir_all(&dir);
         let _ = Arc::new(());

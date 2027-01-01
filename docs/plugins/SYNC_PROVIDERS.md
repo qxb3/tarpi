@@ -28,7 +28,8 @@ puts, deletes) -> committed|conflict|failed`, optional `sync.set_scope`, `sync.s
 and `sync.close`. The host owns validation, scope filtering, scanning/hashing, planning,
 conflicts, atomic local writes, base advancement, retries, and session shutdown.
 Paths not allowed by host scope validation are ignored or rejected; hooks cannot bypass
-byte/scope validation.
+byte/scope validation. `sync.status` returns provider-owned `lines` (the host prints them
+verbatim) and machine-readable `details`; core never formats provider-specific config keys.
 
 ## Plugin categories
 

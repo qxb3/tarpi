@@ -2062,8 +2062,8 @@ mod tests {
             abi: 1,
             name: name.into(),
             description: "Local ONNX embedding runtime plugin.".into(),
-            source: "https://github.com/qxb3/tarpi-plugins".into(),
-            source_path: Some("tarpi-onnx-embed".into()),
+            source: "https://github.com/acme/plugins".into(),
+            source_path: Some("sample-embed".into()),
             requested_ref: None,
             commit: "e491e2d05882c9134c0288d9a169e1a27d9437b2".into(),
             artifact: format!("store/{id}/0.1.0-e491e2d05882/plugin.so"),
@@ -2117,7 +2117,7 @@ mod tests {
             Services::new_at(crate::config::StorageRoot::for_root(dir.clone())).unwrap(),
         );
         let plugins_dir = services.plugins.dir().to_path_buf();
-        let entry = sample_entry("dev.qxb3.sample", "Sample");
+        let entry = sample_entry("org.example.sample", "Sample");
         let mut reg = tarpi_plugin_protocol::PluginRegistry::default();
         reg.plugins.insert(entry.id.clone(), entry);
         tarpi_plugin_host::save_registry(&plugins_dir, &mut reg).unwrap();
@@ -2130,7 +2130,7 @@ mod tests {
         assert!(rows[0].contains("Plugins"), "{text}");
         assert!(rows[0].contains("master on"), "{text}");
         assert!(text.contains("[x]"), "{text}");
-        assert!(text.contains("tarpi-onnx-embed"), "{text}");
+        assert!(text.contains("sample-embed"), "{text}");
         assert!(text.contains("Local ONNX embedding runtime plugin."), "{text}");
         assert!(!text.contains('\u{250c}') && !text.contains('\u{2502}'), "no boxed frame:\n{text}");
         // Selected row has the shared highlighted-row style.
@@ -2145,17 +2145,17 @@ mod tests {
 
         // Filter mode gets a dedicated input line with a cursor.
         s.mode = Mode::Filter;
-        s.filter = "onnx".into();
+        s.filter = "sample".into();
         s.apply_filter();
         let (rows, _) = render_screen(&mut s, 120, 30);
         let text = rows.join("\n");
-        assert!(rows[1].contains("Filter: onnx_"), "{text}");
+        assert!(rows[1].contains("Filter: sample_"), "{text}");
         assert!(text.contains("1 of 1"), "{text}");
 
         // Narrow terminals still render in the stacked layout; tiny ones bail out.
         let (rows, _) = render_screen(&mut s, 60, 16);
         let text = rows.join("\n");
-        assert!(text.contains("Plugins") && text.contains("tarpi-onnx-embed"), "{text}");
+        assert!(text.contains("Plugins") && text.contains("sample-embed"), "{text}");
         let (rows, _) = render_screen(&mut s, 20, 5);
         assert!(rows.join("\n").contains("too small"));
         let _ = std::fs::remove_dir_all(&dir);
@@ -2177,23 +2177,23 @@ mod tests {
             Services::new_at(crate::config::StorageRoot::for_root(dir.clone())).unwrap(),
         );
         let plugins_dir = services.plugins.dir().to_path_buf();
-        let entry = sample_entry("dev.qxb3.sample", "Sample");
+        let entry = sample_entry("org.example.sample", "Sample");
         let mut reg = tarpi_plugin_protocol::PluginRegistry::default();
         reg.plugins.insert(entry.id.clone(), entry);
         tarpi_plugin_host::save_registry(&plugins_dir, &mut reg).unwrap();
         let mut s = PluginsScreen::new(services, &Input::default());
         s.mode = Mode::Add;
         s.add_field = AddField::Url;
-        s.add_url = "qxb3/tarpi-plugins".into();
+        s.add_url = "acme/plugins".into();
         let (rows, _) = render_screen(&mut s, 100, 24);
         let text = rows.join("\n");
         assert!(text.contains("Add plugin"), "{text}");
         assert!(text.contains("Repository"), "{text}");
-        assert!(text.contains("qxb3/tarpi-plugins"), "{text}");
+        assert!(text.contains("acme/plugins"), "{text}");
         assert!(text.contains("Tab next field"), "{text}");
 
         s.mode = Mode::ConfirmRemove;
-        s.confirm_id = Some("dev.qxb3.sample".into());
+        s.confirm_id = Some("org.example.sample".into());
         let (rows, _) = render_screen(&mut s, 100, 24);
         let text = rows.join("\n");
         assert!(text.contains("Remove"), "{text}");

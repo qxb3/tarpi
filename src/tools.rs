@@ -1,15 +1,15 @@
 //! Tool calling for chat-completion connections.
 //!
-//! The model is given a small set of built-in tools with JSON-Schema
-//! parameter definitions. A provider returns one or more tool calls; the app
-//! executes them locally off the UI task, records the calls and results as
-//! turn-local rows (standard assistant `tool_calls` / `tool` shapes) for the
-//! immediate follow-up request, then commits only the final prose message.
-//! Tool traces are never written to the chat file and never replayed on a
-//! later turn; the old reply stays intact until final prose is committed.
-//! Loops are bounded by `tools.max_rounds` in `config.yaml` and results by
-//! `tools.max_result_chars`. All built-in tools but `ask` are read-only;
-//! `ask` is answered by the user in the chat UI before its result is sent.
+//! The model is offered the tool definitions registered by active plugins
+//! with JSON-Schema parameter definitions. A provider returns one or more tool
+//! calls; the app executes them through the owning plugin off the UI task,
+//! records the calls and results as turn-local rows (standard assistant
+//! `tool_calls` / `tool` shapes) for the immediate follow-up request, then
+//! commits only the final prose message. Tool traces are never written to the
+//! chat file and never replayed on a later turn; the old reply stays intact
+//! until final prose is committed. Loops are bounded by `tools.max_rounds` in
+//! `config.yaml` and results by `tools.max_result_chars`. An input-capable
+//! tool is answered by the user in the chat UI before its result is sent.
 
 use serde::de::Error as _;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};

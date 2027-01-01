@@ -21,7 +21,7 @@ pub struct PendingGen {
     /// `/impersonate`: the input box as it was when asked for, restored
     /// if the impersonation fails or comes back empty.
     pub(super) box_before: String,
-    /// Offer built-in tools on this request (off for impersonation,
+    /// Offer registered plugin tools on this request (off for impersonation,
     /// continuations, and the final answer after the tool-round cap).
     pub(super) allow_tools: bool,
 }

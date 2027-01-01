@@ -540,15 +540,15 @@ mod tests {
         let s = Scope::parse(&[
             "chat".into(),
             "api".into(),
-            "x.dev.qxb3.fixture.data".into(),
+            "x.org.example.fixture.data".into(),
         ])
         .unwrap();
         assert!(s.chat && s.api && !s.config);
         assert!(s.includes("chats/A.jsonl"));
         assert!(s.includes("api.yaml"));
         assert!(!s.includes("config.yaml"));
-        assert!(s.includes("plugins/dev.qxb3.fixture/sync/data/a.json"));
-        assert!(s.plugin_categories().contains(&("dev.qxb3.fixture".into(), "data".into())));
+        assert!(s.includes("plugins/org.example.fixture/sync/data/a.json"));
+        assert!(s.plugin_categories().contains(&("org.example.fixture".into(), "data".into())));
         assert!(Scope::parse(&["bogus".into()]).is_err());
         assert!(Scope::parse(&["x.a".into()]).is_err());
     }

@@ -224,6 +224,12 @@ fn validate_builtin_input(name: &str, input: &Value) -> Result<Value, PluginErro
                 return Err(invalid("connection.probe requires `id` or `connection`"));
             }
         }
+        "embedding.embed" => {
+            let kind = req_str(&obj, "kind")?;
+            if kind.trim().is_empty() {
+                return Err(invalid("embedding.embed requires a non-empty `kind`"));
+            }
+        }
         "tool.call" => {
             if opt_str(&obj, "name").is_none() {
                 return Err(invalid("tool.call requires `name`"));
@@ -1299,14 +1305,19 @@ fn apply_builtin(
                         .collect()
                 })
                 .unwrap_or_default();
-            let kind = opt_str(&obj, "kind").unwrap_or_else(|| "local_onnx".into());
-            let runtime_name = opt_str(&obj, "runtime").unwrap_or_else(|| "fixture".into());
+            let kind = req_str(&obj, "kind")?;
+            let runtime_name = opt_str(&obj, "runtime").unwrap_or_default();
             let (idx, _) = runtime
                 .find_embedding_provider(&kind, &runtime_name)
                 .ok_or_else(|| {
+                    let provider = if runtime_name.is_empty() {
+                        kind.clone()
+                    } else {
+                        format!("{kind}/{runtime_name}")
+                    };
                     PluginError::new(
                         error_code::UNAVAILABLE,
-                        format!("embedding provider {kind}/{runtime_name} is not active"),
+                        format!("embedding provider `{provider}` is not active"),
                     )
                 })?;
             let owner = runtime.slot_at(idx).map(|s| s.entry.id.clone()).unwrap_or_default();
@@ -1319,7 +1330,7 @@ fn apply_builtin(
                 "embedding.embed",
                 json!({
                     "model_path": opt_str(&obj, "model_path").unwrap_or_default(),
-                    "runtime": opt_str(&obj, "runtime").unwrap_or_else(|| runtime_name.clone()),
+                    "runtime": opt_str(&obj, "runtime").unwrap_or(runtime_name),
                     "device": opt_str(&obj, "device").unwrap_or_else(|| "cpu".into()),
                     "texts": embed_texts,
                 }),
@@ -1656,5 +1667,21 @@ mod tests {
             // fields are checked when inputs are provided.
             let _ = reg.validate_input(spec.name, &json!({}));
         }
+    }
+
+    #[test]
+    fn embedding_embed_requires_an_explicit_provider_instead_of_a_builtin_default() {
+        let reg = OperationRegistry::new();
+        let err = reg
+            .validate_input("embedding.embed", &json!({"texts": ["hello"]}))
+            .unwrap_err();
+        assert!(err.message.contains("kind"), "{err:?}");
+        let ok = reg
+            .validate_input(
+                "embedding.embed",
+                &json!({"kind": "custom_embed", "runtime": "custom_rt", "texts": ["hello"]}),
+            )
+            .unwrap();
+        assert_eq!(ok["kind"], "custom_embed");
     }
 }

@@ -34,15 +34,6 @@ pub fn runtime_wire(rt: OnnxRuntime) -> &'static str {
     }
 }
 
-pub fn provider_hint(kind: ConnectionKind, runtime: OnnxRuntime) -> &'static str {
-    match (kind, runtime) {
-        (ConnectionKind::LocalOnnx, OnnxRuntime::Tract) => "qxb3/tarpi-plugins/tarpi-tract-embed",
-        (ConnectionKind::LocalOnnx, OnnxRuntime::Ort) => "qxb3/tarpi-plugins/tarpi-onnx-embed",
-        (ConnectionKind::LocalM2v, _) => "qxb3/tarpi-plugins/tarpi-m2v-embed",
-        _ => "",
-    }
-}
-
 #[derive(Clone, Debug)]
 pub struct ActiveProvider {
     pub plugin_id: String,
@@ -83,6 +74,19 @@ pub fn active_providers(services: &Services) -> Vec<ActiveProvider> {
     out
 }
 
+/// Match a registered provider against a connection kind and optional
+/// runtime. An empty provider runtime acts as a wildcard so single-runtime
+/// kinds (for example LocalM2v) need not invent a runtime variant.
+fn provider_matches(p: &ActiveProvider, kind: ConnectionKind, runtime: Option<OnnxRuntime>) -> bool {
+    if p.kind != kind_wire(kind) {
+        return false;
+    }
+    match runtime {
+        None => true,
+        Some(rt) => p.runtime.is_empty() || p.runtime == runtime_wire(rt),
+    }
+}
+
 pub fn find_provider(
     services: &Services,
     kind: ConnectionKind,
@@ -91,13 +95,9 @@ pub fn find_provider(
     if kind == ConnectionKind::Api {
         return None;
     }
-    let kw = kind_wire(kind);
-    let rw = runtime.map(runtime_wire).unwrap_or("");
-    active_providers(services).into_iter().find(|p| {
-        p.kind == kw
-            && (kind != ConnectionKind::LocalOnnx || p.runtime == rw)
-            && (kind != ConnectionKind::LocalM2v || p.runtime.is_empty() || p.runtime == "m2v")
-    })
+    active_providers(services)
+        .into_iter()
+        .find(|p| provider_matches(p, kind, runtime))
 }
 
 pub fn kind_available(services: &Services, kind: ConnectionKind) -> bool {
@@ -114,7 +114,7 @@ pub fn available_runtimes(services: &Services) -> Vec<OnnxRuntime> {
     for rt in [OnnxRuntime::Tract, OnnxRuntime::Ort] {
         if providers
             .iter()
-            .any(|p| p.kind == "local_onnx" && p.runtime == runtime_wire(rt))
+            .any(|p| p.kind == kind_wire(ConnectionKind::LocalOnnx) && p.runtime == runtime_wire(rt))
         {
             out.push(rt);
         }
@@ -123,32 +123,32 @@ pub fn available_runtimes(services: &Services) -> Vec<OnnxRuntime> {
 }
 
 /// Why a saved local connection is unavailable (its provider/runtime plugin
-/// is absent or disabled), naming the missing plugin.
+/// is absent or disabled). Guidance stays plugin-agnostic: any plugin may
+/// register the capability.
 pub fn missing_reason(services: &Services, c: &crate::embeddings::EmbeddingConnection) -> Option<String> {
     match c.kind {
         ConnectionKind::Api => None,
         ConnectionKind::LocalM2v => {
             let active = active_providers(services);
-            if active.iter().any(|p| p.kind == "local_m2v") {
+            let kind = kind_wire(c.kind);
+            if active.iter().any(|p| p.kind == kind) {
                 None
             } else {
-                let hint = provider_hint(c.kind, OnnxRuntime::Tract);
-                let member = hint.rsplit('/').next().unwrap_or(hint);
                 Some(format!(
-                    "LocalM2v provider is not loaded: install and enable plugin {hint} (`tarpi plugin add qxb3/tarpi-plugins`, select {member})"
+                    "LocalM2v provider is not loaded: install and enable a plugin that registers embedding provider kind `{kind}` (see /plugins)"
                 ))
             }
         }
         ConnectionKind::LocalOnnx => {
             let active = active_providers(services);
+            let kind = kind_wire(c.kind);
             let wanted = runtime_wire(c.runtime);
-            if active.iter().any(|p| p.kind == "local_onnx" && p.runtime == wanted) {
+            if active.iter().any(|p| p.kind == kind && p.runtime == wanted) {
                 None
             } else {
-                let hint = provider_hint(c.kind, c.runtime);
                 let loaded: Vec<&str> = active
                     .iter()
-                    .filter(|p| p.kind == "local_onnx")
+                    .filter(|p| p.kind == kind)
                     .map(|p| p.runtime.as_str())
                     .collect();
                 let extra = if loaded.is_empty() {
@@ -156,9 +156,8 @@ pub fn missing_reason(services: &Services, c: &crate::embeddings::EmbeddingConne
                 } else {
                     format!(" (loaded runtimes: {})", loaded.join(", "))
                 };
-                let member = hint.rsplit('/').next().unwrap_or(hint);
                 Some(format!(
-                    "LocalOnnx runtime {wanted} is not loaded: install and enable plugin {hint} (`tarpi plugin add qxb3/tarpi-plugins`, select {member}){extra}"
+                    "LocalOnnx runtime {wanted} is not loaded: install and enable a plugin that registers embedding provider kind `{kind}` runtime `{wanted}` (see /plugins){extra}"
                 ))
             }
         }
@@ -270,4 +269,79 @@ pub async fn embed_async(
     let resp: EmbedBatchResponse =
         serde_json::from_value(val).map_err(|e| format!("embedding embed reply: {e}"))?;
     Ok(resp.vectors)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::StorageRoot;
+    use crate::embeddings::EmbeddingConnection;
+
+    fn provider(kind: &str, runtime: &str) -> ActiveProvider {
+        ActiveProvider {
+            plugin_id: "org.example.embed".into(),
+            plugin_version: "0.1.0".into(),
+            kind: kind.into(),
+            runtime: runtime.into(),
+            implementation: "test".into(),
+            capabilities: Default::default(),
+        }
+    }
+
+    #[test]
+    fn provider_matching_uses_kind_and_wildcard_or_explicit_runtime() {
+        let m2v = provider("local_m2v", "");
+        assert!(provider_matches(&m2v, ConnectionKind::LocalM2v, None));
+        assert!(provider_matches(&m2v, ConnectionKind::LocalM2v, Some(OnnxRuntime::Tract)));
+        let onnx_tract = provider("local_onnx", "tract");
+        assert!(provider_matches(
+            &onnx_tract,
+            ConnectionKind::LocalOnnx,
+            Some(OnnxRuntime::Tract)
+        ));
+        assert!(!provider_matches(
+            &onnx_tract,
+            ConnectionKind::LocalOnnx,
+            Some(OnnxRuntime::Ort)
+        ));
+        assert!(!provider_matches(
+            &onnx_tract,
+            ConnectionKind::LocalM2v,
+            None
+        ));
+        let custom = provider("custom_embed", "custom_rt");
+        assert_eq!(custom.kind, "custom_embed");
+        assert!(!provider_matches(&custom, ConnectionKind::LocalOnnx, None));
+    }
+
+    #[test]
+    fn missing_reason_names_capability_without_hardcoded_plugin_packages() {
+        let dir = std::env::temp_dir().join(format!(
+            "tarpi-embedding-guidance-{}-{}",
+            std::process::id(),
+            uuid::Uuid::new_v4()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let services = Services::new_at(StorageRoot::for_root(dir.clone())).unwrap();
+
+        let mut onnx = EmbeddingConnection::default();
+        onnx.kind = ConnectionKind::LocalOnnx;
+        onnx.runtime = OnnxRuntime::Tract;
+        onnx.model_path = "/tmp/model".into();
+        let msg = missing_reason(&services, &onnx).expect("provider missing");
+        assert!(msg.contains("local_onnx"), "{msg}");
+        assert!(msg.contains("tract"), "{msg}");
+        assert!(msg.contains("plugin"), "{msg}");
+        assert!(!msg.contains("qxb3") && !msg.contains("tarpi-"), "{msg}");
+
+        let mut m2v = EmbeddingConnection::default();
+        m2v.kind = ConnectionKind::LocalM2v;
+        m2v.model_path = "/tmp/model.m2v".into();
+        let msg = missing_reason(&services, &m2v).expect("provider missing");
+        assert!(msg.contains("local_m2v"), "{msg}");
+        assert!(msg.contains("plugin"), "{msg}");
+        assert!(!msg.contains("qxb3") && !msg.contains("tarpi-"), "{msg}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

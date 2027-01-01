@@ -1,6 +1,6 @@
-//! Core tool registry integration: provider tool definitions, hooks, and
-//! plugin worker-op execution (start/resume/cancel). Production core has no
-//! built-in tool implementations; `tarpi-tool-call` provides the legacy set.
+//! Core tool registry integration: plugin-registered tool definitions, hooks,
+//! and plugin worker-op execution (start/resume/cancel). Production core has
+//! no built-in tool implementations; tool behavior is owned by plugins.
 
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};

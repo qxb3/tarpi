@@ -909,7 +909,7 @@ impl Session {
         }
         {
             let mut c = self.client.lock().await;
-            // Bounded like the git session's finish: a hung server must not
+            // Bounded like a plugin sync session's finish: a hung server must not
             // stall the exit (the cycle is a plain async future, so the
             // timeout drops it).
             match tokio::time::timeout(Duration::from_secs(15), c.cycle()).await {
@@ -1131,7 +1131,7 @@ async fn open(
 }
 
 /// What `connect::run` chose to do: start the server provider's session or
-/// the Git provider's session.
+/// a plugin sync provider's session.
 pub enum ConnectRun {
     Session(Session),
     Plugin(crate::plugins::sync::PluginSyncSession),

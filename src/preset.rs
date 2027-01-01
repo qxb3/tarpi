@@ -1653,7 +1653,7 @@ pub fn lint_for(p: &Preset, character_id: Option<i64>) -> Vec<Lint> {
     if p.field_bool("function_calling").unwrap_or(false) {
         out.push(mk_lint(
             LintLevel::Note,
-            "function_calling: tarpi offers its own built-in tools on chat-completion connections (config.yaml tools:), not preset tool definitions",
+            "function_calling: tarpi offers tools from enabled plugins on chat-completion connections (config.yaml tools:), not preset tool definitions",
         ));
     }
     flag(p, &mut out, "enable_web_search", "web search");

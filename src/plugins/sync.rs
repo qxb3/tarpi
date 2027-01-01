@@ -64,7 +64,6 @@ struct Opened {
     scope: Scope,
     warnings: Vec<String>,
     workspace_key: String,
-    config: Value,
 }
 
 fn local_dir(services: &Services) -> Result<PathBuf, String> {
@@ -230,12 +229,9 @@ pub fn provider_available(services: &Services, provider_id: &str) -> bool {
 }
 
 pub fn missing_provider_guidance(provider_id: &str) -> String {
-    match provider_id {
-        "git" => "sync provider `git` is not loaded: install and enable the Git sync plugin (`tarpi plugin add qxb3/tarpi-plugins`, select tarpi-git-sync)".to_string(),
-        other => format!(
-            "sync provider `{other}` is not loaded: install and enable a plugin that registers sync provider `{other}` (see /plugins)"
-        ),
-    }
+    format!(
+        "sync provider `{provider_id}` is not loaded: install and enable a plugin that registers sync provider `{provider_id}` (see /plugins)"
+    )
 }
 
 fn config_value(cfg: &FileConfig, provider_id: &str) -> Value {
@@ -347,7 +343,6 @@ fn open_provider(
         scope: scope_hint.cloned().unwrap_or_default(),
         warnings,
         workspace_key: prep.workspace_key.clone(),
-        config,
     })
 }
 
@@ -746,14 +741,6 @@ pub fn sync_round(
     purpose: &str,
     requested_scope: Option<Scope>,
 ) -> Result<SyncStats, String> {
-    if let Some(hint) = cfg
-        .sync()
-        .provider_config(provider_id)
-        .and_then(|v| v.get("clean_api_keys"))
-        .and_then(|v| v.as_bool())
-    {
-        let _ = hint;
-    }
     let opened = open_provider(
         services,
         rt,
@@ -1174,7 +1161,7 @@ pub fn sync_round(
     }
 }
 
-/// Set the provider-wide scope (`.item-settings` for Git).
+/// Set the provider-wide scope (provider-owned item selection).
 pub fn set_items(
     services: &Arc<Services>,
     rt: &mut SyncRuntime,
@@ -1306,22 +1293,6 @@ pub async fn run_cli(services: Arc<Services>, compat_provider: Option<&str>, res
         );
         println!("provider: {provider}");
         println!("mode: {mode:?}");
-        if let Some(config) = opened.config.as_object() {
-            for k in [
-                "remote",
-                "branch",
-                "path",
-                "clean_api_keys",
-                "interval_secs",
-                "max_git_history",
-            ] {
-                if let Some(v) = config.get(k) {
-                    if v.is_string() || v.is_number() || v.is_boolean() {
-                        println!("{k}: {}", v.as_str().map(str::to_string).unwrap_or_else(|| v.to_string()));
-                    }
-                }
-            }
-        }
         match status_val {
             Ok(v) => {
                 if let Ok(st) = serde_json::from_value::<ProviderStatus>(v) {
@@ -1852,4 +1823,19 @@ pub fn server_category_entries(
     clean_api: bool,
 ) -> (Vec<crate::mirror::Entry>, Vec<String>) {
     scan_selected_categories(services, allowed_items, clean_api)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn missing_provider_guidance_is_plugin_agnostic_for_every_provider_id() {
+        for id in ["git", "custom-sync", "team.storage"] {
+            let msg = missing_provider_guidance(id);
+            assert!(msg.contains(&format!("`{id}`")), "{msg}");
+            assert!(msg.contains("install and enable a plugin"), "{msg}");
+            assert!(!msg.contains("qxb3") && !msg.contains("tarpi-"), "{msg}");
+        }
+    }
 }

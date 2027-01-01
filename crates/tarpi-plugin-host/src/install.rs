@@ -1423,29 +1423,29 @@ pub extern "C" fn tarpi_plugin_v1() -> *const PluginDescriptor {{ &DESC }}
     #[test]
     fn source_specs_support_github_shorthand_and_normalize_identically() {
         assert_eq!(
-            resolve_repo_spec("qxb3/tarpi-plugins").unwrap(),
-            "https://github.com/qxb3/tarpi-plugins"
+            resolve_repo_spec("acme/plugins").unwrap(),
+            "https://github.com/acme/plugins"
         );
         assert_eq!(
-            resolve_repo_spec("qxb3/tarpi-plugins.git").unwrap(),
-            "https://github.com/qxb3/tarpi-plugins"
+            resolve_repo_spec("acme/plugins.git").unwrap(),
+            "https://github.com/acme/plugins"
         );
         assert_eq!(
-            resolve_repo_spec("https://github.com/qxb3/tarpi-plugins").unwrap(),
-            "https://github.com/qxb3/tarpi-plugins"
+            resolve_repo_spec("https://github.com/acme/plugins").unwrap(),
+            "https://github.com/acme/plugins"
         );
         assert_eq!(resolve_repo_spec("file:///tmp/plugin").unwrap(), "file:///tmp/plugin");
         assert_eq!(
-            normalize_source("qxb3/tarpi-plugins"),
-            normalize_source("https://github.com/qxb3/tarpi-plugins.git/")
+            normalize_source("acme/plugins"),
+            normalize_source("https://github.com/acme/plugins.git/")
         );
         assert_eq!(
-            display_source("https://github.com/qxb3/tarpi-plugins", None),
-            "qxb3/tarpi-plugins"
+            display_source("https://github.com/acme/plugins", None),
+            "acme/plugins"
         );
         assert_eq!(
-            display_source("https://github.com/qxb3/tarpi-plugins", Some("plugin1")),
-            "qxb3/tarpi-plugins/plugin1"
+            display_source("https://github.com/acme/plugins", Some("plugin1")),
+            "acme/plugins/plugin1"
         );
         assert_eq!(
             display_source("file:///tmp/tarpi-plugins", Some("plugin1")),

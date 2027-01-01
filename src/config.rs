@@ -35,8 +35,9 @@ pub struct FileConfig {
 #[derive(Debug, Clone, Deserialize)]
 #[serde(default)]
 pub struct ToolsConfig {
-    /// Offer tarpi's built-in tools to chat-completion models and run calls.
-    /// Default false (also overridable per chat with `/tools`).
+    /// Offer tools registered by active plugins to chat-completion models and
+    /// run calls through their owning plugin. Default false (also
+    /// overridable per chat with `/tools`).
     pub enabled: bool,
     /// Maximum tool -> model follow-up rounds per user turn. Default 4.
     pub max_rounds: usize,
@@ -141,7 +142,7 @@ impl<'de> Deserialize<'de> for SyncSection {
 /// The sharing settings with their defaults filled in (see [`FileConfig::sync`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SyncConfig {
-    /// Default provider for `tarpi connect`: `server` or `git`.
+    /// Default provider for `tarpi connect`: `server` or a plugin provider id.
     pub use_provider: String,
     /// Address of the machine that runs `tarpi serve`, e.g. "192.168.1.20:7878"
     /// (port 7878 if left out). `tarpi connect` uses it. Default: none.
@@ -172,6 +173,11 @@ pub struct SyncConfig {
 impl SyncConfig {
     pub fn provider_config(&self, id: &str) -> Option<&serde_yaml::Value> {
         self.providers.get(id)
+    }
+
+    /// Ids of plugin-owned provider sections configured under `sync:`.
+    pub fn plugin_provider_ids(&self) -> Vec<String> {
+        self.providers.keys().cloned().collect()
     }
 
     /// What a `tarpi serve` with these settings offers to connecting
@@ -577,13 +583,12 @@ const TEMPLATE: &str = "\
 # menu, and Enter runs exactly what you typed.
 # command_menu: true
 
-# Model tool calling (chat-completion connections): offer the built-in tools
-# (roll_dice, random_choice, tarot_draw, search_chat, search_lorebook,
-# character_info, get_time, ask), run the model's tool
-# calls locally and let it continue with the results. Off by default; turn it
-# on per chat with /tools on (or set enabled: true here).
-# ask pauses the reply and shows choices (plus an optional custom answer) in
-# place of the input box until you answer or press Esc.
+# Model tool calling (chat-completion connections): offer the tools registered
+# by active plugins, run the model's tool calls through their owning plugin,
+# and let it continue with the results. Off by default; turn it on per chat
+# with /tools on (or set enabled: true here).
+# Interactive tools pause the reply and may show a prompt in place of the
+# input box until you answer or press Esc.
 # Tool calls/results are turn-local: only the final prose is saved and replayed.
 # max_rounds bounds tool -> model follow-up rounds per turn (1-16).
 # max_result_chars caps the size of one tool result (256-100000).
@@ -594,11 +599,12 @@ tools:
   # Hide tool calls and results in the chat transcript.
   hide: false
 
-# Sharing between devices (`tarpi serve` / `tarpi connect`) and Git storage.
-# Each provider is its own category under `sync:`.
+# Sharing between devices (`tarpi serve` / `tarpi connect`) and plugin
+# sync providers. Each provider is its own category under `sync:`.
 sync:
-  # use: default provider for `tarpi connect`: server | git. Omitted: server.
-  # `tarpi connect --use server` or `--use git` overrides this for one run.
+  # use: default provider for `tarpi connect`: server, or a plugin provider id
+  # registered by an enabled plugin. Omitted: server.
+  # `tarpi connect --use <id>` overrides this for one run.
   use: server
   # server: the existing `tarpi serve` / `tarpi connect` TCP provider.
   server:
@@ -642,27 +648,12 @@ sync:
     # (On the serving machine the section may also be written as a plain
     # list: `sync: [chat, api, system]`.)
     # items: [chat, api, system]
-  # git: optional Git storage provider (GitHub, GitLab, self-hosted, any Git
-  # remote). Works alongside the server provider.
-  # git:
-  #   remote: git@github.com:you/tarpi-data.git
-  #   branch: main
-  #   # path: tarpi          # optional subfolder in the repository
-  #   # Synced items come from `.item-settings` in the repository; set it with
-  #   # `tarpi git-sync --set-items chat,api,formatting,system,config,preset,command_hist`.
-  #   # clean_api_keys: true strips api_key fields from api.yaml and
-  #   # embeddings.yaml before they enter this repository; API keys stay local.
-  #   # Set false to store raw API keys in the repository (risky).
-  #   clean_api_keys: true
-  #   # auth: auto | ssh | token | helper (token read from environment)
-  #   # auto accepts any remote; ssh needs user@host:path or ssh://;
-  #   # token and helper need an http(s) remote.
-  #   auth: auto
-  #   # token_env: TARPI_GIT_TOKEN
-  #   # Background auto-sync interval; 0 disables the timer.
+  # Plugin providers: add a section named after the provider id registered by
+  # the plugin (for example `example:`), and fill in the settings that plugin
+  # documents/validates. `tarpi sync --provider <id> --status` reports its
+  # status. Works alongside the server provider.
+  # example:
   #   interval_secs: 60
-  #   # Keep at most this many recent Git commits; older history is force-removed.
-  #   max_git_history: 500
 
 mouse:
   # Phones (Termux): tapping a text input opens the on-screen keyboard
@@ -1191,8 +1182,8 @@ pub fn load_in(root: &StorageRoot) -> Result<FileConfig> {
     };
 
     // `tarpi connect` can read config.yaml from a server's shared copy. The
-    // local `sync:` provider definitions (server address, git remote/auth,
-    // default provider) belong to this machine and must survive that pull.
+    // local `sync:` provider definitions (server address, plugin provider
+    // sections, default provider) belong to this machine and must survive that pull.
     if root.config_shared {
         let local_yaml = root
             .local_dir()
@@ -1796,6 +1787,22 @@ mod tests {
             }
         );
         assert_eq!(parse_text(TEMPLATE).unwrap().sync(), d);
+        // The shipped config template stays plugin-agnostic and its example
+        // provider section does not leak a specific plugin id or config key.
+        for leaked in ["tarpi-", "qxb3/", "max_git_history"] {
+            assert!(!TEMPLATE.contains(leaked), "template leaked plugin detail {leaked}");
+        }
+        let with_providers = parse_text(
+            "sync:\n  use: custom\n  server:\n    serve_url: host:1\n  custom:\n    option: true\n",
+        )
+        .unwrap()
+        .sync();
+        assert_eq!(with_providers.plugin_provider_ids(), vec!["custom".to_string()]);
+        assert_eq!(
+            with_providers.provider_config("custom").and_then(|v| v.get("option")),
+            Some(&serde_yaml::Value::Bool(true))
+        );
+        assert_eq!(with_providers.provider_config("server"), None);
         let cfg = parse_text(
             "sync:\n  server:\n    serve_url: 10.0.0.2:9000\n    serve_trust_all: true\n    encrypted: false\n",
         )
