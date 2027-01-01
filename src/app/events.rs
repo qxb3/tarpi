@@ -2137,6 +2137,10 @@ mod tests {
         let txt = dir.join("notes.txt");
         std::fs::write(&txt, "SECRET FILE BODY").unwrap();
         let mut a = app();
+        // Never pick up the developer's real api.yaml through refresh_settings.
+        a.runtime
+            .services
+            .set_root(crate::config::StorageRoot::for_root(dir.clone()));
         a.chat_session.input.insert_str("look at these");
         let pasted = format!("{}\n{}", png.display(), txt.display());
         a.on_event(crossterm::event::Event::Paste(pasted)).await;
@@ -2150,6 +2154,12 @@ mod tests {
         assert!(saved[0].is_image());
         assert_eq!(saved[1].name(), "notes.txt");
 
+        // Exercise the chat-completion prompt shape without relying on a
+        // connection loaded from the machine's config directory.
+        let mut c = crate::conn::Connection::new("chat", "test").unwrap();
+        c.url = "http://127.0.0.1:9".into();
+        c.set("model", serde_json::json!("m"));
+        a.set_connection(Some(c));
         let history_len = a.chat_session.chat.messages().len();
         let inputs = a.prompt_inputs(history_len, false, None, false, false);
         let tp = crate::textgen::build_prompt_owned(&inputs);
