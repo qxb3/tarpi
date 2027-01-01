@@ -25,7 +25,11 @@ pub const ABI_MINOR: u32 = 2;
 /// Documentation tag authors pin in plugin `Cargo.toml` files.
 pub const SDK_TAG: &str = "plugin-sdk-v1.1.0";
 /// Registry file schema version.
-pub const REGISTRY_VERSION: u32 = 1;
+pub const REGISTRY_VERSION: u32 = 2;
+/// Prebuilt release metadata (`prebuilt.json`) schema version.
+pub const PREBUILT_SCHEMA: u32 = 1;
+/// Archive `build.json` metadata schema version (implicit in `build.json`).
+pub const PREBUILT_ARCHIVE_VERSION: u32 = 1;
 /// Maximum nested hook waves originating from one event.
 pub const HOOK_DEPTH_CAP: usize = 64;
 /// Maximum queued operations in one batch / per callback wave.
@@ -913,6 +917,300 @@ impl Default for PluginRegistry {
     }
 }
 
+/// Validate a lowercase/uppercase hex SHA-256 digest.
+pub fn validate_sha256_hex(value: &str) -> Result<(), PluginError> {
+    if value.len() != 64 || !value.chars().all(|c| c.is_ascii_hexdigit()) {
+        return Err(PluginError::new(
+            error_code::INVALID_MANIFEST,
+            format!("`{value}` is not a 64-character hex sha256 digest"),
+        ));
+    }
+    Ok(())
+}
+
+/// Validate a full Git commit SHA (40 hex characters, or 64 for SHA-256 repos).
+pub fn validate_source_commit(value: &str) -> Result<(), PluginError> {
+    if !(40..=64).contains(&value.len()) || !value.chars().all(|c| c.is_ascii_hexdigit()) {
+        return Err(PluginError::new(
+            error_code::INVALID_MANIFEST,
+            format!("`{value}` is not a full git commit sha"),
+        ));
+    }
+    Ok(())
+}
+
+/// Validate a target triple used in release metadata and archives.
+pub fn validate_target_triple(target: &str) -> Result<(), PluginError> {
+    if target.is_empty()
+        || target.len() > 128
+        || target.contains('/')
+        || target.contains('\\')
+        || target.chars().any(|c| c.is_control() || c.is_whitespace())
+        || !target
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+    {
+        return Err(PluginError::new(
+            error_code::INVALID_MANIFEST,
+            format!("invalid target triple `{target}`"),
+        ));
+    }
+    Ok(())
+}
+
+/// Derive the GitHub Release tag for a plugin version.
+///
+/// Single-plugin repositories use `v<version>`. Grouped repository members use
+/// `<member-dir>-v<version>`; nested member paths join with `-`.
+pub fn prebuilt_release_tag(
+    version: &str,
+    member_path: Option<&str>,
+) -> Result<String, PluginError> {
+    validate_version(version)?;
+    let tag = match member_path
+        .map(|p| p.replace('\\', "/").trim_matches('/').to_string())
+        .filter(|p| !p.is_empty())
+    {
+        Some(member) => format!("{}-v{version}", member.replace('/', "-")),
+        None => format!("v{version}"),
+    };
+    if tag.chars().any(|c| {
+        !(c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-' | '+'))
+    }) {
+        return Err(PluginError::new(
+            error_code::INVALID_REQUEST,
+            format!("invalid release tag `{tag}`"),
+        ));
+    }
+    Ok(tag)
+}
+
+/// Combined release metadata published as `prebuilt.json` next to the release
+/// artifacts. One file describes every plugin/target available in that release.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PrebuiltMetadata {
+    pub schema: u32,
+    pub source_commit: String,
+    pub plugins: BTreeMap<String, PrebuiltPluginEntry>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PrebuiltPluginEntry {
+    pub version: String,
+    pub abi: u32,
+    pub artifacts: BTreeMap<String, PrebuiltArtifact>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PrebuiltArtifact {
+    /// Relative to the release download base URL.
+    pub file: String,
+    pub sha256: String,
+    pub size: u64,
+    pub abi_minor: u32,
+    pub sdk_tag: String,
+    pub manifest_sha256: String,
+}
+
+impl PrebuiltMetadata {
+    pub fn parse_json(text: &str) -> Result<Self, PluginError> {
+        let meta: Self = serde_json::from_str(text).map_err(|e| {
+            PluginError::new(
+                error_code::INVALID_MANIFEST,
+                format!("malformed prebuilt.json: {e}"),
+            )
+        })?;
+        meta.validate()?;
+        Ok(meta)
+    }
+
+    pub fn validate(&self) -> Result<(), PluginError> {
+        if self.schema != PREBUILT_SCHEMA {
+            return Err(PluginError::new(
+                error_code::INVALID_MANIFEST,
+                format!(
+                    "unsupported prebuilt.json schema {} (expected {PREBUILT_SCHEMA})",
+                    self.schema
+                ),
+            ));
+        }
+        validate_source_commit(&self.source_commit)?;
+        if self.plugins.is_empty() {
+            return Err(PluginError::new(
+                error_code::INVALID_MANIFEST,
+                "prebuilt.json has no plugins",
+            ));
+        }
+        let mut seen_files = std::collections::BTreeSet::new();
+        for (id, plugin) in &self.plugins {
+            validate_plugin_id(id)?;
+            validate_version(&plugin.version)?;
+            if plugin.abi != ABI_MAJOR {
+                return Err(PluginError::new(
+                    error_code::ABI_MISMATCH,
+                    format!(
+                        "prebuilt plugin `{id}` declares ABI {} (host ABI {ABI_MAJOR})",
+                        plugin.abi
+                    ),
+                ));
+            }
+            if plugin.artifacts.is_empty() {
+                return Err(PluginError::new(
+                    error_code::INVALID_MANIFEST,
+                    format!("prebuilt plugin `{id}` has no artifacts"),
+                ));
+            }
+            for (target, art) in &plugin.artifacts {
+                validate_target_triple(target)?;
+                validate_relative_path(&art.file).map_err(|e| {
+                    PluginError::new(
+                        error_code::INVALID_MANIFEST,
+                        format!("prebuilt plugin `{id}` artifact `{}`: {}", art.file, e.message),
+                    )
+                })?;
+                if !art.file.ends_with(".tar.gz") {
+                    return Err(PluginError::new(
+                        error_code::INVALID_MANIFEST,
+                        format!("prebuilt plugin `{id}` artifact `{}` must end in .tar.gz", art.file),
+                    ));
+                }
+                if !seen_files.insert(art.file.clone()) {
+                    return Err(PluginError::new(
+                        error_code::INVALID_MANIFEST,
+                        format!("prebuilt.json references duplicate artifact file `{}`", art.file),
+                    ));
+                }
+                validate_sha256_hex(&art.sha256)?;
+                validate_sha256_hex(&art.manifest_sha256)?;
+                if art.size == 0 {
+                    return Err(PluginError::new(
+                        error_code::INVALID_MANIFEST,
+                        format!("prebuilt plugin `{id}` artifact for `{target}` has zero size"),
+                    ));
+                }
+                if art.sdk_tag.trim().is_empty() {
+                    return Err(PluginError::new(
+                        error_code::INVALID_MANIFEST,
+                        format!("prebuilt plugin `{id}` artifact for `{target}` has empty sdk_tag"),
+                    ));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Select one plugin/version/target artifact with actionable errors listing
+    /// available plugin entries and targets.
+    pub fn select(
+        &self,
+        plugin_id: &str,
+        version: &str,
+        target: &str,
+    ) -> Result<(&PrebuiltPluginEntry, &PrebuiltArtifact), PluginError> {
+        let plugin = match self.plugins.get(plugin_id) {
+            Some(p) => p,
+            None => {
+                let available = self.plugins.keys().cloned().collect::<Vec<_>>().join(", ");
+                return Err(PluginError::new(
+                    error_code::NOT_FOUND,
+                    format!(
+                        "plugin `{plugin_id}` is not in prebuilt.json (available entries: {available})"
+                    ),
+                ));
+            }
+        };
+        if plugin.version != version {
+            return Err(PluginError::new(
+                error_code::INVALID_MANIFEST,
+                format!(
+                    "prebuilt.json has plugin `{plugin_id}` version `{}` but source manifest is `{version}`",
+                    plugin.version
+                ),
+            ));
+        }
+        let art = match plugin.artifacts.get(target) {
+            Some(a) => a,
+            None => {
+                let available = plugin
+                    .artifacts
+                    .keys()
+                    .cloned()
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                return Err(PluginError::new(
+                    error_code::NOT_FOUND,
+                    format!(
+                        "no prebuilt artifact for plugin `{plugin_id}` on target `{target}` (available targets: {available})"
+                    ),
+                ));
+            }
+        };
+        if art.abi_minor > ABI_MINOR {
+            return Err(PluginError::new(
+                error_code::ABI_MISMATCH,
+                format!(
+                    "prebuilt plugin `{plugin_id}` requires ABI minor {} (host supports {ABI_MINOR})",
+                    art.abi_minor
+                ),
+            ));
+        }
+        Ok((plugin, art))
+    }
+}
+
+/// Metadata stored as `build.json` in every prebuilt archive.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ArchiveBuildMeta {
+    #[serde(default)]
+    pub source_commit: String,
+    pub target: String,
+    pub abi_minor: u32,
+    pub sdk_tag: String,
+    pub built_at: String,
+}
+
+impl ArchiveBuildMeta {
+    pub fn parse_json(text: &str) -> Result<Self, PluginError> {
+        let meta: Self = serde_json::from_str(text).map_err(|e| {
+            PluginError::new(
+                error_code::INVALID_MANIFEST,
+                format!("malformed build.json: {e}"),
+            )
+        })?;
+        meta.validate()?;
+        Ok(meta)
+    }
+
+    pub fn validate(&self) -> Result<(), PluginError> {
+        if !self.source_commit.is_empty() {
+            validate_source_commit(&self.source_commit)?;
+        }
+        validate_target_triple(&self.target)?;
+        if self.abi_minor > ABI_MINOR {
+            return Err(PluginError::new(
+                error_code::ABI_MISMATCH,
+                format!(
+                    "archive requires ABI minor {} (host supports {ABI_MINOR})",
+                    self.abi_minor
+                ),
+            ));
+        }
+        if self.sdk_tag.trim().is_empty() {
+            return Err(PluginError::new(
+                error_code::INVALID_MANIFEST,
+                "build.json has empty sdk_tag",
+            ));
+        }
+        if self.built_at.trim().is_empty() {
+            return Err(PluginError::new(
+                error_code::INVALID_MANIFEST,
+                "build.json has empty built_at",
+            ));
+        }
+        Ok(())
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct AssetRecord {
     /// Relative to the install directory, e.g. `lib/libonnxruntime.so`.
@@ -947,8 +1245,74 @@ pub struct InstalledPlugin {
     pub manifest: PluginManifest,
     #[serde(default)]
     pub build: BuildMeta,
+    /// Present when the plugin was installed from a prebuilt archive (release
+    /// asset or offline local archive). `None` means installed from source.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prebuilt: Option<PrebuiltOrigin>,
     #[serde(default = "default_true")]
     pub enabled: bool,
+}
+
+/// Provenance and verification metadata for a prebuilt install.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PrebuiltOrigin {
+    /// GitHub Release tag, or `None` for an offline local archive.
+    #[serde(default)]
+    pub release_tag: Option<String>,
+    pub target: String,
+    /// Archive filename as stored in the release (or local archive filename).
+    pub archive: String,
+    pub archive_sha256: String,
+    pub sdk_tag: String,
+    pub abi_minor: u32,
+    #[serde(default)]
+    pub source_commit: Option<String>,
+    #[serde(default)]
+    pub offline: bool,
+}
+
+impl PrebuiltOrigin {
+    pub fn validate(&self) -> Result<(), PluginError> {
+        validate_target_triple(&self.target)?;
+        validate_relative_path(&self.archive).map_err(|e| {
+            PluginError::new(
+                error_code::INVALID_MANIFEST,
+                format!("prebuilt archive path `{}`: {}", self.archive, e.message),
+            )
+        })?;
+        validate_sha256_hex(&self.archive_sha256)?;
+        if self.sdk_tag.trim().is_empty() {
+            return Err(PluginError::new(
+                error_code::INVALID_MANIFEST,
+                "prebuilt metadata has empty sdk_tag",
+            ));
+        }
+        if self.abi_minor > ABI_MINOR {
+            return Err(PluginError::new(
+                error_code::ABI_MISMATCH,
+                format!(
+                    "prebuilt plugin requires ABI minor {} (host supports {ABI_MINOR})",
+                    self.abi_minor
+                ),
+            ));
+        }
+        if let Some(commit) = &self.source_commit {
+            validate_source_commit(commit)?;
+        }
+        if let Some(tag) = &self.release_tag {
+            if tag.is_empty()
+                || tag.chars().any(|c| {
+                    !(c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-' | '+'))
+                })
+            {
+                return Err(PluginError::new(
+                    error_code::INVALID_MANIFEST,
+                    format!("invalid prebuilt release tag `{tag}`"),
+                ));
+            }
+        }
+        Ok(())
+    }
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -971,6 +1335,11 @@ impl InstalledPlugin {
     /// Stable workspace key / cache identity for the artifact.
     pub fn short_commit(&self) -> &str {
         self.commit.get(..12).unwrap_or(&self.commit)
+    }
+
+    /// `prebuilt` or `source` install origin.
+    pub fn origin(&self) -> &'static str {
+        if self.prebuilt.is_some() { "prebuilt" } else { "source" }
     }
 }
 
@@ -2871,4 +3240,167 @@ description = "Several plugins"
             assert!(s.contains('.'), "{s}");
         }
     }
+
+    fn sample_prebuilt_metadata() -> PrebuiltMetadata {
+        PrebuiltMetadata {
+            schema: PREBUILT_SCHEMA,
+            source_commit: "a".repeat(40),
+            plugins: BTreeMap::from([(
+                "org.example.one".to_string(),
+                PrebuiltPluginEntry {
+                    version: "0.1.0".into(),
+                    abi: ABI_MAJOR,
+                    artifacts: BTreeMap::from([
+                        (
+                            "x86_64-unknown-linux-gnu".into(),
+                            PrebuiltArtifact {
+                                file: "one-0.1.0-x86_64-unknown-linux-gnu.tar.gz".into(),
+                                sha256: "b".repeat(64),
+                                size: 123,
+                                abi_minor: ABI_MINOR,
+                                sdk_tag: SDK_TAG.into(),
+                                manifest_sha256: "c".repeat(64),
+                            },
+                        ),
+                        (
+                            "aarch64-linux-android".into(),
+                            PrebuiltArtifact {
+                                file: "one-0.1.0-aarch64-linux-android.tar.gz".into(),
+                                sha256: "d".repeat(64),
+                                size: 124,
+                                abi_minor: 1,
+                                sdk_tag: "plugin-sdk-v1.0.0".into(),
+                                manifest_sha256: "e".repeat(64),
+                            },
+                        ),
+                    ]),
+                },
+            )]),
+        }
+    }
+
+    #[test]
+    fn prebuilt_tag_conventions_single_and_grouped() {
+        assert_eq!(prebuilt_release_tag("0.1.0", None).unwrap(), "v0.1.0");
+        assert_eq!(
+            prebuilt_release_tag("0.1.0", Some("plugin-one")).unwrap(),
+            "plugin-one-v0.1.0"
+        );
+        assert_eq!(
+            prebuilt_release_tag("1.2.3", Some("nested/member")).unwrap(),
+            "nested-member-v1.2.3"
+        );
+        assert!(prebuilt_release_tag("bad", None).is_err());
+    }
+
+    #[test]
+    fn prebuilt_metadata_validation_and_selection() {
+        let meta = sample_prebuilt_metadata();
+        meta.validate().unwrap();
+        let json = serde_json::to_string(&meta).unwrap();
+        let parsed = PrebuiltMetadata::parse_json(&json).unwrap();
+        assert_eq!(parsed, meta);
+
+        let (_, art) = meta
+            .select("org.example.one", "0.1.0", "aarch64-linux-android")
+            .unwrap();
+        assert_eq!(art.size, 124);
+
+        let err = meta
+            .select("org.example.missing", "0.1.0", "x86_64-unknown-linux-gnu")
+            .unwrap_err();
+        assert!(err.message.contains("org.example.one"), "{}", err.message);
+        let err = meta
+            .select("org.example.one", "0.2.0", "x86_64-unknown-linux-gnu")
+            .unwrap_err();
+        assert!(err.message.contains("0.1.0"), "{}", err.message);
+        let err = meta
+            .select("org.example.one", "0.1.0", "armv7-linux-androideabi")
+            .unwrap_err();
+        assert!(err.message.contains("aarch64-linux-android"), "{}", err.message);
+        assert!(err.message.contains("x86_64-unknown-linux-gnu"), "{}", err.message);
+
+        let mut bad = meta.clone();
+        bad.schema = 99;
+        assert!(bad.validate().is_err());
+        let mut bad = meta.clone();
+        bad.source_commit = "abc".into();
+        assert!(bad.validate().is_err());
+        let mut bad = meta.clone();
+        bad.plugins
+            .get_mut("org.example.one")
+            .unwrap()
+            .artifacts
+            .get_mut("x86_64-unknown-linux-gnu")
+            .unwrap()
+            .sha256 = "xyz".into();
+        assert!(bad.validate().is_err());
+        let mut bad = meta.clone();
+        bad.plugins
+            .get_mut("org.example.one")
+            .unwrap()
+            .artifacts
+            .get_mut("x86_64-unknown-linux-gnu")
+            .unwrap()
+            .file = "../escape.tar.gz".into();
+        assert!(bad.validate().is_err());
+        // Validation accepts a future minor in metadata, but selection rejects
+        // artifacts the host cannot negotiate.
+        let mut future_minor = meta.clone();
+        future_minor
+            .plugins
+            .get_mut("org.example.one")
+            .unwrap()
+            .artifacts
+            .get_mut("x86_64-unknown-linux-gnu")
+            .unwrap()
+            .abi_minor = ABI_MINOR + 1;
+        assert!(future_minor.validate().is_ok());
+        let err = future_minor
+            .select("org.example.one", "0.1.0", "x86_64-unknown-linux-gnu")
+            .unwrap_err();
+        assert_eq!(err.code, error_code::ABI_MISMATCH);
+    }
+
+    #[test]
+    fn archive_build_meta_and_origin_validation() {
+        let build = ArchiveBuildMeta {
+            source_commit: "a".repeat(40),
+            target: "x86_64-unknown-linux-gnu".into(),
+            abi_minor: 2,
+            sdk_tag: SDK_TAG.into(),
+            built_at: "1700000000".into(),
+        };
+        build.validate().unwrap();
+        let parsed = ArchiveBuildMeta::parse_json(&serde_json::to_string(&build).unwrap()).unwrap();
+        assert_eq!(parsed, build);
+        let offline = ArchiveBuildMeta {
+            source_commit: String::new(),
+            ..build.clone()
+        };
+        offline.validate().unwrap();
+        assert!(ArchiveBuildMeta::parse_json("{\"source_commit\":\"x\"}").is_err());
+        let mut bad = build.clone();
+        bad.target = "../bad".into();
+        assert!(bad.validate().is_err());
+        let mut bad = build.clone();
+        bad.built_at.clear();
+        assert!(bad.validate().is_err());
+
+        let origin = PrebuiltOrigin {
+            release_tag: Some("v0.1.0".into()),
+            target: "x86_64-unknown-linux-gnu".into(),
+            archive: "one.tar.gz".into(),
+            archive_sha256: "f".repeat(64),
+            sdk_tag: SDK_TAG.into(),
+            abi_minor: 2,
+            source_commit: Some("a".repeat(40)),
+            offline: false,
+        };
+        origin.validate().unwrap();
+        let mut bad = origin.clone();
+        bad.release_tag = Some("bad/tag".into());
+        assert!(bad.validate().is_err());
+    }
+
 }

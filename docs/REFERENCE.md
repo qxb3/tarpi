@@ -842,6 +842,8 @@ tarpi supports native in-process Rust plugins (trusted `cdylib` code, no sandbox
 
 ```
 tarpi plugin add <repo>[:<member>] [--rev <rev>] [--disabled] [--replace] [--all] [--quiet]
+tarpi plugin add <repo>[:<member>] --prebuilt [--rev <rev>] [--disabled] [--replace] [--all] [--quiet]
+tarpi plugin add <archive.tar.gz> --prebuilt [--disabled] [--replace] [--quiet]
 tarpi plugin remove <repo> [--purge]
 tarpi plugin list [--json]          # alias: ls
 tarpi plugin enable <repo>          # or --all
@@ -849,6 +851,8 @@ tarpi plugin disable <repo>         # or --all
 ```
 
 Plugins are identified by repository: full URL, GitHub `owner/repo`, or local path/`file://` URL. A grouped repository declares `[group]` with `paths = [...]` in its `tarpi-plugin.toml`; `add` shows a CLI checklist starting with all members off (Space toggle, `a` toggle all, Enter install, Esc/Ctrl+C cancel), or pass `--all`. Select an individual group member directly with `<repo>:<member>` (for example `qxb3/tarpi-plugins:tarpi-git-sync`). `add` streams progress and cargo build logs to stderr by default; `--quiet` suppresses them while still printing the installed summary.
+
+Source build stays the default; there is no `--source` flag and no auto-prebuilt fallback. `--prebuilt` instead downloads the target `.tar.gz` from the repository's GitHub Release using the one combined `prebuilt.json` asset (`v<version>` for a single-plugin repo, `<member-dir>-v<version>` for a grouped member), verifies size/SHA-256, source commit, target triple, manifest/build metadata, descriptor, and declared `lib/` assets, and never runs cargo/rustc. A local `.tar.gz` with `--prebuilt` installs offline without cloning/network. Unsupported targets and missing entries fail clearly with available targets/entries. `plugin list` shows ORIGIN (`source`/`prebuilt`) and TARGET; `plugin list --json` adds `origin`, `target`, `prebuilt` (release tag, target, archive, archive SHA-256, SDK tag, ABI minor, source commit, offline), and `build`. Prebuilt binaries are native trusted code with no sandbox; checksum/source-commit checks are not signatures, so install only plugins/releases you trust.
 
 Inside a chat, `/plugins` opens the host-only manager (list, details, toggle, add form with background build, filter, remove/purge confirmation, settings forms, keybinding capture, logs). `/plugins`, the management CLI, the loader, and safety gates cannot be hooked or drawn over by plugins.
 

@@ -11,10 +11,13 @@ Plugins are identified by their repository: a full URL or GitHub shorthand
 (`owner/repo`).
 
 ```sh
-tarpi plugin add qxb3/tarpi-plugins             # checklist of official plugins (all off by default)
+tarpi plugin add qxb3/tarpi-plugins             # source build (default); checklist of official plugins (all off by default)
 tarpi plugin add qxb3/tarpi-plugins:tarpi-git-sync  # install one group member directly
-tarpi plugin add qxb3/tarpi-plugins --all --quiet   # silent install of all official plugins
-tarpi plugin list
+tarpi plugin add qxb3/tarpi-plugins --all --quiet   # silent source build of all official plugins
+tarpi plugin add qxb3/tarpi-plugins --prebuilt --all  # opt-in prebuilt release assets (no cargo/rustc)
+tarpi plugin add ./tarpi-git-sync-v0.4.0-x86_64-unknown-linux-gnu.tar.gz --prebuilt  # offline archive
+tarpi plugin list                                   # shows ORIGIN/TARGET and prebuilt metadata
+tarpi plugin list --json
 tarpi plugin disable qxb3/tarpi-plugins/tarpi-tool-call
 tarpi plugin enable qxb3/tarpi-plugins/tarpi-tool-call
 tarpi plugin remove qxb3/tarpi-plugins/tarpi-tool-call        # keeps plugin data
@@ -23,6 +26,18 @@ tarpi plugin disable --all                      # persisted master switch off
 tarpi --disable-plugins ...                     # process-wide gate
 TARPI_DISABLE_PLUGINS=1 tarpi ...               # process-wide gate
 ```
+
+Source build stays the default: `tarpi plugin add <repo>` clones the repository and runs
+`cargo build`; there is no `--source` flag, no auto-prebuilt fallback, and only
+`--prebuilt` opts into prebuilt installation. With `--prebuilt`, tarpi looks up the one
+combined `prebuilt.json` asset on the matching GitHub Release (`v<version>` for a
+single-plugin repo, `<member-dir>-v<version>` for a grouped member), downloads the
+`.tar.gz` for the exact host target, verifies its size/SHA-256 and metadata, verifies the
+archive `manifest.json`/`build.json`/descriptor/`lib/` assets against the source checkout,
+and commits through the normal atomic registry path. A local `.tar.gz` argument with
+`--prebuilt` installs offline without cloning or network access. Unsupported targets and
+missing entries fail clearly and list available targets/entries. See
+[AUTHORING.md](AUTHORING.md), [LIFECYCLE.md](LIFECYCLE.md), and [TRUST.md](TRUST.md).
 
 A repository can contain several plugins by putting a `[group]` section with
 `paths = ["plugin1", "plugin2"]` in its `tarpi-plugin.toml`. `tarpi plugin add owner/repo`
@@ -79,5 +94,11 @@ Plugin-specific usage, configuration, migration and testing docs live in the
 
 ## Trusted-code warning
 
-Installing a plugin runs `cargo build` (including build scripts). Loading a plugin runs
-arbitrary native code in the tarpi process. Only install plugins whose source you trust.
+Installing from source runs `cargo build` (including build scripts); installing a
+prebuilt archive downloads/extracts a native binary, and loading either form runs
+arbitrary native code in the tarpi process with your full user privileges. Checksums and
+source-commit bindings verify consistency with the release metadata, not publisher
+authenticity (there are no signatures). Only install plugins, archives, and releases you
+trust. Prebuilt binaries/registry stay local and are never synced; `--disable-plugins`,
+`TARPI_DISABLE_PLUGINS`, master switch, and per-plugin flags still guarantee no prebuilt
+binary is loaded or fetched by disabled runs.

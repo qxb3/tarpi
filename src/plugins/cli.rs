@@ -6,7 +6,8 @@ use std::path::Path;
 
 use crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use tarpi_plugin_host::{
-    clone_plugin_repo, display_source, install_cloned_plugin, load_registry, normalize_source,
+    clone_plugin_repo, display_source, install_cloned_plugin, install_cloned_plugin_prebuilt,
+    install_offline_prebuilt_archive, load_registry, local_prebuilt_archive, normalize_source,
     remove_plugin, resolve_repo_spec, set_master_enabled, set_plugin_enabled, GroupMember,
     InstallEvent, InstallOptions, InstallOutcome, RepoManifestInfo,
 };
@@ -19,6 +20,8 @@ Plugins are identified by their repository: a full URL or GitHub `owner/repo`.
 
 USAGE:
     tarpi plugin add <repo>[:<member>] [--rev <rev>] [--disabled] [--replace] [--all] [--quiet]
+    tarpi plugin add <archive.tar.gz> --prebuilt [--disabled] [--replace] [--quiet]
+    tarpi plugin add <repo>[:<member>] --prebuilt [--rev <rev>] [--disabled] [--replace] [--all] [--quiet]
     tarpi plugin remove <repo> [--purge]
     tarpi plugin list [--json]
     tarpi plugin ls [--json]
@@ -32,6 +35,7 @@ REPOS:
     owner/repo:member
     https://github.com/owner/repo
     file:///absolute/path/to/plugin
+    /path/to/plugin.tar.gz          (offline prebuilt archive, with --prebuilt)
 
 GROUPED REPOSITORIES:
     A repository may list several plugin directories in its tarpi-plugin.toml
@@ -44,14 +48,21 @@ GROUPED REPOSITORIES:
 
 ADD OPTIONS:
     `add` streams progress and cargo build logs to stderr by default.
+    --prebuilt downloads a release `.tar.gz` from the repository's GitHub
+    Release using `prebuilt.json` (or installs a local `.tar.gz` archive
+    offline), verifies its checksum/size/metadata, and never runs cargo/rustc.
+    Source build remains the default; there is no auto-prebuilt fallback and
+    no --source flag.
     --quiet suppresses progress and build logs; the installed summary is
     still printed to stdout.
 
 PLUGINS ARE NATIVE TRUSTED CODE:
-    Installing a plugin runs `cargo build` (including its build scripts) and
-    loading it runs arbitrary code in-process with your full user account:
-    files, network, processes, API keys, chats, and memory. There are no
-    permissions or sandbox. `add` does not load the built plugin.
+    Installing from source runs `cargo build` (including its build scripts);
+    installing prebuilt or loading a plugin executes native code in-process
+    with your full user account: files, network, processes, API keys, chats,
+    and memory. There are no permissions or sandbox and prebuilt binaries are
+    trusted exactly like source builds. `add` does not load the built plugin
+    (descriptor verification opens it without calling init).
 
 DISABLE GATES:
     tarpi --disable-plugins ...     one process, no plugin opened/called
@@ -139,13 +150,22 @@ pub async fn run() -> anyhow::Result<()> {
 }
 
 fn write_outcome<W: Write>(out: &mut W, outcome: &InstallOutcome) {
+    let origin = match &outcome.prebuilt {
+        Some(p) => format!(
+            " (prebuilt {}, target {})",
+            p.release_tag.as_deref().unwrap_or("offline"),
+            p.target
+        ),
+        None => String::new(),
+    };
     let _ = writeln!(
         out,
-        "{} {} {} commit {}",
+        "{} {} {} commit {}{}",
         outcome.kind.label(),
         display_source(&outcome.source, outcome.source_path.as_deref()),
         outcome.version,
-        outcome.commit
+        outcome.commit,
+        origin
     );
 }
 
@@ -161,13 +181,14 @@ fn cmd_add<W: Write, E: Write>(
     let mut replace = false;
     let mut all = false;
     let mut quiet = false;
+    let mut prebuilt = false;
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
             "--help" | "-h" => {
                 let _ = write!(
                     out,
-                    "USAGE: tarpi plugin add <repo>[:<member>] [--rev <rev>] [--disabled] [--replace] [--all] [--quiet]\n"
+                    "USAGE: tarpi plugin add <repo>[:<member>] [--rev <rev>] [--disabled] [--replace] [--all] [--quiet] [--prebuilt]\n       tarpi plugin add <archive.tar.gz> --prebuilt [--disabled] [--replace] [--quiet]\n"
                 );
                 return Ok(0);
             }
@@ -182,6 +203,7 @@ fn cmd_add<W: Write, E: Write>(
             "--replace" => replace = true,
             "--all" => all = true,
             "--quiet" => quiet = true,
+            "--prebuilt" => prebuilt = true,
             s if s.starts_with('-') => {
                 return Err(invalid(format!("unknown option `{s}` for `plugin add`")))
             }
@@ -194,24 +216,12 @@ fn cmd_add<W: Write, E: Write>(
         }
         i += 1;
     }
-    let repo = repo.ok_or_else(|| {
+    let raw_repo = repo.ok_or_else(|| {
         invalid(
-            "USAGE: tarpi plugin add <repo>[:<member>] [--rev <rev>] [--disabled] [--replace] [--all] [--quiet]"
+            "USAGE: tarpi plugin add <repo>[:<member>] [--rev <rev>] [--disabled] [--replace] [--all] [--quiet] [--prebuilt]"
                 .into(),
         )
     })?;
-    let (repo, member_path) = split_add_selector(&repo)?;
-    if all && member_path.is_some() {
-        return Err(invalid(
-            "use either a group member selector or --all, not both".into(),
-        ));
-    }
-    let opts = InstallOptions {
-        repo,
-        rev,
-        disabled,
-        replace,
-    };
     let mut events = |event: InstallEvent| {
         if quiet {
             return;
@@ -225,6 +235,39 @@ fn cmd_add<W: Write, E: Write>(
             }
         }
     };
+    if prebuilt {
+        if let Some(archive) = local_prebuilt_archive(&raw_repo)? {
+            if all {
+                return Err(invalid(
+                    "--all cannot be used with an offline prebuilt archive".into(),
+                ));
+            }
+            let opts = InstallOptions {
+                repo: raw_repo,
+                rev,
+                disabled,
+                replace,
+                prebuilt: true,
+            };
+            let outcome =
+                install_offline_prebuilt_archive(plugins_dir, &archive, &opts, &mut events)?;
+            write_outcome(out, &outcome);
+            return Ok(0);
+        }
+    }
+    let (repo, member_path) = split_add_selector(&raw_repo)?;
+    if all && member_path.is_some() {
+        return Err(invalid(
+            "use either a group member selector or --all, not both".into(),
+        ));
+    }
+    let opts = InstallOptions {
+        repo,
+        rev,
+        disabled,
+        replace,
+        prebuilt,
+    };
     let cloned = clone_plugin_repo(plugins_dir, &opts, &mut events)?;
     match cloned.manifest().clone() {
         RepoManifestInfo::Plugin(manifest) => {
@@ -233,8 +276,11 @@ fn cmd_add<W: Write, E: Write>(
                     "repository is not a grouped plugin repository; cannot select member `{path}`"
                 )));
             }
-            let outcome =
-                install_cloned_plugin(&cloned, None, &manifest, &opts, &mut events)?;
+            let outcome = if prebuilt {
+                install_cloned_plugin_prebuilt(&cloned, None, &manifest, &opts, &mut events)?
+            } else {
+                install_cloned_plugin(&cloned, None, &manifest, &opts, &mut events)?
+            };
             write_outcome(out, &outcome);
             Ok(0)
         }
@@ -277,13 +323,23 @@ fn cmd_add<W: Write, E: Write>(
             }
             for idx in selected {
                 let member = &members[idx];
-                let outcome = install_cloned_plugin(
-                    &cloned,
-                    Some(&member.path),
-                    &member.manifest,
-                    &opts,
-                    &mut events,
-                )?;
+                let outcome = if prebuilt {
+                    install_cloned_plugin_prebuilt(
+                        &cloned,
+                        Some(&member.path),
+                        &member.manifest,
+                        &opts,
+                        &mut events,
+                    )?
+                } else {
+                    install_cloned_plugin(
+                        &cloned,
+                        Some(&member.path),
+                        &member.manifest,
+                        &opts,
+                        &mut events,
+                    )?
+                };
                 write_outcome(out, &outcome);
             }
             Ok(0)
@@ -487,6 +543,10 @@ fn cmd_list<W: Write>(
                     "source": e.source,
                     "source_path": e.source_path,
                     "health": h.label(),
+                    "origin": e.origin(),
+                    "target": e.build.target,
+                    "prebuilt": e.prebuilt,
+                    "build": e.build,
                     "install_dir": e.install_dir,
                     "artifact_sha256": e.artifact_sha256,
                     "assets": e.assets.iter().map(|a| serde_json::json!({"path": a.path, "sha256": a.sha256, "size": a.size})).collect::<Vec<_>>(),
@@ -511,18 +571,20 @@ fn cmd_list<W: Write>(
     }
     let _ = writeln!(
         out,
-        "{:<36} {:<10} {:<8} {:<4} {:<12} HEALTH",
-        "PLUGIN", "VERSION", "ENABLED", "ABI", "COMMIT"
+        "{:<36} {:<10} {:<8} {:<4} {:<12} {:<9} {:<28} HEALTH",
+        "PLUGIN", "VERSION", "ENABLED", "ABI", "COMMIT", "ORIGIN", "TARGET"
     );
     for (e, h) in entries {
         let _ = writeln!(
             out,
-            "{:<36} {:<10} {:<8} {:<4} {:<12} {}",
+            "{:<36} {:<10} {:<8} {:<4} {:<12} {:<9} {:<28} {}",
             display_source(&e.source, e.source_path.as_deref()),
             e.version,
             if e.enabled { "yes" } else { "no" },
             e.abi,
             e.short_commit(),
+            e.origin(),
+            e.build.target,
             h.label()
         );
     }
@@ -1033,6 +1095,7 @@ mod tests {
                 assets: Vec::new(),
             },
             build: Default::default(),
+            prebuilt: None,
             enabled: true,
         };
         let mut reg = PluginRegistry::default();

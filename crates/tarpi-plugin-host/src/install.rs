@@ -17,7 +17,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use tarpi_plugin_protocol::{
     error_code, validate_plugin_id, validate_relative_path, AssetRecord, BuildMeta, Health,
     InstalledPlugin, PluginError, PluginManifest, PluginGroupManifest, PluginRegistry,
-    RepoManifest, ABI_MAJOR, ABI_MINOR,
+    PrebuiltOrigin, RepoManifest, ABI_MAJOR, ABI_MINOR,
 };
 
 #[derive(Clone, Debug, Default)]
@@ -26,6 +26,8 @@ pub struct InstallOptions {
     pub rev: Option<String>,
     pub disabled: bool,
     pub replace: bool,
+    /// Opt into prebuilt release/archive installation instead of source build.
+    pub prebuilt: bool,
 }
 
 /// Installer progress and cargo build output events. Callers can print or
@@ -63,6 +65,7 @@ pub struct InstallOutcome {
     pub kind: InstallKind,
     pub source: String,
     pub source_path: Option<String>,
+    pub prebuilt: Option<PrebuiltOrigin>,
 }
 
 /// A member plugin listed by a grouped repository.
@@ -220,7 +223,7 @@ fn git(args: &[&str], cwd: Option<&Path>) -> Result<String, PluginError> {
     Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
 }
 
-fn install_root_name() -> String {
+pub(crate) fn install_root_name() -> String {
     let pid = std::process::id();
     let nanos = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -300,7 +303,7 @@ fn load_group_members(
     Ok(members)
 }
 
-struct StagingCleanup(PathBuf);
+pub(crate) struct StagingCleanup(pub(crate) PathBuf);
 impl Drop for StagingCleanup {
     fn drop(&mut self) {
         let _ = fs::remove_dir_all(&self.0);
@@ -309,15 +312,14 @@ impl Drop for StagingCleanup {
 
 /// A cloned repository staging directory ready for one or more member builds.
 pub struct ClonedRepo {
-    plugins_dir: PathBuf,
-    clone_dir: PathBuf,
-    stage_root: PathBuf,
-    repo: String,
-    source_key: String,
-    rev: Option<String>,
-    commit: String,
-    short_commit: String,
-    manifest: RepoManifestInfo,
+    pub(crate) plugins_dir: PathBuf,
+    pub(crate) clone_dir: PathBuf,
+    pub(crate) stage_root: PathBuf,
+    pub(crate) repo: String,
+    pub(crate) rev: Option<String>,
+    pub(crate) commit: String,
+    pub(crate) short_commit: String,
+    pub(crate) manifest: RepoManifestInfo,
     _cleanup: StagingCleanup,
 }
 
@@ -369,7 +371,6 @@ pub fn clone_plugin_repo(
         }
     }
     let repo = resolve_repo_spec(&raw_repo)?;
-    let source_key = normalize_source(&repo);
     let stage_root = cache_root(plugins_dir)
         .join("staging")
         .join(install_root_name());
@@ -414,7 +415,6 @@ pub fn clone_plugin_repo(
         clone_dir,
         stage_root,
         repo,
-        source_key,
         rev,
         commit,
         short_commit,
@@ -740,6 +740,51 @@ pub fn install_cloned_plugin(
         copy_file(&lock_src, &install_stage.join("Cargo.lock"))?;
     }
 
+    let prebuilt = None;
+    let outcome = commit_staged_install(
+        plugins_dir,
+        manifest,
+        &cloned.repo,
+        member_path,
+        cloned.rev.as_deref(),
+        &cloned.commit,
+        install_stage,
+        &artifact_name,
+        &artifact_sha,
+        assets,
+        build_meta,
+        prebuilt,
+        opts,
+    )?;
+    let _ = writeln!(
+        log_file,
+        "installed {} {} commit {}",
+        manifest.id, manifest.version, cloned.commit
+    );
+    Ok(outcome)
+}
+
+/// Commit an already staged install directory (`plugin.<ext>`, `lib/`,
+/// `manifest.json`, `build.json`) into the registry, preserving the existing
+/// conflict/idempotency/replace/rollback semantics for all install paths.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn commit_staged_install(
+    plugins_dir: &Path,
+    manifest: &PluginManifest,
+    source: &str,
+    source_path: Option<&str>,
+    requested_ref: Option<&str>,
+    commit: &str,
+    install_stage: PathBuf,
+    artifact_name: &str,
+    artifact_sha: &str,
+    assets: Vec<AssetRecord>,
+    build_meta: BuildMeta,
+    prebuilt: Option<PrebuiltOrigin>,
+    opts: &InstallOptions,
+) -> Result<InstallOutcome, PluginError> {
+    let source_key = normalize_source(source);
+    let short_commit = commit[..12.min(commit.len())].to_string();
     let lock = RegistryLock::acquire(plugins_dir)?;
     let mut reg = load_registry(plugins_dir)?;
     let existing = reg.plugins.get(&manifest.id).cloned();
@@ -748,7 +793,7 @@ pub fn install_cloned_plugin(
     if let Some(existing) = &existing {
         let old_key = normalize_source(&existing.source);
         let same_source =
-            old_key == cloned.source_key && existing.source_path.as_deref() == member_path;
+            old_key == source_key && existing.source_path.as_deref() == source_path;
         if !same_source && !opts.replace {
             return Err(PluginError::new(
                 error_code::CONFLICT,
@@ -756,20 +801,23 @@ pub fn install_cloned_plugin(
                     "plugin `{}` is already installed from {}; pass --replace to replace it from {}",
                     manifest.id,
                     display_source(&existing.source, existing.source_path.as_deref()),
-                    display_source(&cloned.repo, member_path)
+                    display_source(source, source_path)
                 ),
             ));
         }
         if !same_source {
             kind = InstallKind::Replaced;
-        } else if existing.commit == cloned.commit && existing.version == manifest.version {
+        } else if existing.commit == commit
+            && existing.version == manifest.version
+            && existing.prebuilt == prebuilt
+        {
             kind = InstallKind::Idempotent;
         } else {
             kind = InstallKind::Updated;
         }
         enabled = existing.enabled;
     }
-    let version_dir = format!("{}-{}", manifest.version, cloned.short_commit);
+    let version_dir = format!("{}-{}", manifest.version, short_commit);
     let install_rel = format!("store/{}/{}", manifest.id, version_dir);
     let artifact_rel = format!("{}/{}", install_rel, artifact_name);
     let install_abs = plugins_dir.join(&install_rel);
@@ -785,17 +833,18 @@ pub fn install_cloned_plugin(
         abi: manifest.abi,
         name: manifest.name.clone(),
         description: manifest.description.clone(),
-        source: cloned.repo.clone(),
-        source_path: member_path.map(str::to_string),
-        requested_ref: cloned.rev.clone(),
-        commit: cloned.commit.clone(),
+        source: source.to_string(),
+        source_path: source_path.map(str::to_string),
+        requested_ref: requested_ref.map(str::to_string),
+        commit: commit.to_string(),
         artifact: artifact_rel.clone(),
-        artifact_sha256: artifact_sha.clone(),
+        artifact_sha256: artifact_sha.to_string(),
         assets: assets.clone(),
         install_dir: install_rel.clone(),
         installed_at: now_unix_string(),
         manifest: manifest.clone(),
         build: build_meta,
+        prebuilt: prebuilt.clone(),
         enabled,
     };
 
@@ -810,6 +859,8 @@ pub fn install_cloned_plugin(
                 && e.assets.iter().zip(&assets).all(|(a, b)| {
                     a.path == b.path && a.sha256 == b.sha256 && a.size == b.size
                 })
+                && e.build.profile == entry.build.profile
+                && e.build.target == entry.build.target
                 && crate::registry::verify_entry(plugins_dir, e).is_ok()
         })
     {
@@ -874,19 +925,15 @@ pub fn install_cloned_plugin(
     }
     let _ = gc_store(plugins_dir, &reg);
     drop(lock);
-    let _ = writeln!(
-        log_file,
-        "installed {} {} commit {}",
-        manifest.id, manifest.version, cloned.commit
-    );
 
     Ok(InstallOutcome {
         id: manifest.id.clone(),
         version: manifest.version.clone(),
-        commit: cloned.commit.clone(),
+        commit: commit.to_string(),
         kind,
-        source: cloned.repo.clone(),
-        source_path: member_path.map(str::to_string),
+        source: source.to_string(),
+        source_path: source_path.map(str::to_string),
+        prebuilt,
     })
 }
 
@@ -897,10 +944,26 @@ pub fn install_plugin(
     opts: &InstallOptions,
     events: &mut dyn FnMut(InstallEvent),
 ) -> Result<InstallOutcome, PluginError> {
+    if opts.prebuilt {
+        if let Some(archive) = crate::prebuilt::local_prebuilt_archive(&opts.repo)? {
+            return crate::prebuilt::install_offline_prebuilt_archive(
+                plugins_dir,
+                &archive,
+                opts,
+                events,
+            );
+        }
+    }
     let cloned = clone_plugin_repo(plugins_dir, opts, events)?;
     match cloned.manifest().clone() {
         RepoManifestInfo::Plugin(manifest) => {
-            install_cloned_plugin(&cloned, None, &manifest, opts, events)
+            if opts.prebuilt {
+                crate::prebuilt::install_cloned_plugin_prebuilt(
+                    &cloned, None, &manifest, opts, events,
+                )
+            } else {
+                install_cloned_plugin(&cloned, None, &manifest, opts, events)
+            }
         }
         RepoManifestInfo::Group { .. } => Err(PluginError::new(
             error_code::INVALID_REQUEST,
@@ -916,7 +979,7 @@ fn is_dylib(path: &Path) -> bool {
     )
 }
 
-fn wildcard_match(pattern: &str, text: &str) -> bool {
+pub(crate) fn wildcard_match(pattern: &str, text: &str) -> bool {
     let p: Vec<char> = pattern.chars().collect();
     let t: Vec<char> = text.chars().collect();
     let (mut pi, mut ti) = (0usize, 0usize);
@@ -1052,7 +1115,7 @@ fn copy_file(src: &Path, dst: &Path) -> Result<(), PluginError> {
     })
 }
 
-fn move_dir(src: &Path, dst: &Path) -> Result<(), PluginError> {
+pub(crate) fn move_dir(src: &Path, dst: &Path) -> Result<(), PluginError> {
     if let Some(parent) = dst.parent() {
         fs::create_dir_all(parent)
             .map_err(|e| PluginError::new(error_code::PLUGIN_FAULT, format!("create dir: {e}")))?;
@@ -1084,7 +1147,7 @@ fn copy_dir_recursive(src: &Path, dst: &Path) -> Result<(), PluginError> {
     Ok(())
 }
 
-fn verify_descriptor(path: &Path, manifest: &PluginManifest) -> Result<(), PluginError> {
+pub(crate) fn verify_descriptor(path: &Path, manifest: &PluginManifest) -> Result<(), PluginError> {
     unsafe {
         let lib = libloading::Library::new(path).map_err(|e| {
             PluginError::new(
@@ -1158,13 +1221,8 @@ fn verify_descriptor(path: &Path, manifest: &PluginManifest) -> Result<(), Plugi
     Ok(())
 }
 
-fn host_target_triple() -> String {
-    std::env::var("TARPI_TARGET_TRIPLE").ok().or_else(|| {
-        let out = Command::new("rustc").arg("-vV").output().ok()?;
-        let text = String::from_utf8_lossy(&out.stdout);
-        text.lines()
-            .find_map(|l| l.strip_prefix("host: ").map(|s| s.trim().to_string()))
-    }).unwrap_or_else(|| format!("{}-{}", std::env::consts::OS, std::env::consts::ARCH))
+pub fn host_target_triple() -> String {
+    crate::prebuilt::host_target_triple()
 }
 
 /// Remove a plugin entry and artifact; keep data unless `purge`.
@@ -1415,6 +1473,7 @@ pub extern "C" fn tarpi_plugin_v1() -> *const PluginDescriptor {{ &DESC }}
                 rev: None,
                 disabled,
                 replace,
+                prebuilt: false,
             },
             &mut |_| {},
         )
@@ -1485,6 +1544,7 @@ pub extern "C" fn tarpi_plugin_v1() -> *const PluginDescriptor {{ &DESC }}
             rev: None,
             disabled: false,
             replace: false,
+            prebuilt: false,
         };
         // The plain single-plugin API refuses groups with guidance.
         let err = install_plugin(&plugins, &opts, &mut |_| {}).unwrap_err();

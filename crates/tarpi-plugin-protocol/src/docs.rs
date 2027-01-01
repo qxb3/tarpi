@@ -101,7 +101,8 @@ pub fn types_md() -> String {
 ## Manifest and registry\n\n\
 `ManifestFile {{ plugin }}` -> `PluginManifest {{ id, name, version, abi, description, crate, requires, assets }}`. \
 A repository root may instead declare `[group]` with `PluginGroupManifest {{ name, description, paths }}`.\n\n\
-`PluginRegistry {{ enabled, plugins }}` -> `InstalledPlugin {{ id, version, abi, name, description, source, source_path, requested_ref, commit, artifact, artifact_sha256, assets, install_dir, installed_at, manifest, build, enabled }}`.\n\n\
+`PluginRegistry {{ enabled, plugins }}` -> `InstalledPlugin {{ id, version, abi, name, description, source, source_path, requested_ref, commit, artifact, artifact_sha256, assets, install_dir, installed_at, manifest, build, prebuilt, enabled }}`.\n\n\
+`PrebuiltMetadata {{ schema, source_commit, plugins }}` -> `PrebuiltPluginEntry {{ version, abi, artifacts }}` -> `PrebuiltArtifact {{ file, sha256, size, abi_minor, sdk_tag, manifest_sha256 }}`; `ArchiveBuildMeta {{ source_commit, target, abi_minor, sdk_tag, built_at }}`; `PrebuiltOrigin {{ release_tag, target, archive, archive_sha256, sdk_tag, abi_minor, source_commit, offline }}`.\n\n\
 `AssetRecord {{ path, sha256, size }}`; `BuildMeta {{ target, profile, cargo_version, rustc_version, built_at, log_path, cargo_lock }}`; `Health`.\n\n\
 ## Dispatch and replies\n\n\
 `CallContext {{ plugin_id, mode, surface, headless }}`; `InitRequest {{ plugin_id, plugin_dir, host_abi_minor }}`; \

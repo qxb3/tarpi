@@ -4,7 +4,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 ROOT="$(pwd)"
 TMP="$(mktemp -d "${TMPDIR:-/tmp}/tarpi-plugin-e2e.XXXXXX")"
-trap 'rm -rf "$TMP"' EXIT
+trap 'kill "${PREBUILT_HTTP_PID:-}" 2>/dev/null || true; rm -rf "$TMP"' EXIT
 
 if [[ -n "${TARPI_BIN:-}" ]]; then BIN="$TARPI_BIN"; else
   cargo build -q
@@ -142,6 +142,163 @@ PYGT
 XDG_CONFIG_HOME="$GROUP_XDG" "$BIN" plugin list | grep -q "group-src#plugin2" || fail "interactive group selection did not install plugin2"
 XDG_CONFIG_HOME="$GROUP_XDG" "$BIN" plugin list | grep -q "group-src#plugin1" && fail "interactive group selection installed toggled-off plugin1"
 pass "grouped repository CLI selection/source selectors"
+
+# --- prebuilt plugin distribution: local HTTP release, offline, no toolchain, grouped ---
+TARGET=$(XDG_CONFIG_HOME="$XDG_CONFIG_HOME" "$BIN" plugin list --json | python3 -c 'import json,sys; print(json.load(sys.stdin)["plugins"][0]["target"])')
+FIXTURE_SO=$(find "$XDG_CONFIG_HOME/tarpi/plugins/store/org.example.fixture" -name plugin.so | head -1)
+GROUP1_SO=$(find "$MEMBER_XDG/tarpi/plugins/store/org.example.group1" -name plugin.so | head -1)
+GROUP2_SO=$(find "$GROUP_XDG/tarpi/plugins/store/org.example.group2" -name plugin.so | head -1)
+RELEASE_ROOT="$TMP/prebuilt-release"
+mkdir -p "$RELEASE_ROOT"
+cat > "$TMP/pack_prebuilt.py" <<'PYPACK'
+import hashlib, io, json, os, sys, tarfile, tomllib, gzip
+release_root, tag, prefix, manifest_toml, binary, target, commit = sys.argv[1:8]
+with open(manifest_toml, "rb") as f:
+    raw = tomllib.load(f)["plugin"]
+manifest = {
+    "id": raw["id"], "name": raw["name"], "version": raw["version"],
+    "abi": raw["abi"], "description": raw.get("description", ""),
+    "crate": raw.get("crate"), "requires": raw.get("requires", []),
+    "assets": raw.get("assets", []),
+}
+manifest_bytes = (json.dumps(manifest, indent=2, sort_keys=True) + "\n").encode()
+build = {
+    "source_commit": commit, "target": target, "abi_minor": 2,
+    "sdk_tag": "plugin-sdk-v1.1.0", "built_at": "1700000000",
+}
+build_bytes = (json.dumps(build, indent=2, sort_keys=True) + "\n").encode()
+ext = "dll" if "windows" in target else ("dylib" if "darwin" in target else "so")
+archive_name = f"{prefix}-{manifest['version']}-{target}.tar.gz"
+outdir = os.path.join(release_root, tag)
+os.makedirs(outdir, exist_ok=True)
+buf = io.BytesIO()
+with gzip.GzipFile(filename="", mode="wb", fileobj=buf, mtime=0) as gz:
+    with tarfile.open(fileobj=gz, mode="w", format=tarfile.GNU_FORMAT) as tf:
+        entries = [
+            (f"plugin.{ext}", open(binary, "rb").read(), 0o755),
+            ("manifest.json", manifest_bytes, 0o644),
+            ("build.json", build_bytes, 0o644),
+        ]
+        for name, data, mode in entries:
+            ti = tarfile.TarInfo(name)
+            ti.size = len(data); ti.mtime = 0; ti.mode = mode
+            ti.uid = 0; ti.gid = 0; ti.uname = ""; ti.gname = ""
+            tf.addfile(ti, io.BytesIO(data))
+archive = buf.getvalue()
+with open(os.path.join(outdir, archive_name), "wb") as f:
+    f.write(archive)
+meta = {
+    "schema": 1,
+    "source_commit": commit,
+    "plugins": {
+        manifest["id"]: {
+            "version": manifest["version"],
+            "abi": manifest["abi"],
+            "artifacts": {
+                target: {
+                    "file": archive_name,
+                    "sha256": hashlib.sha256(archive).hexdigest(),
+                    "size": len(archive),
+                    "abi_minor": 2,
+                    "sdk_tag": "plugin-sdk-v1.1.0",
+                    "manifest_sha256": hashlib.sha256(manifest_bytes).hexdigest(),
+                }
+            },
+        }
+    },
+}
+with open(os.path.join(outdir, "prebuilt.json"), "w") as f:
+    json.dump(meta, f, indent=2, sort_keys=True)
+print(os.path.join(outdir, archive_name))
+PYPACK
+FIXTURE_COMMIT=$(git -C "$TMP/fixture-src" rev-parse HEAD)
+GROUP_COMMIT=$(git -C "$TMP/group-src" rev-parse HEAD)
+FIXTURE_ARCHIVE=$(python3 "$TMP/pack_prebuilt.py" "$RELEASE_ROOT" v0.1.0 fixture "$TMP/fixture-src/tarpi-plugin.toml" "$FIXTURE_SO" "$TARGET" "$FIXTURE_COMMIT")
+python3 "$TMP/pack_prebuilt.py" "$RELEASE_ROOT" plugin1-v0.1.0 plugin1 "$TMP/group-src/plugin1/tarpi-plugin.toml" "$GROUP1_SO" "$TARGET" "$GROUP_COMMIT" >/dev/null
+python3 "$TMP/pack_prebuilt.py" "$RELEASE_ROOT" plugin2-v0.1.0 plugin2 "$TMP/group-src/plugin2/tarpi-plugin.toml" "$GROUP2_SO" "$TARGET" "$GROUP_COMMIT" >/dev/null
+PREBUILT_PORT=$(python3 - <<'PYPORT'
+import socket
+s=socket.socket(); s.bind(('127.0.0.1',0)); print(s.getsockname()[1]); s.close()
+PYPORT
+)
+python3 -m http.server "$PREBUILT_PORT" --bind 127.0.0.1 --directory "$RELEASE_ROOT" >"$TMP/prebuilt-http.log" 2>&1 &
+PREBUILT_HTTP_PID=$!
+sleep 0.5
+PREBUILT_BASE="http://127.0.0.1:$PREBUILT_PORT"
+PREBUILT_XDG="$TMP/prebuilt-xdg"
+mkdir -p "$PREBUILT_XDG/tarpi"
+PATH="/usr/bin:/bin" XDG_CONFIG_HOME="$PREBUILT_XDG" TARPI_PREBUILT_RELEASE_BASE_URL="$PREBUILT_BASE" \
+  "$BIN" plugin add "file://$TMP/fixture-src" --prebuilt --quiet >"$TMP/prebuilt-add.out" 2>"$TMP/prebuilt-add.err"
+grep -q "prebuilt v0.1.0" "$TMP/prebuilt-add.out" || fail "remote prebuilt install output: $(cat "$TMP/prebuilt-add.out")"
+XDG_CONFIG_HOME="$PREBUILT_XDG" "$BIN" plugin list --json | python3 -c '
+import json,sys
+p=json.load(sys.stdin)["plugins"][0]
+assert p["origin"] == "prebuilt", p
+assert p["prebuilt"]["release_tag"] == "v0.1.0", p
+assert p["prebuilt"]["offline"] is False, p
+assert p["target"] == p["prebuilt"]["target"], p
+'
+out=$(PATH="/usr/bin:/bin" XDG_CONFIG_HOME="$PREBUILT_XDG" "$BIN" fixture-cli echo --text hi)
+[[ "$out" == "fixture-cli:echo:hi" ]] || fail "prebuilt plugin did not run: $out"
+# Fault quarantine applies identically to prebuilt plugins and recovers on next run.
+set +e
+FIXTURE_PANIC_HOOK=cli.dispatch.before XDG_CONFIG_HOME="$PREBUILT_XDG" "$BIN" fixture-cli echo >/dev/null 2>"$TMP/prebuilt-fault.err"
+pcode=$?
+set -e
+[[ $pcode -ne 0 ]] || fail "faulted prebuilt plugin returned success"
+grep -qi "panic\|fault" "$TMP/prebuilt-fault.err" || fail "prebuilt fault not reported"
+PATH="/usr/bin:/bin" XDG_CONFIG_HOME="$PREBUILT_XDG" "$BIN" fixture-cli echo >/dev/null || fail "prebuilt plugin did not recover on fresh process"
+pass "prebuilt remote install without cargo/rustc + run/fault quarantine"
+
+# Offline local archive install works with network server stopped/no toolchain.
+PREBUILT_OFF_XDG="$TMP/prebuilt-off-xdg"
+mkdir -p "$PREBUILT_OFF_XDG/tarpi"
+env -u TARPI_PREBUILT_RELEASE_BASE_URL PATH="/usr/bin:/bin" XDG_CONFIG_HOME="$PREBUILT_OFF_XDG" \
+  "$BIN" plugin add "$FIXTURE_ARCHIVE" --prebuilt --quiet >"$TMP/prebuilt-off.out" 2>"$TMP/prebuilt-off.err"
+grep -q "prebuilt offline" "$TMP/prebuilt-off.out" || fail "offline prebuilt output: $(cat "$TMP/prebuilt-off.out")"
+XDG_CONFIG_HOME="$PREBUILT_OFF_XDG" "$BIN" plugin list --json | python3 -c '
+import json,sys
+p=json.load(sys.stdin)["plugins"][0]
+assert p["origin"] == "prebuilt" and p["prebuilt"]["offline"] is True, p
+assert p["prebuilt"]["release_tag"] is None, p
+assert p["commit"] == "'"$FIXTURE_COMMIT"'", p
+'
+out=$(PATH="/usr/bin:/bin" XDG_CONFIG_HOME="$PREBUILT_OFF_XDG" "$BIN" fixture-cli echo --text off)
+[[ "$out" == "fixture-cli:echo:off" ]] || fail "offline prebuilt plugin did not run: $out"
+pass "offline prebuilt archive install"
+
+# Grouped repository member tags <member-dir>-v<version> with one combined metadata lookup per tag.
+PREBUILT_GROUP_XDG="$TMP/prebuilt-group-xdg"
+mkdir -p "$PREBUILT_GROUP_XDG/tarpi"
+PATH="/usr/bin:/bin" XDG_CONFIG_HOME="$PREBUILT_GROUP_XDG" TARPI_PREBUILT_RELEASE_BASE_URL="$PREBUILT_BASE" \
+  "$BIN" plugin add "file://$TMP/group-src" --all --prebuilt --quiet >"$TMP/prebuilt-group.out" 2>"$TMP/prebuilt-group.err"
+XDG_CONFIG_HOME="$PREBUILT_GROUP_XDG" "$BIN" plugin list --json | python3 -c '
+import json,sys
+ps=json.load(sys.stdin)["plugins"]
+assert len(ps)==2, ps
+tags={p["plugin"]: p["prebuilt"]["release_tag"] for p in ps}
+assert any("plugin1" in k and v=="plugin1-v0.1.0" for k,v in tags.items()), tags
+assert any("plugin2" in k and v=="plugin2-v0.1.0" for k,v in tags.items()), tags
+'
+grep -q "GET /plugin1-v0.1.0/prebuilt.json" "$TMP/prebuilt-http.log" || fail "missing grouped plugin1 metadata request"
+grep -q "GET /plugin2-v0.1.0/prebuilt.json" "$TMP/prebuilt-http.log" || fail "missing grouped plugin2 metadata request"
+pass "grouped repository prebuilt member tags + combined metadata"
+
+# Disabled gates never init/fetch prebuilt binaries; management stays available.
+REQ_BEFORE=$(wc -l < "$TMP/prebuilt-http.log")
+set +e
+FIXTURE_MARKER="$TMP/prebuilt-disabled-marker" TARPI_DISABLE_PLUGINS=1 \
+  XDG_CONFIG_HOME="$PREBUILT_XDG" "$BIN" fixture-cli echo >/dev/null 2>&1; dcode=$?
+set -e
+[[ $dcode -ne 0 ]] || fail "disabled prebuilt plugin command ran"
+[[ ! -e "$TMP/prebuilt-disabled-marker" ]] || fail "disabled prebuilt plugin init ran"
+FIXTURE_MARKER="$TMP/prebuilt-disabled-marker2" XDG_CONFIG_HOME="$PREBUILT_XDG" \
+  "$BIN" --disable-plugins fixture-cli echo >/dev/null 2>&1 || true
+[[ ! -e "$TMP/prebuilt-disabled-marker2" ]] || fail "flag-disabled prebuilt plugin init ran"
+REQ_AFTER=$(wc -l < "$TMP/prebuilt-http.log")
+[[ "$REQ_BEFORE" == "$REQ_AFTER" ]] || fail "disabled run fetched prebuilt assets ($REQ_BEFORE -> $REQ_AFTER)"
+TARPI_DISABLE_PLUGINS=1 XDG_CONFIG_HOME="$PREBUILT_XDG" "$BIN" plugin list --json | grep -q '"origin": "prebuilt"' || fail "management under disable gate"
+pass "prebuilt disable gates and management"
 
 # --- malformed wire-protocol responses ---
 cp -r tests/fixtures/malformed-plugin "$TMP/malformed-src"
@@ -367,6 +524,9 @@ wait "$SERVE_PID" 2>/dev/null || true
 grep -q "hello REDACTED server" "$CLI_XDG/tarpi/plugins/data/org.example.fixture/sync/data/a.txt" || fail "server category sync"
 grep -q '"ServerAlice"' "$CLI_XDG/tarpi/remote/127.0.0.1-$PORT/characters/alice.json" || fail "server core sync"
 grep -q "x.org.example.fixture.data" "$TMP/serve.log" || fail "server advertised category"
+if find "$CLI_XDG/tarpi/remote" \( -name registry.json -o -name '*.so' -o -name '*.dll' -o -name '*.dylib' \) | grep -q .; then
+  fail "plugin binaries or registry synced into remote"
+fi
 pass "built-in server sync with core + plugin category"
 
 # --- Git sync plugin (if sibling repo exists) ---

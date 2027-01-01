@@ -43,6 +43,7 @@ enum Mode {
 enum AddField {
     Url,
     Rev,
+    Prebuilt,
     Enabled,
 }
 
@@ -77,6 +78,7 @@ pub struct PluginsScreen {
     build_error: Option<String>,
     add_url: String,
     add_rev: String,
+    add_prebuilt: bool,
     add_enabled: bool,
     add_field: AddField,
     confirm_id: Option<String>,
@@ -114,6 +116,7 @@ impl PluginsScreen {
             build_error: None,
             add_url: String::new(),
             add_rev: String::new(),
+            add_prebuilt: false,
             add_enabled: true,
             add_field: AddField::Url,
             confirm_id: None,
@@ -402,6 +405,7 @@ impl PluginsScreen {
             },
             disabled: !self.add_enabled,
             replace: false,
+            prebuilt: self.add_prebuilt,
         };
         self.build_progress.clear();
         self.build_error = None;
@@ -411,6 +415,7 @@ impl PluginsScreen {
         self.mode = Mode::Normal;
         self.add_url.clear();
         self.add_rev.clear();
+        self.add_prebuilt = false;
         app.show_status(format!("plugin install started: {url}"), false);
         let manager = self.services.plugins.clone();
         let services = self.services.clone();
@@ -544,7 +549,7 @@ impl PluginsScreen {
                 Mode::Add => match self.add_field {
                     AddField::Url => self.add_url.push_str(&text.replace(['\r', '\n'], "")),
                     AddField::Rev => self.add_rev.push_str(&text.replace(['\r', '\n'], "")),
-                    AddField::Enabled => {}
+                    AddField::Prebuilt | AddField::Enabled => {}
                 },
                 _ => {}
             },
@@ -586,7 +591,8 @@ impl PluginsScreen {
                 KeyCode::Tab | KeyCode::Down => {
                     self.add_field = match self.add_field {
                         AddField::Url => AddField::Rev,
-                        AddField::Rev => AddField::Enabled,
+                        AddField::Rev => AddField::Prebuilt,
+                        AddField::Prebuilt => AddField::Enabled,
                         AddField::Enabled => AddField::Url,
                     };
                 }
@@ -594,15 +600,17 @@ impl PluginsScreen {
                     self.add_field = match self.add_field {
                         AddField::Url => AddField::Enabled,
                         AddField::Rev => AddField::Url,
-                        AddField::Enabled => AddField::Rev,
+                        AddField::Prebuilt => AddField::Rev,
+                        AddField::Enabled => AddField::Prebuilt,
                     };
                 }
-                KeyCode::Enter => {
-                    if self.add_field == AddField::Enabled {
-                        self.add_enabled = !self.add_enabled;
-                    } else {
-                        self.submit_add(app, inbox);
-                    }
+                KeyCode::Enter => match self.add_field {
+                    AddField::Prebuilt => self.add_prebuilt = !self.add_prebuilt,
+                    AddField::Enabled => self.add_enabled = !self.add_enabled,
+                    _ => self.submit_add(app, inbox),
+                },
+                KeyCode::Char(' ') if self.add_field == AddField::Prebuilt => {
+                    self.add_prebuilt = !self.add_prebuilt;
                 }
                 KeyCode::Char(' ') if self.add_field == AddField::Enabled => {
                     self.add_enabled = !self.add_enabled;
@@ -614,12 +622,12 @@ impl PluginsScreen {
                     AddField::Rev => {
                         self.add_rev.pop();
                     }
-                    AddField::Enabled => {}
+                    AddField::Prebuilt | AddField::Enabled => {}
                 },
                 KeyCode::Char(c) => match self.add_field {
                     AddField::Url => self.add_url.push(c),
                     AddField::Rev => self.add_rev.push(c),
-                    AddField::Enabled => {}
+                    AddField::Prebuilt | AddField::Enabled => {}
                 },
                 _ => {}
             },
@@ -789,6 +797,7 @@ impl PluginsScreen {
                 KeyCode::Char('a') => {
                     self.mode = Mode::Add;
                     self.add_field = AddField::Url;
+                    self.add_prebuilt = false;
                     self.add_enabled = true;
                 }
                 KeyCode::Char('/') => {
@@ -1194,7 +1203,10 @@ impl PluginsScreen {
             } else {
                 dim_style()
             };
-            let label = display_source(&row.entry.source, row.entry.source_path.as_deref());
+            let mut label = display_source(&row.entry.source, row.entry.source_path.as_deref());
+            if row.entry.prebuilt.is_some() {
+                label.push_str(" [prebuilt]");
+            }
             let label_style = if selected {
                 Style::default().add_modifier(Modifier::BOLD)
             } else if row.entry.enabled {
@@ -1256,6 +1268,11 @@ impl PluginsScreen {
             }
             lines.push(Line::from(""));
             lines.push(kv_line("state", &row.badge, self.badge_style(&row.badge)));
+            lines.push(kv_line(
+                "origin",
+                &format!("{}  target: {}", e.origin(), e.build.target),
+                Style::default(),
+            ));
             lines.push(kv_line("source", &e.source, Style::default()));
             if let Some(path) = &e.source_path {
                 lines.push(kv_line("plugin path", path, Style::default()));
@@ -1284,6 +1301,24 @@ impl PluginsScreen {
                     &format!("{} ({} bytes)", a.path, a.size),
                     Style::default(),
                 ));
+            }
+            if let Some(p) = &e.prebuilt {
+                let release = p.release_tag.as_deref().unwrap_or("offline");
+                lines.push(kv_line(
+                    "prebuilt",
+                    &format!(
+                        "release {release}  archive {}  sha256 {}...  sdk {}  abi minor {}{}",
+                        p.archive,
+                        p.archive_sha256.get(..12).unwrap_or(&p.archive_sha256),
+                        p.sdk_tag,
+                        p.abi_minor,
+                        if p.offline { "  offline" } else { "" }
+                    ),
+                    Style::default(),
+                ));
+                if let Some(commit) = &p.source_commit {
+                    lines.push(kv_line("prebuilt commit", commit, Style::default()));
+                }
             }
             lines.push(kv_line(
                 "installed",
@@ -1668,7 +1703,7 @@ impl PluginsScreen {
 
     fn draw_add_modal(&self, f: &mut Frame, area: Rect) {
         let width = area.width.saturating_sub(8).clamp(40, 76);
-        let height = 7.min(area.height);
+        let height = 8.min(area.height);
         let rect = centered(area, width, height);
         modal_backdrop(f, area);
         let inner = screen_panel(f, rect, "Add plugin", true);
@@ -1687,6 +1722,15 @@ impl PluginsScreen {
                 AddField::Rev,
                 "Ref (optional)",
                 self.add_rev.clone(),
+            ),
+            (
+                AddField::Prebuilt,
+                "Prebuilt",
+                if self.add_prebuilt {
+                    "[x] on".to_string()
+                } else {
+                    "[ ] off".to_string()
+                },
             ),
             (
                 AddField::Enabled,
@@ -1729,19 +1773,19 @@ impl PluginsScreen {
             let row_rect = Rect::new(inner.x, y, inner.width, 1);
             let mut button = Button::row(line).selected(selected);
             button.render(f, row_rect);
-            if selected && *field != AddField::Enabled {
+            if selected && !matches!(field, AddField::Prebuilt | AddField::Enabled) {
                 let cols = 2 + label_w + 1 + crate::ui::cols_of(value);
                 let cx = inner.x + cols.min(w.saturating_sub(1)) as u16;
                 cursor_pos = Some((cx, y));
             }
         }
-        let hint_y = inner.y + 4;
+        let hint_y = inner.y + 5;
         if hint_y < inner.y + inner.height {
             let (hint, style) = if !self.status.is_empty() && self.status_error {
                 (self.status.clone(), Style::default().fg(theme::error()))
             } else {
                 (
-                    "Tab next field \u{b7} Space toggles enabled \u{b7} Enter installs \u{b7} Esc cancels"
+                    "Tab next field \u{b7} Space toggles \u{b7} Enter installs \u{b7} Esc cancels"
                         .to_string(),
                     dim_style(),
                 )
@@ -1957,6 +2001,7 @@ mod tests {
                 assets: vec![],
             },
             build: Default::default(),
+            prebuilt: None,
             enabled: true,
         };
         let badge = s.badge_for(&entry, Health::Ok, None);
@@ -2022,6 +2067,7 @@ mod tests {
                 log_path: None,
                 cargo_lock: None,
             },
+            prebuilt: None,
             enabled: false,
         };
         let mut reg = tarpi_plugin_protocol::PluginRegistry::default();
@@ -2082,6 +2128,7 @@ mod tests {
                 assets: vec![],
             },
             build: Default::default(),
+            prebuilt: None,
             enabled: true,
         }
     }

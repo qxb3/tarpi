@@ -6,6 +6,16 @@
   bad manifests/artifacts/checksums/ABI, path traversal, failed-build atomicity,
   source/replace rules, remove/purge, lock contention, stale staging, management under
   `--disable-plugins`.
+- **Prebuilt distribution:** `prebuilt.json` schema/validation/tag derivation
+  (`v<version>`, `<member-dir>-v<version>`)/target matching/combined lookup; strict
+  archive extraction (traversal, absolute/backslash paths, symlink/hardlink, unexpected
+  entries, duplicates, count/size overflow, truncated/empty/non-gzip); archive
+  size/SHA-256 mismatch/partial download/timeout; manifest/build/descriptor/asset
+  failures; source-commit binding; offline `.tar.gz --prebuilt` install with source
+  commit and archive-SHA fallback; mixed source/prebuilt updates preserving enabled
+  state; remote install via local HTTP release-base seam; grouped member tags; no-toolchain
+  PATH test; disabled gates never fetch/load prebuilt binaries; binaries/registry never
+  synced.
 - **Safety gates:** marker init test proving zero plugin code runs under
   `--disable-plugins` and `TARPI_DISABLE_PLUGINS=1`; persisted master and per-plugin
   flags; malformed registry loads nothing; management surfaces remain usable.
@@ -39,7 +49,10 @@ scripts/plugin_bench.sh             # repeatable baseline benchmark
 
 ## Automated E2E matrix (`tests/plugin_e2e.sh`)
 
-The isolated script covers: fixture install/list; plugin CLI help/args/passthrough/exit;
+The isolated script covers: fixture install/list; prebuilt remote install via local HTTP
+release without cargo/rustc on PATH, offline archive install, grouped prebuilt member
+tags/combined metadata lookup, prebuilt disable gates/management, and sync binary/registry
+exclusions; plugin CLI help/args/passthrough/exit;
 interactive CLI TUI launch with render/event callback evidence, rapid key input +
 resize/SIGWINCH stress, Esc close and terminal restore; hook panic quarantine and worker
 panic containment; worker deadline timeout + post-timeout recovery; tampered artifact
@@ -51,6 +64,14 @@ built-in `serve` + `connect --use server` syncing core files and a plugin sync c
 with cleaning; Git plugin push/pull/status/compat alias and missing-provider guidance.
 
 Additional automated Rust suites:
+- `crates/tarpi-plugin-host` prebuilt matrix (`cargo test -p tarpi-plugin-host prebuilt`):
+  compile-time target detection, archive extraction safety (traversal/symlink/hardlink/
+  duplicate/top-level/overflow/truncated), remote + offline + grouped prebuilt install,
+  checksum/size/partial/timeout failures and cleanup, wrong target/commit/manifest/
+  descriptor/undeclared/missing-asset rejection, mixed source/prebuilt updates, remove.
+- `crates/tarpi-plugin-protocol` prebuilt tests (`cargo test -p tarpi-plugin-protocol prebuilt`):
+  metadata validation/selection, tag conventions, `build.json` and `PrebuiltOrigin`
+  validation.
 - `crates/tarpi-plugin-host` installer/security matrix (`cargo test -p tarpi-plugin-host installer_security`):
   valid install/idempotent add, disabled-state preservation on update, wrong-source
   `--replace` conflict/atomicity, failed-build rollback with staging cleanup, ABI
@@ -95,16 +116,35 @@ beyond noise; active plugin hot paths precompute chains and avoid per-frame sche
 
 ## Final verification record
 
-- `cargo test --workspace`: pass (host 1174, live-harness 21, protocol 7, SDK 3, host crate 1, sync-core 3).
-- `tests/plugin_e2e.sh`: pass (install/list, CLI, disable gates, fixture sync provider/category, Git sync/compat/guidance).
-- `cargo test --manifest-path examples/plugins/Cargo.toml`: pass (9 example plugins + starter template).
-- Built-in server + plugin category E2E: pass (now automated in `tests/plugin_e2e.sh`).
-- Plugin repos `cargo test`: all five pass; install from GitHub URLs verified for git-sync and tool-call.
-- Performance baseline and pre-plugin comparison: `docs/plugins/BENCHMARKS.md`; release
-  binary 21,573,040 bytes vs pre-plugin `9809cf2` 19,159,224 bytes, startup +0.08 ms.
-  Automated gate: `scripts/plugin_bench.sh --check` runs in CI for zero/disabled/active
-  plugin budgets (fixture plugin built/installed in isolated XDG); pre-plugin comparison
-  verified with `TARPI_BASELINE_BIN`.
+- `cargo test --workspace --locked`: pass (tarpi 1192 passed/1 ignored,
+  live-harness included, plugin SDK 5, host crate 16, protocol 13, sync-core 3;
+  includes generated-reference drift test).
+- `tests/plugin_e2e.sh`: pass including prebuilt remote install via local HTTP release
+  with cargo/rustc absent from PATH, offline `.tar.gz --prebuilt` install, grouped
+  `<member-dir>-v<version>` combined metadata lookup, prebuilt disable gates/management,
+  and assertion that plugin binaries/registry are never synced; plus existing
+  install/list, CLI/TUI, fault/timeout, corrupt registry, sync, Git provider checks.
+- Prebuilt unit matrices: `cargo test -p tarpi-plugin-host prebuilt` (16 host tests
+  including archive traversal/link/duplicate/overflow extraction, remote/offline/grouped
+  install, checksum/partial/truncated/timeout failures and cleanup, wrong
+  target/commit/manifest/descriptor/assets, mixed source/prebuilt updates) and
+  `cargo test -p tarpi-plugin-protocol prebuilt` (metadata/tag/build/origin tests) pass.
+- `cargo test --manifest-path examples/plugins/Cargo.toml`: pass (9 example plugins +
+  starter template each pass).
+- Built-in server + plugin category E2E: pass (automated in `tests/plugin_e2e.sh`).
+- Plugin repos `cargo test`: all five pass (`tarpi-git-sync` 5, `tarpi-tool-call` 3,
+  `tarpi-m2v-embed` 2, `tarpi-tract-embed` 2, `tarpi-onnx-embed` 2; GPU/bench ignored).
+- Packaging script verified locally on `tarpi-git-sync`: deterministic archive bytes
+  across repeated packaging, `verify-archive`, `collect` combined `prebuilt.json`, and
+  `validate-tag` matrix generation for `tarpi-git-sync-v0.4.0`.
+- Performance baseline: `docs/plugins/BENCHMARKS.md`; `scripts/plugin_bench.sh --check`
+  passes with fixture source install 7,914.41 ms vs prebuilt offline install 8.11 ms
+  (PATH without cargo/rustc), prebuilt active startup 3.56 ms, binary 22,072,224 bytes
+  (<= 40 MiB budget), no-plugin startup 1.87 ms.
+- `python3 tools/async_audit.py` ran: 49 pre-existing allowlist violations remain in
+  unrelated `src/` plugin/session files; the prebuilt distribution diff adds zero
+  blocking-primitive sites to production `src/` (host-side download/extraction lives in
+  `crates/tarpi-plugin-host` and is bounded/streaming).
 
 ## Interactive CLI verification
 

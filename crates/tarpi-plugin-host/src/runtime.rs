@@ -2699,6 +2699,7 @@ mod tests {
                 log_path: None,
                 cargo_lock: None,
             },
+            prebuilt: None,
             enabled: true,
         }
     }

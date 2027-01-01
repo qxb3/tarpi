@@ -250,17 +250,23 @@ All of these are plain text files you can open and edit. The [data files](docs/R
 tarpi supports native in-process Rust plugins: trusted code that can add UI layers and screens, commands, input/action hooks, prompt and generation hooks, tools, embedding runtimes, generation backends, sync providers/categories, CLI commands, and services.
 
 ```sh
-tarpi plugin add qxb3/tarpi-plugins        # checklist: tool-call, git-sync, tract/onnx/m2v embed
-tarpi plugin add qxb3/tarpi-plugins --all  # install every official plugin (streams cargo build logs)
+tarpi plugin add qxb3/tarpi-plugins        # checklist: tool-call, git-sync, tract/onnx/m2v embed (source build default)
+tarpi plugin add qxb3/tarpi-plugins --all  # install every official plugin from source (streams cargo build logs)
 tarpi plugin add qxb3/tarpi-plugins --all --quiet  # same, but silent build
-tarpi plugin list
+tarpi plugin add qxb3/tarpi-plugins --prebuilt --all  # opt-in prebuilt release archives (no cargo/rustc)
+tarpi plugin add qxb3/tarpi-plugins:tarpi-git-sync --prebuilt  # one grouped member from release assets
+tarpi plugin add ./tarpi-git-sync-v0.4.0-x86_64-unknown-linux-gnu.tar.gz --prebuilt  # offline archive
+tarpi plugin list                          # includes ORIGIN/TARGET and prebuilt health
+tarpi plugin list --json                   # additive origin/target/prebuilt metadata
 tarpi plugin disable qxb3/tarpi-plugins/tarpi-tool-call
 tarpi plugin disable --all
-tarpi --disable-plugins ...    # one plugin-free run; management still works
+tarpi --disable-plugins ...    # one plugin-free run (no load/fetch); management still works
 TARPI_DISABLE_PLUGINS=1 tarpi ...
 ```
 
-Plugins are identified by repository URL or GitHub shorthand (`owner/repo`); grouped repositories list member paths in `tarpi-plugin.toml` and `plugin add` shows a CLI checklist. Inside a chat, `/plugins` is the host-only manager (add, remove, enable/disable, master switch, settings, keybinding capture, logs, build status). Plugins live in `$XDG_CONFIG_HOME/tarpi/plugins` (or the platform local config folder), never in the synced `remote/` copy. Installing a plugin runs `cargo build` and loads native code with your full user privileges; there is no sandbox or permission prompt.
+Plugins are identified by repository URL or GitHub shorthand (`owner/repo`); grouped repositories list member paths in `tarpi-plugin.toml` and `plugin add` shows a CLI checklist. Source build is always the default; `--prebuilt` explicitly opts into release `.tar.gz` archives described by one combined `prebuilt.json` per GitHub Release (`v<version>` for single-plugin repos, `<member-dir>-v<version>` for grouped members). There is no `--source` flag and no automatic prebuilt fallback. Prebuilt installs verify the target triple, source commit, archive size/SHA-256, manifest/build metadata, descriptor, and declared `lib/` assets without needing a Rust toolchain; unsupported targets/missing entries list what is available. A local `.tar.gz` with `--prebuilt` installs offline with no clone or network.
+
+Inside a chat, `/plugins` is the host-only manager (list with origin/target and prebuilt details, add form with Prebuilt toggle, remove, enable/disable, master switch, settings, keybinding capture, logs, build status). Plugins live in `$XDG_CONFIG_HOME/tarpi/plugins` (or the platform local config folder), never in the synced `remote/` copy; binaries, prebuilt archives, caches, and `registry.json` are never synced. Installing from source runs `cargo build` (including build scripts); installing or loading prebuilt binaries also executes native code with your full user privileges; there is no sandbox or permission prompt. Checksums/source-commit binding are integrity checks, not signatures—only install plugins and release archives you trust.
 
 The base build's only embedding provider is `Api`; saved local connections remain in `embeddings.yaml` and report unavailable until their runtime plugin is enabled. The base build offers no model tools; install `tarpi-tool-call` to restore `roll_dice`, `random_choice`, `tarot_draw`, `search_chat`, `search_lorebook`, `character_info`, `get_time`, and `ask`. Git sync also requires the `tarpi-git-sync` plugin; `tarpi serve` / server `connect` stay built in and work with `--disable-plugins`.
 

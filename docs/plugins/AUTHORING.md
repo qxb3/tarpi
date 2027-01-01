@@ -107,8 +107,10 @@ export!(Hello);
 ## Build and install
 
 ```sh
-tarpi plugin add file:///absolute/path/to/my-plugin
+tarpi plugin add file:///absolute/path/to/my-plugin   # source build (default)
 tarpi plugin add owner/repo
+tarpi plugin add owner/repo --prebuilt                # release archive (no cargo/rustc)
+tarpi plugin add ./my-plugin-0.1.0-x86_64-unknown-linux-gnu.tar.gz --prebuilt  # offline
 ```
 
 `add` clones/copies the repo, pins the commit, builds release, captures the cdylib and
@@ -118,6 +120,116 @@ default; pass `--quiet` to suppress progress and build logs. Use `--disabled` to
 install without enabling, `--rev <rev>` to pin a revision, `--all` to install every
 member of a grouped repository without prompting, and `--replace` to replace a plugin
 from another source.
+
+## Prebuilt releases
+
+Source build remains the default. `--prebuilt` is explicitly opt-in; there is no
+`--source` flag and no automatic fallback between source and prebuilt installs. A
+prebuilt install never runs `cargo` or `rustc`.
+
+### Release tags and metadata
+
+- Single-plugin repository: tag `v<version>` (from `tarpi-plugin.toml` `version`).
+- Grouped repository member: tag `<member-dir>-v<version>`; nested member paths join
+  with `-` (for example `plugin-one-v0.4.0`).
+- Each GitHub Release carries one combined `prebuilt.json` asset. Artifact `file`
+  values are relative to the release download base URL
+  (`https://github.com/<owner>/<repo>/releases/download/<tag>/`), so asset sets can be
+  relocated without rewriting metadata:
+
+```json
+{
+  "schema": 1,
+  "source_commit": "<full git commit sha>",
+  "plugins": {
+    "<plugin-id>": {
+      "version": "<plugin version>",
+      "abi": 1,
+      "artifacts": {
+        "<target-triple>": {
+          "file": "<archive filename>.tar.gz",
+          "sha256": "<archive sha256>",
+          "size": 1234567,
+          "abi_minor": 2,
+          "sdk_tag": "plugin-sdk-v1.1.0",
+          "manifest_sha256": "<manifest.json sha256>"
+        }
+      }
+    }
+  }
+}
+```
+
+Installer validation: schema version, plugin id/version/ABI, exact target match,
+`source_commit` against the cloned source checkout, required fields, and archive
+SHA-256/size before extraction. Missing plugin entries or unsupported targets fail
+clearly and list the available entries/targets.
+
+### Archive contract
+
+Deterministic `.tar.gz` archive (`plugin.so|plugin.dylib|plugin.dll` matching target):
+
+```text
+plugin.<ext>
+lib/...        # resolved declared assets (same lib/ layout as source installs)
+manifest.json  # serialized PluginManifest used for this build
+build.json     # source_commit, target, abi_minor, sdk_tag, built_at
+```
+
+No `prebuilt.json` is embedded in archives. Extraction is strict: relative paths only,
+no `..`/absolute/backslash paths, no symlinks/hardlinks/special files, bounded entry
+count and uncompressed bytes, only expected top-level entries, no duplicates.
+`manifest.json` must match the source manifest, `build.json` target must equal the host
+target, `manifest_sha256` and SDK/ABI fields must match `prebuilt.json`, the descriptor
+(`tarpi_plugin_v1`) must match id/version/ABI, every declared `lib/` asset must be
+present, and undeclared `lib/` files are rejected.
+
+### Target matrix
+
+Plugins mirror tarpi's released binary targets (Android/Termux kept distinct from Linux
+GNU):
+
+- `x86_64-unknown-linux-gnu`
+- `aarch64-unknown-linux-gnu`
+- `armv7-unknown-linux-gnueabihf`
+- `x86_64-pc-windows-gnu`
+- `aarch64-linux-android`
+- `armv7-linux-androideabi`
+- `x86_64-linux-android`
+
+A plugin that cannot build a target omits it from its release metadata and documents the
+gap. Installing a missing target fails with the available target list.
+
+### Local packaging and verification (`tarpi-plugins`)
+
+The collection workflow lives in `tarpi-plugins/.github/workflows/release.yml` and uses
+`scripts/prebuilt.py`:
+
+```sh
+# Validate tag/member/version/manifest consistency and print the target matrix.
+python3 scripts/prebuilt.py validate-tag --root . --tag tarpi-git-sync-v0.4.0
+
+# Package one already-built cdylib into a deterministic archive + metadata fragment.
+python3 scripts/prebuilt.py package --root . --member tarpi-git-sync \
+  --target x86_64-unknown-linux-gnu --target-dir target \
+  --binary target/x86_64-unknown-linux-gnu/release/libtarpi_git_sync.so \
+  --source-commit "$(git rev-parse HEAD)" --built-at "$(git show -s --format=%ct HEAD)" \
+  --out-dir dist --meta-out meta/meta-dev.qxb3.tarpi-git-sync-x86_64-unknown-linux-gnu.json
+
+# Merge downloaded fragments into one prebuilt.json and verify archives.
+python3 scripts/prebuilt.py collect --input artifacts --out dist/prebuilt.json
+python3 scripts/prebuilt.py verify-archive --archive dist/<archive>.tar.gz
+
+# End-to-end offline verification with the host binary.
+tarpi plugin add dist/<archive>.tar.gz --prebuilt
+tarpi plugin list --json
+```
+
+Prebuilt installs record origin (`prebuilt` vs `source`), release tag, target, archive
+filename/SHA-256, SDK tag, ABI minor, and source commit in `registry.json` (schema
+version 2). Offline archive installs store `prebuilt.offline: true`, use
+`manifest.json`/`build.json` as provenance, and use `source_commit` when present or the
+archive SHA-256 prefix as the deterministic store key fallback.
 
 ## Rules
 

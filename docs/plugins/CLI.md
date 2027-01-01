@@ -1,5 +1,41 @@
 # Plugin CLI commands and named services
 
+## Host plugin management commands
+
+```sh
+tarpi plugin add <repo>[:<member>] [--rev <rev>] [--disabled] [--replace] [--all] [--quiet]
+tarpi plugin add <repo>[:<member>] --prebuilt [--rev <rev>] [--disabled] [--replace] [--all] [--quiet]
+tarpi plugin add <archive.tar.gz> --prebuilt [--disabled] [--replace] [--quiet]
+tarpi plugin list [--json]          # alias: ls
+tarpi plugin remove <repo> [--purge]
+tarpi plugin enable <repo>          # or --all
+tarpi plugin disable <repo>         # or --all
+```
+
+`add` defaults to a source build. `--prebuilt` opts into release archive installation from
+the combined `prebuilt.json` asset on the matching release (`v<version>` single plugin,
+`<member-dir>-v<version>` grouped member); passing a local `.tar.gz` with `--prebuilt`
+installs offline with no clone/network. There is no `--source` flag and no automatic
+source/prebuilt fallback. Unsupported targets and missing entries report available
+targets/entries. `plugin add` output lines append `(prebuilt <tag|offline>, target
+<triple>)` for prebuilt installs. `--quiet` suppresses progress/build logs but preserves
+the stdout summary. `--all` is incompatible with an offline archive; `--rev` is
+incompatible with offline archives.
+
+`plugin list` displays origin/target columns (`source` vs `prebuilt`) and health.
+`plugin list --json` exposes additive fields per plugin: `origin`, `target`, `prebuilt`
+(object with `release_tag`, `target`, `archive`, `archive_sha256`, `sdk_tag`,
+`abi_minor`, `source_commit`, `offline`; absent/null for source builds), and `build`.
+`/plugins` shows `[prebuilt]` in the list and origin/target/prebuilt details (release,
+archive, checksum prefix, SDK/ABI, source commit, offline) in the detail pane; its add
+form includes a Prebuilt toggle.
+
+Management commands work while plugins are disabled (`--disable-plugins`,
+`TARPI_DISABLE_PLUGINS=1`, persisted master switch) and never load plugin code. Disabled
+runs never load/fetch prebuilt binaries; binaries, archives, caches, and `registry.json`
+remain local-only and are never synced.
+
+
 ## Plugin commands
 
 Plugins register top-level commands with `CliCommandRegistration` (name, aliases, summary,

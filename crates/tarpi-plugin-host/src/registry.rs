@@ -105,6 +105,23 @@ pub fn load_registry(plugins_dir: &Path) -> Result<PluginRegistry, PluginError> 
                 )
             })?;
         }
+        if let Some(prebuilt) = &entry.prebuilt {
+            prebuilt.validate().map_err(|e| {
+                PluginError::new(
+                    error_code::MALFORMED_REGISTRY,
+                    format!("registry entry `{id}` has invalid prebuilt metadata: {}", e.message),
+                )
+            })?;
+            if !prebuilt.target.is_empty() && prebuilt.target != entry.build.target {
+                return Err(PluginError::new(
+                    error_code::MALFORMED_REGISTRY,
+                    format!(
+                        "registry entry `{id}` prebuilt target `{}` does not match build target `{}`",
+                        prebuilt.target, entry.build.target
+                    ),
+                ));
+            }
+        }
         for asset in &entry.assets {
             validate_relative_path(&asset.path).map_err(|e| {
                 PluginError::new(

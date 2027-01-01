@@ -11,6 +11,32 @@ plugin" model: plugin authors are trusted as much as the tarpi binary itself.
 The C ABI and JSON protocol are a compatibility and safety boundary (memory ownership,
 error containment, ABI negotiation), not a security boundary.
 
+## Prebuilt release assets
+
+Prebuilt `.tar.gz` binaries are trusted native code exactly like source builds: installing
+or loading one is the same trust decision as running a local binary, and tarpi does not
+implement signatures, a sandbox, or permission prompts for them. `prebuilt.json` and
+release assets are fetched from the plugin repository's GitHub Release (or a local
+offline archive the user names). The installer verifies the metadata schema, plugin
+id/version/ABI, exact host target, `source_commit` against the cloned source checkout,
+archive size/SHA-256, `manifest.json` and `manifest_sha256`, `build.json` target/SDK/ABI
+and source commit, the `tarpi_plugin_v1` descriptor, and declared `lib/` assets before
+committing atomically.
+
+Checksums and the `source_commit` binding provide integrity/consistency checks: they
+detect truncated/tampered downloads and metadata/archive mismatches against the metadata
+and source commit. They are **not** cryptographic signatures or publisher attestations;
+an attacker who controls the release/tag/repository can publish matching metadata.
+Verify the repository/release source, compare the commit if needed, or build from source
+when stronger provenance is required. There is no auto-prebuilt fallback: only explicit
+`--prebuilt` installs prebuilt binaries.
+
+Prebuilt binaries, downloaded archives, staging caches, and `registry.json` stay under
+the local config root and are never synced. `--disable-plugins`, `TARPI_DISABLE_PLUGINS`,
+the persisted master switch, and per-plugin flags guarantee zero prebuilt binary
+load/open/init/callback and no prebuilt fetch during disabled runs; management commands
+and `/plugins` still work.
+
 ## Host-only surfaces
 
 The following are host-only and cannot be hooked, replaced, or drawn over by plugins:

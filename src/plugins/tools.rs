@@ -514,7 +514,7 @@ mod host_plugin_tests {
             Some(path) => format!("file://{path}"),
             None => "https://github.com/qxb3/tarpi-plugins".to_string(),
         };
-        let opts = InstallOptions { repo, rev: None, disabled: false, replace: false };
+        let opts = InstallOptions { repo, rev: None, disabled: false, replace: false, prebuilt: false };
         let cloned = clone_plugin_repo(&plugins_dir, &opts, &mut |_| {})
             .expect("clone tarpi-plugins collection");
         let members = match cloned.manifest() {
