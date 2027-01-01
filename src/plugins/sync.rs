@@ -617,17 +617,40 @@ fn scan_local(
         command_hist: scope.command_hist,
     };
     let mut scanner = crate::mirror::Scanner::new(root.to_path_buf(), core_scope);
-    let mut entries: Vec<Entry> = scanner
-        .scan()
-        .into_iter()
-        .map(|e| Entry {
-            path: e.path,
-            size: e.size,
-            mtime: e.mtime as i64,
-            hash: e.hash,
-        })
-        .collect();
+    let scanned_entries = scanner.scan();
     let mut unreadable = scanner.unreadable();
+    let mut entries: Vec<Entry> = Vec::new();
+    for scanned in scanned_entries {
+        let mut size = scanned.size;
+        let mut hash = scanned.hash;
+        // Core files can have a different shared view from their local bytes
+        // (`config.yaml` hides the local `sync:` block; API/embedding files
+        // hide keys and device-local model fields). The provider and base
+        // state hold hashes of that shared view, so the local scan must hash
+        // the same bytes; otherwise these files look changed every round and
+        // pulls are rejected by the post-list change guard.
+        if scanned.path == "config.yaml"
+            || crate::mirror::is_sync_cleaned_file(&scanned.path, clean_api)
+        {
+            match std::fs::read(root.join(&scanned.path)) {
+                Ok(raw) => {
+                    let cleaned = cleaned_bytes(rt, cats, &scanned.path, &raw, clean_api);
+                    size = cleaned.len() as u64;
+                    hash = tarpi_sync_core::hash_bytes(&cleaned);
+                }
+                Err(_) => {
+                    unreadable.push(scanned.path);
+                    continue;
+                }
+            }
+        }
+        entries.push(Entry {
+            path: scanned.path,
+            size,
+            mtime: scanned.mtime as i64,
+            hash,
+        });
+    }
     for cat in cats {
         if cat.is_settings {
             let p = cat.root.join("settings.json");
@@ -2185,4 +2208,62 @@ mod tests {
         // A device without the block takes the shared file as-is.
         assert_eq!(merge_config_sync_bytes(None, remote_newer), remote_newer.to_vec());
     }
+    #[test]
+    fn local_scan_hashes_the_shared_view_of_cleaned_core_files() {
+        let dir = std::env::temp_dir().join(format!(
+            "tarpi-plugin-sync-scan-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let config =
+            b"chars_per_token: 3.2\nsync:\n  use: git\n  git:\n    remote: file:///r.git\n";
+        let api = b"active: x\nconnections:\n- name: x\n  kind: chat\n  url: http://x\n  api_key: secret\n";
+        let embeddings = b"connections:\n- id: c1\n  name: Local\n  model_path: /home/me/model.onnx\n  onnx_device: gpu\n";
+        std::fs::write(dir.join("config.yaml"), config).unwrap();
+        std::fs::write(dir.join("api.yaml"), api).unwrap();
+        std::fs::write(dir.join("embeddings.yaml"), embeddings).unwrap();
+
+        let scope = Scope {
+            config: true,
+            api: true,
+            system: true,
+            ..Scope::default()
+        };
+        let services =
+            crate::services::Services::new_at(crate::config::StorageRoot::for_root(dir.clone()))
+                .unwrap();
+        let mut rt = SyncRuntime::locked(&services);
+        let (map, unreadable) = scan_local(&mut rt, &dir, &scope, &[], true);
+        assert!(unreadable.is_empty(), "{unreadable:?}");
+
+        let expected = [
+            ("config.yaml", config_without_sync_bytes(config)),
+            (
+                "api.yaml",
+                crate::mirror::clean_sync_bytes("api.yaml", api, true),
+            ),
+            (
+                "embeddings.yaml",
+                crate::mirror::clean_sync_bytes("embeddings.yaml", embeddings, true),
+            ),
+        ];
+        for (path, cleaned) in expected {
+            let entry = map.get(path).unwrap_or_else(|| panic!("missing {path}"));
+            assert_eq!(entry.hash, crate::mirror::hash_bytes(&cleaned), "{path}");
+            assert_eq!(entry.size, cleaned.len() as u64, "{path}");
+            assert!(
+                local_matches_scan(
+                    &mut rt,
+                    &[],
+                    path,
+                    &dir.join(path),
+                    Some(&entry.hash),
+                    true,
+                ),
+                "{path} must match the scan hash so pulls are not rejected"
+            );
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
 }

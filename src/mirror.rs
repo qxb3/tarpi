@@ -315,16 +315,67 @@ pub fn clean_api_keys_bytes(bytes: &[u8]) -> Vec<u8> {
         .unwrap_or_else(|_| redact_unparseable_api_keys(bytes))
 }
 
+/// `config.yaml` can be synced, but a device's own `sync:` provider block is
+/// machine-local: the shared copy never contains or replaces it.
+pub fn config_without_sync_bytes(bytes: &[u8]) -> Vec<u8> {
+    let text = match std::str::from_utf8(bytes) {
+        Ok(t) => t,
+        Err(_) => return bytes.to_vec(),
+    };
+    let Ok(mut value) = serde_yaml::from_str::<serde_yaml::Value>(text) else {
+        return bytes.to_vec();
+    };
+    if let serde_yaml::Value::Mapping(map) = &mut value {
+        map.remove(serde_yaml::Value::String("sync".to_string()));
+        if let Ok(out) = serde_yaml::to_string(&value) {
+            return out.into_bytes();
+        }
+    }
+    bytes.to_vec()
+}
+
+/// Put this device's local `sync:` block back into a pulled shared config.
+pub fn merge_config_sync_bytes(local: Option<&[u8]>, remote: &[u8]) -> Vec<u8> {
+    let local_sync = local
+        .and_then(|b| std::str::from_utf8(b).ok())
+        .and_then(|t| serde_yaml::from_str::<serde_yaml::Value>(t).ok())
+        .and_then(|v| match v {
+            serde_yaml::Value::Mapping(map) => {
+                map.get(serde_yaml::Value::String("sync".to_string())).cloned()
+            }
+            _ => None,
+        });
+    let Some(sync) = local_sync else {
+        return remote.to_vec();
+    };
+    let Ok(mut value) =
+        serde_yaml::from_str::<serde_yaml::Value>(std::str::from_utf8(remote).unwrap_or(""))
+    else {
+        return remote.to_vec();
+    };
+    if let serde_yaml::Value::Mapping(map) = &mut value {
+        map.insert(serde_yaml::Value::String("sync".to_string()), sync);
+        if let Ok(out) = serde_yaml::to_string(&value) {
+            return out.into_bytes();
+        }
+    }
+    remote.to_vec()
+}
+
 /// Whether `rel` has a sync view different from its local bytes.
+/// `config.yaml` always strips the device-local `sync:` block,
 /// `embeddings.yaml` always strips device-local model paths and device choice;
 /// API keys are also stripped when `clean_api_keys` is on.
 pub fn is_sync_cleaned_file(rel: &str, clean_api_keys: bool) -> bool {
-    rel == "embeddings.yaml" || (clean_api_keys && is_api_key_file(rel))
+    rel == "config.yaml"
+        || rel == "embeddings.yaml"
+        || (clean_api_keys && is_api_key_file(rel))
 }
 
 /// Cleaned bytes for a shared file, used for syncing, hashing and upload.
 pub fn clean_sync_bytes(rel: &str, bytes: &[u8], clean_api_keys: bool) -> Vec<u8> {
     match rel {
+        "config.yaml" => config_without_sync_bytes(bytes),
         "embeddings.yaml" => clean_embeddings_bytes(bytes, clean_api_keys),
         "api.yaml" if clean_api_keys => clean_api_keys_bytes(bytes),
         _ => bytes.to_vec(),
@@ -339,6 +390,7 @@ pub fn merge_sync_bytes(
     clean_api_keys: bool,
 ) -> Vec<u8> {
     match rel {
+        "config.yaml" => merge_config_sync_bytes(local, remote),
         "embeddings.yaml" => merge_embeddings_bytes(local, remote, clean_api_keys),
         "api.yaml" if clean_api_keys => merge_api_keys(local, remote),
         _ => remote.to_vec(),
@@ -2008,4 +2060,19 @@ mod tests {
         }
         let _ = std::fs::remove_dir_all(&root);
     }
+    #[test]
+    fn config_sync_keeps_each_devices_sync_block_local() {
+        let local = b"chars_per_token: 3.2\nsync:\n  use: git\n  git:\n    remote: file:///local.git\n";
+        let shared = clean_sync_bytes("config.yaml", local, true);
+        let text = String::from_utf8(shared.clone()).unwrap();
+        assert!(!text.contains("sync:"), "{text}");
+        assert!(text.contains("chars_per_token"), "{text}");
+        let remote = b"chars_per_token: 4.5\n";
+        let merged = merge_sync_bytes("config.yaml", Some(local), remote, true);
+        let text = String::from_utf8(merged).unwrap();
+        assert!(text.contains("chars_per_token: 4.5"), "{text}");
+        assert!(text.contains("file:///local.git"), "{text}");
+        assert!(is_sync_cleaned_file("config.yaml", false));
+    }
+
 }
