@@ -1153,7 +1153,7 @@ pub extern "C" fn tarpi_plugin_v1() -> *const PluginDescriptor {{ &DESC }}
         fs::write(dir.join("src/lib.rs"), raw_lib(id, version)).unwrap();
         let target = base.join("build-target");
         let out = Command::new("cargo")
-            .args(["build", "--release", "--offline"])
+            .args(["build", "--release"])
             .current_dir(&dir)
             .env("CARGO_TARGET_DIR", &target)
             .output()
@@ -1351,10 +1351,29 @@ pub extern "C" fn tarpi_plugin_v1() -> *const PluginDescriptor {{ &DESC }}
                     match listener.accept() {
                         Ok((mut stream, _)) => {
                             c2.fetch_add(1, Ordering::SeqCst);
+                            // Accepted sockets can inherit nonblocking mode on
+                            // some platforms; force blocking reads and read the
+                            // full request headers before parsing.
+                            let _ = stream.set_nonblocking(false);
                             let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
-                            let mut buf = [0u8; 4096];
-                            let n = stream.read(&mut buf).unwrap_or(0);
-                            let req = String::from_utf8_lossy(&buf[..n]);
+                            let mut buf = Vec::new();
+                            let mut chunk = [0u8; 4096];
+                            loop {
+                                match stream.read(&mut chunk) {
+                                    Ok(0) => break,
+                                    Ok(n) => {
+                                        buf.extend_from_slice(&chunk[..n]);
+                                        if buf.windows(4).any(|w| w == b"\r\n\r\n")
+                                            || buf.len() >= 16 * 1024
+                                        {
+                                            break;
+                                        }
+                                    }
+                                    Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+                                    Err(_) => break,
+                                }
+                            }
+                            let req = String::from_utf8_lossy(&buf);
                             let path = req
                                 .lines()
                                 .next()
@@ -1746,7 +1765,7 @@ pub extern "C" fn tarpi_plugin_v1() -> *const PluginDescriptor {{ &DESC }}
                 String::from_utf8_lossy(&out.stderr)
             );
         };
-        git_repo(&["tag", "-a", &tag, "-m", &tag]);
+        git_repo(&["tag", &tag]);
         fs::write(repo.join("README.extra"), b"post-release docs commit").unwrap();
         git_repo(&["add", "-A"]);
         git_repo(&["-c", "user.email=t@e", "-c", "user.name=T", "commit", "-qm", "post-release"]);
