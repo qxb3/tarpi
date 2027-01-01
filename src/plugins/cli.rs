@@ -746,10 +746,54 @@ fn wrap_checklist_line(line: &str, width: usize) -> Vec<String> {
         .collect()
 }
 
-fn draw_checklist(
+/// Whether raw ANSI cursor control is usable on this terminal. On Windows
+/// this also enables virtual-terminal processing for the output console;
+/// without it the checklist's cursor-up/clear redraws would print literal
+/// escape text and every selection update would append a new screen instead
+/// of re-rendering in place.
+fn ansi_terminal() -> bool {
+    #[cfg(windows)]
+    {
+        crossterm::ansi_support::supports_ansi()
+    }
+    #[cfg(not(windows))]
+    {
+        true
+    }
+}
+
+fn redraw_previous(out: &mut dyn Write, previous: usize, ansi: bool) -> Result<(), String> {
+    if ansi {
+        write!(out, "\x1b[{}A\r\x1b[J", previous).map_err(|e| e.to_string())
+    } else {
+        #[cfg(windows)]
+        {
+            // Legacy Windows consoles: crossterm runs these through WinAPI
+            // when ANSI support is unavailable.
+            let mut io = std::io::stdout();
+            crossterm::execute!(io, crossterm::cursor::MoveUp(previous.min(u16::MAX as usize) as u16))
+                .and_then(|_| crossterm::execute!(io, crossterm::cursor::MoveToColumn(0)))
+                .and_then(|_| {
+                    crossterm::execute!(
+                        io,
+                        crossterm::terminal::Clear(crossterm::terminal::ClearType::FromCursorDown)
+                    )
+                })
+                .map_err(|e| e.to_string())
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = (out, previous);
+            Ok(())
+        }
+    }
+}
+
+fn draw_checklist_mode(
     out: &mut dyn Write,
     lines: &[String],
     previous: &mut usize,
+    ansi: bool,
 ) -> Result<(), String> {
     let cols = crossterm::terminal::size()
         .ok()
@@ -764,7 +808,7 @@ fn draw_checklist(
         .flat_map(|line| wrap_checklist_line(line, width))
         .collect();
     if *previous > 0 {
-        write!(out, "\x1b[{}A\r\x1b[J", *previous).map_err(|e| e.to_string())?;
+        redraw_previous(out, *previous, ansi)?;
     }
     for row in &rows {
         // Raw mode disables newline-to-carriage-return translation, so reset
@@ -775,9 +819,17 @@ fn draw_checklist(
     out.flush().map_err(|e| e.to_string())
 }
 
-fn clear_checklist(out: &mut dyn Write, previous: &mut usize) {
+fn draw_checklist(
+    out: &mut dyn Write,
+    lines: &[String],
+    previous: &mut usize,
+) -> Result<(), String> {
+    draw_checklist_mode(out, lines, previous, true)
+}
+
+fn clear_checklist_mode(out: &mut dyn Write, previous: &mut usize, ansi: bool) {
     if *previous > 0 {
-        let _ = write!(out, "\x1b[{}A\r\x1b[J", *previous);
+        let _ = redraw_previous(out, *previous, ansi);
         let _ = out.flush();
         *previous = 0;
     }
@@ -785,21 +837,32 @@ fn clear_checklist(out: &mut dyn Write, previous: &mut usize) {
 
 struct RawModeGuard {
     active: bool,
+    ansi: bool,
 }
 
 impl RawModeGuard {
-    fn enter(out: &mut dyn Write) -> Result<Self, String> {
+    fn enter(out: &mut dyn Write, ansi: bool) -> Result<Self, String> {
         crossterm::terminal::enable_raw_mode()
             .map_err(|e| format!("enable terminal raw mode: {e}"))?;
-        let _ = write!(out, "\x1b[?25l");
-        let _ = out.flush();
-        Ok(Self { active: true })
+        if ansi {
+            let _ = write!(out, "\x1b[?25l");
+            let _ = out.flush();
+        } else {
+            #[cfg(windows)]
+            let _ = crossterm::execute!(std::io::stdout(), crossterm::cursor::Hide);
+        }
+        Ok(Self { active: true, ansi })
     }
 
     fn leave(&mut self, out: &mut dyn Write) {
         if self.active {
-            let _ = write!(out, "\x1b[?25h");
-            let _ = out.flush();
+            if self.ansi {
+                let _ = write!(out, "\x1b[?25h");
+                let _ = out.flush();
+            } else {
+                #[cfg(windows)]
+                let _ = crossterm::execute!(std::io::stdout(), crossterm::cursor::Show);
+            }
             let _ = crossterm::terminal::disable_raw_mode();
             self.active = false;
         }
@@ -885,8 +948,11 @@ fn select_group_members(
         return Ok(Some(Vec::new()));
     }
     let tty = std::io::stdin().is_terminal() && std::io::stdout().is_terminal();
+    // Only a real terminal needs the Windows ANSI probe; piped input keeps
+    // the byte-for-byte checklist output existing scripts expect.
+    let ansi = !tty || ansi_terminal();
     let mut raw = if tty {
-        Some(RawModeGuard::enter(out).map_err(invalid)?)
+        Some(RawModeGuard::enter(out, ansi).map_err(invalid)?)
     } else {
         None
     };
@@ -894,7 +960,7 @@ fn select_group_members(
     let mut previous = 0usize;
     let result: Result<Option<Vec<usize>>, String> = (|| loop {
         let lines = selector_lines(title, members, &checklist);
-        draw_checklist(out, &lines, &mut previous)?;
+        draw_checklist_mode(out, &lines, &mut previous, ansi)?;
         let key = if tty {
             read_tty_key()?
         } else {
@@ -907,7 +973,7 @@ fn select_group_members(
     if let Some(raw) = raw.as_mut() {
         raw.leave(out);
     }
-    clear_checklist(out, &mut previous);
+    clear_checklist_mode(out, &mut previous, ansi);
     result.map_err(|e| PluginError::new("plugin_error", e))
 }
 
@@ -1003,6 +1069,23 @@ mod tests {
         assert_eq!(
             String::from_utf8(out).unwrap(),
             "\rSelect:\n\r> [x] one\n\r  [x] two\n"
+        );
+    }
+
+    #[test]
+    fn checklist_redraw_rewinds_previous_visual_rows() {
+        let mut out = Vec::new();
+        let mut previous = 2;
+        draw_checklist(
+            &mut out,
+            &["Select:".to_string(), "> [x] one".to_string()],
+            &mut previous,
+        )
+        .unwrap();
+        assert_eq!(previous, 2);
+        assert_eq!(
+            String::from_utf8(out).unwrap(),
+            "\x1b[2A\r\x1b[J\rSelect:\n\r> [x] one\n"
         );
     }
 
