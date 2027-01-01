@@ -161,13 +161,13 @@ fn read_text_tool(prog: &str, args: &[&str]) -> Attempt {
 /// Clipboard programs worth trying for writing text, best guess first.
 fn tools() -> Vec<(&'static str, &'static [&'static str])> {
     let mut v: Vec<(&'static str, &'static [&'static str])> = Vec::new();
-    if std::env::var_os("TERMUX_VERSION").is_some() {
+    if std::env::var_os("TERMUX_VERSION").is_some() || cfg!(target_os = "android") {
         v.push(("termux-clipboard-set", &[]));
     }
-    if std::env::var_os("WAYLAND_DISPLAY").is_some() {
+    if std::env::var_os("WAYLAND_DISPLAY").is_some_and(|v| !v.is_empty()) {
         v.push(("wl-copy", &[]));
     }
-    if std::env::var_os("DISPLAY").is_some() {
+    if std::env::var_os("DISPLAY").is_some_and(|v| !v.is_empty()) {
         v.push(("xclip", &["-selection", "clipboard"]));
         v.push(("xsel", &["--clipboard", "--input"]));
     }
@@ -365,7 +365,6 @@ fn wayland_attempt() -> Attempt {
 
 fn xclip_attempt() -> Attempt {
     let mut errors = Vec::new();
-    let mut empty = false;
     match run_bounded(
         "xclip",
         &["-selection", "clipboard", "-t", "TARGETS", "-o"],
@@ -404,7 +403,7 @@ fn xclip_attempt() -> Attempt {
                 }
             }
             match run_bounded("xclip", &["-selection", "clipboard", "-o"], MAX_TEXT_BYTES) {
-                Ok(bytes) if bytes.is_empty() => empty = true,
+                Ok(bytes) if bytes.is_empty() => {}
                 Ok(bytes) => {
                     return Attempt::Data(Paste::Text(String::from_utf8_lossy(&bytes).into_owned()))
                 }
@@ -415,10 +414,10 @@ fn xclip_attempt() -> Attempt {
         Err(ToolError::Missing) => return Attempt::Missing,
         Err(e) => errors.push(describe_tool("xclip", e)),
     }
-    if empty || errors.is_empty() {
-        Attempt::Empty
-    } else {
+    if !errors.is_empty() {
         Attempt::Failed(errors.join("; "))
+    } else {
+        Attempt::Empty
     }
 }
 
@@ -438,8 +437,9 @@ const MAC_FILE_SCRIPT: &str =
 fn mac_attempt() -> Attempt {
     let mut errors = Vec::new();
     let mut empty = false;
-    // Optional helper: pngpaste writes the clipboard image to stdout.
-    match run_bounded("pngpaste", &["-"], MAX_IMAGE_BYTES) {
+    // Optional helper: pngpaste writes the clipboard image to stdout when
+    // given no output file.
+    match run_bounded("pngpaste", &[], MAX_IMAGE_BYTES) {
         Ok(bytes) if !bytes.is_empty() => {
             if let Some(p) = image_paste(bytes) {
                 return Attempt::Data(p);
@@ -466,7 +466,7 @@ fn mac_attempt() -> Attempt {
     // A file copied in Finder.
     if let Ok(bytes) = run_bounded("osascript", &["-e", MAC_FILE_SCRIPT], MAX_TEXT_BYTES) {
         let text = String::from_utf8_lossy(&bytes).trim().to_string();
-        if !text.is_empty() {
+        if !text.is_empty() && std::path::Path::new(&text).is_file() {
             return Attempt::Data(Paste::Text(text));
         }
     }
@@ -478,12 +478,12 @@ fn mac_attempt() -> Attempt {
         Err(ToolError::Missing) => {}
         Err(e) => errors.push(describe_tool("pbpaste", e)),
     }
-    if empty {
-        Attempt::Empty
-    } else if errors.is_empty() {
-        Attempt::Failed("no macOS clipboard tool found".to_string())
-    } else {
+    if !errors.is_empty() {
         Attempt::Failed(errors.join("; "))
+    } else if empty {
+        Attempt::Empty
+    } else {
+        Attempt::Failed("no macOS clipboard tool found".to_string())
     }
 }
 
@@ -574,8 +574,51 @@ fn windows_attempt() -> Attempt {
     }
 }
 
+fn decode_powershell_text(bytes: &[u8]) -> String {
+    // Windows PowerShell redirects stdout as UTF-16LE with a BOM; PowerShell
+    // Core usually emits UTF-8. Decode both, including BOM-less UTF-16LE
+    // where ASCII characters alternate with NUL bytes.
+    let utf16 = if bytes.starts_with(&[0xFF, 0xFE]) {
+        Some((&bytes[2..], true))
+    } else if bytes.starts_with(&[0xFE, 0xFF]) {
+        Some((&bytes[2..], false))
+    } else if bytes.len() >= 4 && bytes.len().is_multiple_of(2) {
+        let even_zero = bytes.iter().step_by(2).filter(|&&b| b == 0).count();
+        let odd_zero = bytes
+            .iter()
+            .skip(1)
+            .step_by(2)
+            .filter(|&&b| b == 0)
+            .count();
+        let half = bytes.len() / 2;
+        if odd_zero * 2 >= half && odd_zero > even_zero {
+            Some((bytes, true))
+        } else if even_zero * 2 >= half && even_zero > odd_zero {
+            Some((bytes, false))
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+    if let Some((body, little)) = utf16 {
+        let units: Vec<u16> = body
+            .chunks_exact(2)
+            .map(|c| {
+                if little {
+                    u16::from_le_bytes([c[0], c[1]])
+                } else {
+                    u16::from_be_bytes([c[0], c[1]])
+                }
+            })
+            .collect();
+        return String::from_utf16_lossy(&units);
+    }
+    String::from_utf8_lossy(bytes).into_owned()
+}
+
 fn parse_powershell_output(bytes: &[u8]) -> Attempt {
-    let text = String::from_utf8_lossy(bytes);
+    let text = decode_powershell_text(bytes);
     for line in text.lines() {
         let line = line.trim_start_matches('\u{feff}').trim();
         if let Some(rest) = line.strip_prefix("IMG:") {
@@ -661,6 +704,29 @@ mod tests {
             parse_powershell_output(b"IMG:!!!"),
             Attempt::Failed(_)
         ));
+    }
+
+    #[test]
+    fn powershell_output_decodes_utf16_redirect_encodings() {
+        let line = "TXT:aGVsbG8=\r\n";
+        let le: Vec<u8> = line.encode_utf16().flat_map(u16::to_le_bytes).collect();
+        match parse_powershell_output(&le) {
+            Attempt::Data(Paste::Text(s)) => assert_eq!(s, "hello"),
+            _ => panic!("expected UTF-16LE text"),
+        }
+        let mut with_bom = vec![0xFF, 0xFE];
+        with_bom.extend_from_slice(&le);
+        match parse_powershell_output(&with_bom) {
+            Attempt::Data(Paste::Text(s)) => assert_eq!(s, "hello"),
+            _ => panic!("expected BOM-prefixed UTF-16LE text"),
+        }
+        let be: Vec<u8> = line.encode_utf16().flat_map(u16::to_be_bytes).collect();
+        let mut be_bom = vec![0xFE, 0xFF];
+        be_bom.extend_from_slice(&be);
+        match parse_powershell_output(&be_bom) {
+            Attempt::Data(Paste::Text(s)) => assert_eq!(s, "hello"),
+            _ => panic!("expected UTF-16BE text"),
+        }
     }
 
     #[test]

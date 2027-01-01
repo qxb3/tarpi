@@ -343,7 +343,7 @@ impl<'a> InputBox<'a> {
         };
         let (lines, (cur_row, cur_col), starts) =
             layout_input(&view_text, app.chat_session.input.cursor, inner_w);
-        let has_attachments = app.chat_session.attachments.len() > 0;
+        let has_attachments = !app.chat_session.attachments.is_empty();
         let strip_rows = usize::from(has_attachments);
         // Editing an existing message gets a taller box, but never so tall
         // that fewer than two message rows are left.

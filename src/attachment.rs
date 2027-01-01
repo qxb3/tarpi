@@ -73,7 +73,7 @@ impl StoredAttachment {
     /// The payload size used for the draft budget.
     pub fn payload_bytes(&self) -> usize {
         match self {
-            StoredAttachment::Image { data, .. } => (data.len() * 3) / 4,
+            StoredAttachment::Image { data, .. } => media::base64_decoded_len(data),
             StoredAttachment::File { text, .. } => text.len(),
         }
     }
@@ -485,16 +485,27 @@ pub struct PreparedPaste {
 /// Prepare every file/image from a classified drag-and-drop paste.
 pub fn prepare_pasted(pasted: &crate::attach::Pasted) -> PreparedPaste {
     let mut out = PreparedPaste::default();
+    let mut over = false;
     for img in &pasted.images {
         if media::is_remote(&img.src) {
             out.remote_markdown
                 .push(crate::attach::markdown_image(&img.src, &img.alt));
             continue;
         }
+        if out.attachments.len() >= MAX_PENDING_ATTACHMENTS {
+            over = true;
+            continue;
+        }
         let res = if img.src.starts_with("data:") {
             prepare_image_data_uri(&img.src, &img.alt)
         } else {
-            prepare_image_file(Path::new(&img.src)).map(|mut att| {
+            let literal = Path::new(&img.src);
+            let path = if literal.is_file() {
+                literal.to_path_buf()
+            } else {
+                crate::import::expand_path(&img.src)
+            };
+            prepare_image_file(&path).map(|mut att| {
                 if let StoredAttachment::Image { alt, .. } = &mut att {
                     if !img.alt.trim().is_empty() {
                         *alt = img.alt.clone();
@@ -509,10 +520,19 @@ pub fn prepare_pasted(pasted: &crate::attach::Pasted) -> PreparedPaste {
         }
     }
     for path in &pasted.files {
+        if out.attachments.len() >= MAX_PENDING_ATTACHMENTS {
+            over = true;
+            continue;
+        }
         match prepare_path(path) {
             Ok(att) => out.attachments.push(att),
             Err(e) => out.errors.push(e),
         }
+    }
+    if over {
+        out.errors.push(format!(
+            "too many attachments (max {MAX_PENDING_ATTACHMENTS})"
+        ));
     }
     out
 }
@@ -577,6 +597,38 @@ mod tests {
         assert_eq!(pending.len(), 1);
         pending.clear();
         assert!(pending.is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn pasted_attachments_are_capped_before_preparing_and_decode_sizes_are_exact() {
+        let dir = temp_dir("cap");
+        let png = dir.join("shot.png");
+        std::fs::write(&png, b"\x89PNG\r\n\x1a\nrest").unwrap();
+        let img = crate::attach::PastedImage {
+            src: png.to_string_lossy().into_owned(),
+            alt: "shot.png".into(),
+        };
+        let pasted = crate::attach::Pasted {
+            images: vec![img; MAX_PENDING_ATTACHMENTS + 2],
+            files: vec![],
+        };
+        let prep = prepare_pasted(&pasted);
+        assert_eq!(prep.attachments.len(), MAX_PENDING_ATTACHMENTS);
+        assert!(prep
+            .errors
+            .iter()
+            .any(|e| e.contains("too many attachments")));
+        assert!(prepare_image_data_uri("data:image/png;base64,AAAA", "").is_err());
+        // 5 MiB of raw bytes is exactly MAX_IMAGE_BYTES, not over.
+        let raw = vec![0u8; media::MAX_IMAGE_BYTES];
+        let encoded = StoredAttachment::Image {
+            name: "big.png".into(),
+            mime: "image/png".into(),
+            data: crate::base64::encode(&raw),
+            alt: String::new(),
+        };
+        assert_eq!(encoded.payload_bytes(), media::MAX_IMAGE_BYTES);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

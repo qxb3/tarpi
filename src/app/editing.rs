@@ -116,7 +116,11 @@ impl App {
             .count();
         let new_text = self.apply_stored_regex_at(&new_text, is_user, true, Some(depth));
         self.restore_draft(&e.draft);
-        let pending = self.chat_session.attachments.take();
+        let pending = if self.chat_session.chat.messages().get(e.idx).is_some() {
+            self.chat_session.attachments.take()
+        } else {
+            Vec::new()
+        };
         let had_pending = !pending.is_empty();
         let changed = match self.chat_session.chat.message_mut(e.idx) {
             Some(m) => {

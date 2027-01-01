@@ -94,11 +94,17 @@ pub fn classify(text: &str) -> Option<Pasted> {
     }
     // Some file managers paste one raw path per line, spaces and all.
     if trimmed.contains('\n') {
-        let paths: Vec<PathBuf> = trimmed
+        let lines: Vec<&str> = trimmed
             .lines()
             .map(str::trim)
             .filter(|l| !l.is_empty())
-            .map(crate::import::expand_path)
+            .collect();
+        if lines.len() > MAX_PASTED_FILES {
+            return None;
+        }
+        let paths: Vec<PathBuf> = lines
+            .iter()
+            .map(|l| crate::import::expand_path(l))
             .collect();
         if !paths.is_empty() && paths.iter().all(|p| p.is_file()) {
             let mut out = Pasted::default();
@@ -218,6 +224,15 @@ fn tokenize_shell(text: &str) -> Option<Vec<String>> {
                                 cur.push(n);
                                 chars.next();
                             }
+                            Some('\n') => {
+                                chars.next();
+                            }
+                            Some('\r') => {
+                                chars.next();
+                                if chars.peek() == Some(&'\n') {
+                                    chars.next();
+                                }
+                            }
                             _ => cur.push('\\'),
                         }
                     } else if x != '\r' {
@@ -229,10 +244,6 @@ fn tokenize_shell(text: &str) -> Option<Vec<String>> {
                 }
             }
             '\\' => match chars.peek().copied() {
-                Some(n) if is_escapable(n) => {
-                    cur.push(n);
-                    chars.next();
-                }
                 Some('\n') => {
                     chars.next();
                     if cur.is_empty() {
@@ -248,7 +259,12 @@ fn tokenize_shell(text: &str) -> Option<Vec<String>> {
                         in_token = false;
                     }
                 }
-                _ => cur.push('\\'),
+                Some(n) if is_escapable(n) => {
+                    cur.push(n);
+                    chars.next();
+                }
+                Some(_) => cur.push('\\'),
+                None => return None,
             },
             _ => cur.push(c),
         }
@@ -503,6 +519,44 @@ mod tests {
         let got = classify(&lines).unwrap();
         assert_eq!(got.images.len(), 1);
         assert_eq!(got.files, vec![other_space]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn tokenize_handles_line_continuations_and_dangling_escape() {
+        assert_eq!(
+            tokenize_shell("a\\\nb").unwrap(),
+            vec!["ab"],
+            "escaped newline joins the token"
+        );
+        assert_eq!(
+            tokenize_shell("a\\\r\nb").unwrap(),
+            vec!["ab"],
+            "CRLF line continuation"
+        );
+        assert_eq!(
+            tokenize_shell("\"a\\\nb\"").unwrap(),
+            vec!["ab"],
+            "line continuation inside double quotes"
+        );
+        assert!(tokenize_shell("foo\\").is_none(), "dangling escape");
+    }
+
+    #[test]
+    fn raw_pasted_file_lists_are_capped() {
+        let dir = temp_dir("rawcap");
+        let file = dir.join("one.png");
+        std::fs::write(&file, b"\x89PNG\r\n\x1a\nrest").unwrap();
+        let one = file.to_string_lossy().into_owned();
+        assert!(classify(&one).is_some());
+        let too_many = (0..=MAX_PASTED_FILES)
+            .map(|_| one.as_str())
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(
+            classify(&too_many).is_none(),
+            "raw one-path-per-line lists must obey the same cap"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 

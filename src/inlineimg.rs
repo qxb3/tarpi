@@ -869,9 +869,13 @@ fn read_source(src: &str) -> Result<Vec<u8>, String> {
     }
     let path: PathBuf = if lower.starts_with("file://") {
         let rest = &src[7..];
-        let rest = match rest.strip_prefix("localhost/") {
-            Some(r) => format!("/{r}"),
-            None => rest.to_string(),
+        let rest = if rest
+            .get(..10)
+            .is_some_and(|p| p.eq_ignore_ascii_case("localhost/"))
+        {
+            format!("/{}", &rest[10..])
+        } else {
+            rest.to_string()
         };
         PathBuf::from(percent_decode_str(&rest))
     } else if let Some(scheme_end) = src.find("://") {
@@ -884,7 +888,7 @@ fn read_source(src: &str) -> Result<Vec<u8>, String> {
         // before they reach us; prefer a literal file if one exists, then
         // try the percent-decoded path.
         let direct = PathBuf::from(src);
-        if direct.exists() {
+        if direct.is_file() {
             direct
         } else {
             let decoded = percent_decode_str(src);

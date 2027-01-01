@@ -120,11 +120,15 @@ pub fn looks_like_image_source(text: &str) -> bool {
     }
     let lower = t.to_ascii_lowercase();
     if is_remote(t) {
-        let path = lower.split('?').next().unwrap_or(&lower);
+        let path = lower.split(['?', '#']).next().unwrap_or(&lower);
         return IMAGE_EXTENSIONS.iter().any(|ext| path.ends_with(ext));
     }
     let path = local_path(t);
-    is_image_path(&path)
+    if is_image_path(&path) {
+        return true;
+    }
+    let decoded = crate::import::percent_decode(t);
+    decoded != t && is_image_path(&crate::import::expand_path(&decoded))
 }
 
 fn find_ci(hay: &str, needle: &str, from: usize) -> Option<usize> {
@@ -353,12 +357,6 @@ fn parse_data_uri(src: &str) -> Result<(String, Vec<u8>), String> {
     let (meta, data) = rest
         .split_once(',')
         .ok_or_else(|| "malformed data URI".to_string())?;
-    let mime = meta
-        .split(';')
-        .next()
-        .unwrap_or("")
-        .trim()
-        .to_ascii_lowercase();
     if !meta.to_ascii_lowercase().contains(";base64") {
         return Err("only base64 data URIs are supported".to_string());
     }
@@ -369,14 +367,32 @@ fn parse_data_uri(src: &str) -> Result<(String, Vec<u8>), String> {
     if bytes.len() > MAX_IMAGE_BYTES {
         return Err("image is too large".to_string());
     }
-    let mime = if mime.starts_with("image/") {
-        mime
-    } else {
-        detect_mime(&bytes)
-            .ok_or_else(|| "not a supported image".to_string())?
-            .to_string()
+    // Never trust a declared MIME alone: only bytes with a supported image
+    // signature are sent to a model, and the detected type is authoritative.
+    let mime = detect_mime(&bytes).ok_or_else(|| "not a supported image".to_string())?;
+    Ok((mime.to_string(), bytes))
+}
+
+/// Decoded size of a standard base64 payload without allocating the bytes.
+pub(crate) fn base64_decoded_len(data: &str) -> usize {
+    let n = data.len();
+    if n == 0 {
+        return 0;
+    }
+    let pad = data
+        .as_bytes()
+        .iter()
+        .rev()
+        .take_while(|&&b| b == b'=')
+        .count()
+        .min(2);
+    let full = (n / 4) * 3;
+    let extra = match n % 4 {
+        2 => 1,
+        3 => 2,
+        _ => 0,
     };
-    Ok((mime, bytes))
+    full.saturating_add(extra).saturating_sub(pad)
 }
 
 /// Sniff the supported image formats from their leading bytes.
@@ -415,7 +431,17 @@ pub fn load_sync(src: &str) -> Result<InlineMedia, String> {
     if is_remote(src) {
         return Err("remote image not fetched".to_string());
     }
-    load_local_path(&local_path(src))
+    let path = local_path(src);
+    if !path.is_file() {
+        let decoded = crate::import::percent_decode(src);
+        if decoded != src {
+            let candidate = crate::import::expand_path(&decoded);
+            if candidate.is_file() {
+                return load_local_path(&candidate);
+            }
+        }
+    }
+    load_local_path(&path)
 }
 
 /// Load one local image file, bounded to [`MAX_IMAGE_BYTES`].
@@ -616,30 +642,79 @@ pub fn inline_chat_messages(
     vision: bool,
 ) -> Vec<String> {
     let mut warnings = Vec::new();
-    let Some(preset) = preset else {
-        return warnings;
-    };
-    if !preset.media_inlining {
-        return warnings;
-    }
-    if !vision {
-        let has_image = messages
+    let media_inlining = preset.is_some_and(|p| p.media_inlining);
+    if !vision && media_inlining {
+        let has_markdown = messages
             .iter()
             .any(|m| !parse_images(&m.content).is_empty());
-        if has_image {
+        if has_markdown {
             warnings.push(
                 "image input is off for this connection; media was left as markdown text"
                     .to_string(),
             );
         }
-        return warnings;
     }
-    let parsed: Vec<Vec<ImageMatch>> = messages.iter().map(|m| parse_images(&m.content)).collect();
+    // Prepared attachments are explicit user content: they are always sent
+    // (and budgeted) regardless of the preset or connection vision switch.
+    // Markdown images still follow the preset + vision settings.
+    let inline_markdown = vision && media_inlining;
+    let parsed: Vec<Vec<ImageMatch>> = if inline_markdown {
+        messages
+            .iter()
+            .map(|m| parse_images(&m.content))
+            .collect()
+    } else {
+        vec![Vec::new(); messages.len()]
+    };
+    let mut keep_att: Vec<Vec<bool>> = messages
+        .iter()
+        .map(|m| vec![false; m.attachments.len()])
+        .collect();
     let mut chosen: Vec<Vec<Option<InlineMedia>>> =
         parsed.iter().map(|v| vec![None; v.len()]).collect();
     let mut count = 0usize;
     let mut total = 0usize;
     for mi in (0..messages.len()).rev() {
+        // Existing prepared attachments and markdown images share the same
+        // per-request budgets (newest first).
+        for ai in (0..messages[mi].attachments.len()).rev() {
+            let a = &messages[mi].attachments[ai];
+            let bytes = base64_decoded_len(&a.data);
+            let label = if a.alt.trim().is_empty() {
+                "attachment".to_string()
+            } else {
+                a.alt.clone()
+            };
+            if bytes > MAX_IMAGE_BYTES {
+                warnings.push(format!(
+                    "image attachment skipped (over {} MB): {label}",
+                    MAX_IMAGE_BYTES / (1024 * 1024)
+                ));
+                continue;
+            }
+            if count >= MAX_IMAGES {
+                warnings.push(format!(
+                    "image skipped (at most {MAX_IMAGES} images per request): {label}"
+                ));
+                continue;
+            }
+            if total + bytes > MAX_TOTAL_BYTES {
+                warnings.push(format!(
+                    "image skipped (over {} MB of images): {label}",
+                    MAX_TOTAL_BYTES / (1024 * 1024)
+                ));
+                continue;
+            }
+            count += 1;
+            total += bytes;
+            keep_att[mi][ai] = true;
+        }
+        let Some(preset) = preset else {
+            continue;
+        };
+        if !preset.media_inlining {
+            continue;
+        }
         let trusted_local = messages[mi].local_media_trusted && messages[mi].role == "user";
         for ii in (0..parsed[mi].len()).rev() {
             let im = &parsed[mi][ii];
@@ -692,6 +767,14 @@ pub fn inline_chat_messages(
         }
     }
     for mi in 0..messages.len() {
+        if !messages[mi].attachments.is_empty() {
+            let old = std::mem::take(&mut messages[mi].attachments);
+            messages[mi].attachments = old
+                .into_iter()
+                .enumerate()
+                .filter_map(|(i, a)| keep_att[mi][i].then_some(a))
+                .collect();
+        }
         if parsed[mi].is_empty() {
             continue;
         }
@@ -1103,6 +1186,90 @@ mod tests {
         }
         assert!(warns.iter().any(|w| w.contains("at most")));
     }
+    #[test]
+    fn data_uri_images_require_a_supported_image_signature() {
+        assert!(parse_data_uri("data:image/png;base64,AAAA").is_err());
+        assert!(parse_data_uri("data:image/svg+xml;base64,PHN2Zy8+").is_err());
+        let png = b"\x89PNG\r\n\x1a\nrest";
+        let declared_wrong = format!(
+            "data:image/jpeg;base64,{}",
+            crate::base64::encode(png)
+        );
+        let (mime, bytes) = parse_data_uri(&declared_wrong).unwrap();
+        assert_eq!(mime, "image/png");
+        assert_eq!(bytes, png);
+    }
+
+    #[test]
+    fn explicit_attachments_obey_request_budget_and_survive_media_inlining_off() {
+        let png = b"\x89PNG\r\n\x1a\nrest";
+        let att = MediaAttachment {
+            mime: "image/png".into(),
+            data: crate::base64::encode(png),
+            alt: "shot".into(),
+        };
+        let msg = |attachments: Vec<MediaAttachment>| ChatMsg {
+            role: "user".into(),
+            content: "see".into(),
+            name: None,
+            tool_calls: Vec::new(),
+            tool_call_id: None,
+            tool_name: None,
+            tool_error: false,
+            attachments,
+            local_media_trusted: true,
+        };
+        let mut msgs: Vec<ChatMsg> = (0..MAX_IMAGES + 1)
+            .map(|_| msg(vec![att.clone()]))
+            .collect();
+        let warns = inline_chat_messages(&mut msgs, None, None, true);
+        assert!(msgs[0].attachments.is_empty(), "oldest explicit image dropped");
+        for m in msgs.iter().skip(1) {
+            assert_eq!(m.attachments.len(), 1, "newest explicit images kept");
+        }
+        assert!(warns.iter().any(|w| w.contains("at most")));
+
+        // Prepared attachments survive media_inlining and vision being off.
+        let mut preset = Preset::default();
+        preset.media_inlining = false;
+        let mut medias = vec![msg(vec![att])];
+        let warns = inline_chat_messages(&mut medias, Some(&preset), None, true);
+        assert_eq!(medias[0].attachments.len(), 1);
+        assert!(warns.is_empty());
+        let warns = inline_chat_messages(&mut medias, Some(&preset), None, false);
+        assert_eq!(medias[0].attachments.len(), 1);
+        assert!(warns.is_empty());
+    }
+
+    #[test]
+    fn percent_encoded_local_paths_load_for_inlining() {
+        let dir = std::env::temp_dir().join(format!(
+            "tarpi-media-pct-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("my shot.png");
+        std::fs::write(&path, b"\x89PNG\r\n\x1a\nrest").unwrap();
+        let encoded = path.to_string_lossy().replace(' ', "%20");
+        let loaded = load_sync(&encoded).unwrap();
+        assert_eq!(loaded.mime, "image/png");
+        let mut msgs = vec![ChatMsg {
+            role: "user".into(),
+            content: format!("![shot]({encoded})"),
+            name: None,
+            tool_calls: Vec::new(),
+            tool_call_id: None,
+            tool_name: None,
+            tool_error: false,
+            attachments: Vec::new(),
+            local_media_trusted: true,
+        }];
+        let warns = inline_chat_messages(&mut msgs, Some(&Preset::default()), None, true);
+        assert!(warns.is_empty(), "{warns:?}");
+        assert_eq!(msgs[0].attachments.len(), 1);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn html_attributes_are_parsed_without_lookalike_matches() {
         let got = parse_images(

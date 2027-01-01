@@ -119,7 +119,11 @@ impl App {
                         files += 1;
                     }
                 }
-                Err(e) => errors.push(e),
+                Err(e) => {
+                    if !errors.contains(&e) {
+                        errors.push(e);
+                    }
+                }
             }
         }
         if !prep.remote_markdown.is_empty() {
@@ -169,6 +173,14 @@ impl App {
         if let Some(pasted) = crate::attach::classify(text) {
             if command {
                 if let Some(draft) = pasted.argument_text() {
+                    let cur = &self.chat_session.input.text;
+                    let need_space =
+                        !cur.is_empty() && !cur.chars().last().is_some_and(char::is_whitespace);
+                    let draft = if need_space {
+                        format!(" {draft}")
+                    } else {
+                        draft
+                    };
                     self.chat_session.input.paste_text(&draft);
                 }
             } else {
@@ -177,6 +189,19 @@ impl App {
             return;
         }
         self.chat_session.input.paste_text(text);
+    }
+
+    /// Drop the transient "reading the clipboard" status when its result is
+    /// discarded (stale chat, modal opened, impersonating).
+    fn clear_clipboard_reading_status(&mut self) {
+        if self
+            .ui
+            .status
+            .as_ref()
+            .is_some_and(|s| !s.1 && s.0 == "reading the clipboard\u{2026}")
+        {
+            self.ui.status = None;
+        }
     }
 
     /// Ctrl+V: ask the UI loop to read the system clipboard off-thread.
@@ -195,12 +220,14 @@ impl App {
         res: Result<crate::clipboard::Paste, String>,
     ) {
         if !self.stamp_current(&stamp) {
+            self.clear_clipboard_reading_status();
             return;
         }
         if self.ui.windows.active_modal().is_some()
             || self.chat_session.pending_ask.is_some()
             || self.impersonating()
         {
+            self.clear_clipboard_reading_status();
             return;
         }
         match res {
@@ -218,11 +245,24 @@ impl App {
                 }
             }
             Ok(crate::clipboard::Paste::Text(text)) => {
+                let before = self
+                    .ui
+                    .status
+                    .as_ref()
+                    .map(|s| (s.0.clone(), s.1, s.2));
                 self.begin_composer_paste();
                 if self.chat_session.input.mode == Mode::Command {
                     self.chat_session.input.command_paste(&text);
                 } else {
                     self.paste_into_composer(&text);
+                }
+                let unchanged = match (&self.ui.status, &before) {
+                    (Some(a), Some(b)) => a.0 == b.0 && a.1 == b.1 && a.2 == b.2,
+                    (None, None) => true,
+                    _ => false,
+                };
+                if unchanged {
+                    self.set_status("text pasted from clipboard", false);
                 }
                 self.finish_composer_paste();
             }
@@ -2059,6 +2099,13 @@ mod tests {
         a.chat_session.input.clear();
         a.apply_clipboard_paste(stamp, Ok(crate::clipboard::Paste::Text("hi\nthere".into())));
         assert_eq!(a.chat_session.input.text, "hi\nthere");
+        assert!(
+            a.ui
+                .status
+                .as_ref()
+                .is_some_and(|s| !s.1 && s.0.contains("text pasted")),
+            "plain text paste must not leave the reading status up"
+        );
         a.apply_clipboard_paste(stamp, Ok(crate::clipboard::Paste::Empty));
         assert!(a
             .ui
@@ -2070,7 +2117,7 @@ mod tests {
         let mut a = app();
         a.apply_clipboard_paste(
             crate::services::Stamp {
-                session: stamp.session + 1,
+                session: stamp.session.wrapping_add(1_000_000),
                 ..stamp
             },
             Ok(crate::clipboard::Paste::Text("old".into())),

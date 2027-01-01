@@ -228,10 +228,13 @@ pub(crate) fn expand_path(t: &str) -> PathBuf {
     if quoted {
         s = s[1..s.len() - 1].to_string();
     }
-    if let Some(rest) = s.strip_prefix("file://") {
-        let decoded = percent_decode(rest);
-        s = if let Some(local) = decoded.strip_prefix("localhost/") {
-            format!("/{local}")
+    if s.get(..7).is_some_and(|p| p.eq_ignore_ascii_case("file://")) {
+        let decoded = percent_decode(&s[7..]);
+        s = if decoded
+            .get(..10)
+            .is_some_and(|p| p.eq_ignore_ascii_case("localhost/"))
+        {
+            format!("/{}", &decoded[10..])
         } else {
             decoded
         };
@@ -612,7 +615,7 @@ fn check_card_json(v: &Value) -> Result<()> {
 
 const PNG_SIG: [u8; 8] = [0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A];
 
-fn percent_decode(s: &str) -> String {
+pub(crate) fn percent_decode(s: &str) -> String {
     let b = s.as_bytes();
     let mut out = Vec::with_capacity(b.len());
     let mut i = 0;
