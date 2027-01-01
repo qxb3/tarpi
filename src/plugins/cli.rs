@@ -819,6 +819,7 @@ fn draw_checklist_mode(
     out.flush().map_err(|e| e.to_string())
 }
 
+#[cfg(test)]
 fn draw_checklist(
     out: &mut dyn Write,
     lines: &[String],

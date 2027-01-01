@@ -117,7 +117,7 @@ impl PendingAttachments {
     }
 
     pub fn push(&mut self, att: StoredAttachment) -> Result<(), String> {
-        if self.items.len() >= MAX_PENDING_ATTACHMENTS {
+        if self.len() >= MAX_PENDING_ATTACHMENTS {
             return Err(format!(
                 "too many attachments (max {MAX_PENDING_ATTACHMENTS})"
             ));
