@@ -18,9 +18,10 @@
 - **Generation/tools/embeddings:** prompt request/preview parity, stream transforms,
   backend probe/list/stream/tool/cancel/token count, fixture tool interactive/resume/
   cancel, plugin-free no-tools, local embedding unavailable vs fixture mock provider.
-- **Sync:** `tarpi-sync-core` plan/clean/merge/scope tests, fixture sync provider/status,
-  plugin category clean/merge, Git plugin local `file://` pull/push/conflict/items/status,
-  server sync and `serve` with `--disable-plugins`, missing-provider guidance.
+- **Sync:** `tarpi-sync-core` plan/clean/merge/scope tests, fixture sync provider/status
+  and provider-declared CLI alias, plugin category clean/merge, Git plugin local `file://`
+  pull/push/conflict/items/status, server sync and `serve` with `--disable-plugins`,
+  missing-provider guidance.
 - **CLI/services:** fixture top-level command help/args/passthrough/exit code and hidden
   state under disable; service echo/fail/missing/concurrent.
 - **Docs/examples:** generated reference drift test; example plugins compile and unit
@@ -44,7 +45,7 @@ resize/SIGWINCH stress, Esc close and terminal restore; hook panic quarantine an
 panic containment; worker deadline timeout + post-timeout recovery; tampered artifact
 checksum rejection; corrupt registry fail-closed + recovery; missing artifact health;
 `--disable-plugins` / env / master / per-plugin gates and management under gates;
-fixture sync provider/category/status; malformed wire-protocol hook/init responses
+fixture sync provider/category/status and provider CLI alias; malformed wire-protocol hook/init responses
 (raw ABI fixture returning invalid JSON) contained/logged/faulted without host crash;
 built-in `serve` + `connect --use server` syncing core files and a plugin sync category
 with cleaning; Git plugin push/pull/status/compat alias and missing-provider guidance.

@@ -149,7 +149,7 @@ enum Arrival {
         "  tarpi serve (s)         share your characters, chats and settings on the network\n",
         "  tarpi connect (c) [token]   sync with the provider chosen by `sync: use:` (server or plugin)\n",
         "  tarpi connect --use <id>   pick server or a plugin provider for this run only\n",
-        "  tarpi git-sync [--once|--pull|--push|--status|--set-items]   Compatibility alias for provider `git` sync\n",
+        "  tarpi sync [--provider <id>] [--once|--pull|--push|--status]   sync manually with a provider\n",
         "\nTyping / opens a command menu above the input box; the top entry is picked\n(Tab, Shift+Tab, Up, Down to change it, Enter to choose it).\nAfter /import, Tab opens a menu of the folders and card files of the path being\ntyped (Tab or Enter fills one in, a folder opens, a file is imported).\nWith only a / in the box, Up brings back the commands you ran before."
     )
 )]
@@ -193,9 +193,6 @@ enum Commands {
     /// Chat using the data of a machine that runs `tarpi serve`, keeping a copy in step
     #[command(disable_help_flag = true, visible_alias = "c")]
     Connect(Rest),
-    /// Compatibility alias for the plugin sync provider `git` configured under `sync.git:`
-    #[command(disable_help_flag = true)]
-    GitSync(Rest),
     /// Sync using a configured provider (`server` or a plugin provider id)
     #[command(disable_help_flag = true)]
     Sync(Rest),
@@ -1972,10 +1969,7 @@ async fn run() -> Result<()> {
     if !crate::plugins::process_disabled()
         && raw_args.iter().any(|a| a == "--help" || a == "-h")
         && crate::plugins::plugin_cli::candidate_command(&raw_args)
-            .is_some_and(|(c, _)| !matches!(
-                c.as_str(),
-                "help" | "plugin" | "serve" | "s" | "connect" | "c" | "git-sync" | "sync" | "import-st" | "import"
-            ))
+            .is_some_and(|(c, _)| !crate::plugins::plugin_cli::is_builtin_command(&c))
     {
         if let Ok(services) = crate::services::Services::new().map(std::sync::Arc::new) {
             let session = std::sync::Arc::new(std::sync::Mutex::new(
@@ -2068,7 +2062,6 @@ async fn run() -> Result<()> {
         Some(Commands::ImportSt(_)) => ("import-st", true),
         Some(Commands::Serve(_)) => ("serve", true),
         Some(Commands::Connect(_)) => ("connect", true),
-        Some(Commands::GitSync(_)) => ("git-sync", true),
         Some(Commands::Sync(_)) => ("sync", true),
         _ => ("chat", false),
     };
@@ -2084,16 +2077,6 @@ async fn run() -> Result<()> {
     let early_exit: Option<Result<()>> = match cli.command.take() {
         Some(Commands::ImportSt(_)) => Some(import_st::run(services.clone()).await),
         Some(Commands::Serve(_)) => Some(serve::run(services.clone()).await),
-        Some(Commands::GitSync(_)) => {
-            let argv: Vec<String> = std::env::args().skip(1).collect();
-            let idx = argv
-                .iter()
-                .position(|a| a == "git-sync")
-                .map(|i| i + 1)
-                .unwrap_or(argv.len());
-            let rest = argv.get(idx..).unwrap_or(&[]).to_vec();
-            Some(plugins::sync::run_cli(services.clone(), Some("git"), &rest).await)
-        }
         Some(Commands::Sync(_)) => {
             let argv: Vec<String> = std::env::args().skip(1).collect();
             let idx = argv

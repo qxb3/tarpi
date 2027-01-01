@@ -2021,7 +2021,7 @@ dependencies = [
 
 [[package]]
 name = "tarpi-plugin"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -2031,7 +2031,7 @@ dependencies = [
 
 [[package]]
 name = "tarpi-plugin-host"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "libloading",
  "ring",
@@ -2042,7 +2042,7 @@ dependencies = [
 
 [[package]]
 name = "tarpi-plugin-protocol"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "serde",
  "serde_json",

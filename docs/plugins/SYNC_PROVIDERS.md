@@ -5,8 +5,10 @@
 `sync.use` selects `server` (built into tarpi) or a plugin provider id. `tarpi sync`
 supports `--provider <id>`, `--once`, `--pull`, `--push`, `--status`, and `--set-items`.
 `tarpi connect --use <id>` selects a provider for one run; `tarpi connect` with
-`use: server` keeps the built-in server path. `tarpi git-sync ...` is a compatibility
-alias for provider `git`.
+`use: server` keeps the built-in server path. A sync provider may declare top-level CLI
+aliases in `SyncProviderRegistration.cli_aliases`; the host routes each active alias to
+`tarpi sync --provider <id>` using the host sync engine. `tarpi git-sync ...` is such an
+alias declared by the `git` provider plugin, preserving the compatible invocation.
 
 Raw `sync.<provider-id>` sections in `config.yaml` are preserved verbatim for plugins.
 `sync.server` and the list shorthand `sync: [items]` stay host-owned. Existing
@@ -30,6 +32,9 @@ conflicts, atomic local writes, base advancement, retries, and session shutdown.
 Paths not allowed by host scope validation are ignored or rejected; hooks cannot bypass
 byte/scope validation. `sync.status` returns provider-owned `lines` (the host prints them
 verbatim) and machine-readable `details`; core never formats provider-specific config keys.
+Provider CLI aliases are validated like plugin CLI commands, must not collide with built-in
+or reserved command names or other CLI commands/aliases, and are hidden while the provider
+plugin is absent, disabled, faulted, or removed.
 
 ## Plugin categories
 

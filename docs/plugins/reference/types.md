@@ -1,6 +1,6 @@
 # Wire types reference
 
-Generated for SDK `plugin-sdk-v1.0.0`. Do not edit by hand. All types live in `tarpi_plugin_protocol`; unknown JSON fields are ignored for forward compatibility.
+Generated for SDK `plugin-sdk-v1.1.0`. Do not edit by hand. All types live in `tarpi_plugin_protocol`; unknown JSON fields are ignored for forward compatibility.
 
 ## ABI
 

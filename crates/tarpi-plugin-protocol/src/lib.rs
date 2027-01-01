@@ -21,9 +21,9 @@ use std::fmt;
 /// Major ABI version. Embedded in the exported symbol name `tarpi_plugin_v1`.
 pub const ABI_MAJOR: u32 = 1;
 /// Minor ABI version negotiated during `init`. Additive changes bump this.
-pub const ABI_MINOR: u32 = 1;
+pub const ABI_MINOR: u32 = 2;
 /// Documentation tag authors pin in plugin `Cargo.toml` files.
-pub const SDK_TAG: &str = "plugin-sdk-v1.0.0";
+pub const SDK_TAG: &str = "plugin-sdk-v1.1.0";
 /// Registry file schema version.
 pub const REGISTRY_VERSION: u32 = 1;
 /// Maximum nested hook waves originating from one event.
@@ -1338,6 +1338,10 @@ pub struct SyncProviderRegistration {
     pub capabilities: SyncCapabilities,
     #[serde(default)]
     pub config_keys: Value,
+    /// Top-level CLI aliases backed by the host sync engine, e.g.
+    /// `["git-sync"]` behaves like `tarpi sync --provider <id>`.
+    #[serde(default)]
+    pub cli_aliases: Vec<String>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -2274,7 +2278,7 @@ pub const BUILTIN_SLOTS: &[&str] = &[
 
 /// Reserved top-level CLI names that plugins cannot register.
 pub const RESERVED_CLI_NAMES: &[&str] = &[
-    "import-st", "serve", "s", "connect", "c", "git-sync", "plugin", "sync", "help",
+    "import-st", "serve", "s", "connect", "c", "plugin", "sync", "help",
 ];
 
 /// Reserved built-in action ids.

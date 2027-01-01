@@ -227,6 +227,7 @@ impl Plugin for Fixture {
                 push: true,
             },
             config_keys: json!({"type": "object", "properties": {"root": {"type": "string"}}}),
+            cli_aliases: vec!["fixture-sync".into()],
         }));
         api.register(Registration::SyncCategory(SyncCategoryRegistration {
             category: "data".into(),

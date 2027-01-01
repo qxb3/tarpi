@@ -18,6 +18,7 @@ impl Plugin for Example {
             description: "In-memory sync example".into(),
             capabilities: SyncCapabilities { set_scope: true, status: true, pull: true, push: true },
             config_keys: json!({"type": "object"}),
+            cli_aliases: vec!["example-sync".into()],
         }));
         Ok(())
     }

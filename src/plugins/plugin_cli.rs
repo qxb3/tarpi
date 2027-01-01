@@ -16,6 +16,11 @@ fn strip_global(args: &[String]) -> Vec<String> {
         .collect()
 }
 
+/// Built-in/reserved top-level CLI commands cannot resolve to plugin providers.
+pub fn is_builtin_command(name: &str) -> bool {
+    name == "import" || tarpi_plugin_protocol::RESERVED_CLI_NAMES.contains(&name)
+}
+
 pub fn candidate_command(args: &[String]) -> Option<(String, Vec<String>)> {
     let args = strip_global(args);
     let mut i = 0;
@@ -43,6 +48,12 @@ pub enum CliOutcome {
         title: String,
         key_hints: Vec<String>,
     },
+    /// A top-level command alias declared by a sync provider. The host runs
+    /// the sync engine for that provider with these arguments.
+    SyncProvider {
+        provider: String,
+        args: Vec<String>,
+    },
 }
 
 pub fn try_dispatch(
@@ -50,14 +61,20 @@ pub fn try_dispatch(
     raw_args: &[String],
 ) -> Option<Result<CliOutcome, String>> {
     let (candidate, rest) = candidate_command(raw_args)?;
-    // Built-in top-level commands never resolve to plugin providers.
-    if matches!(
-        candidate.as_str(),
-        "plugin" | "serve" | "s" | "connect" | "c" | "git-sync" | "sync" | "import-st"
-    ) {
+    if is_builtin_command(&candidate) {
         return None;
     }
     let rt = services.plugin_runtime()?;
+    let sync_provider = {
+        let g = rt.lock().unwrap_or_else(|e| e.into_inner());
+        g.runtime.find_sync_cli_provider(&candidate)
+    };
+    if let Some(provider) = sync_provider {
+        return Some(Ok(CliOutcome::SyncProvider {
+            provider,
+            args: rest,
+        }));
+    }
     let (plugin_id, reg) = {
         let g = rt.lock().unwrap_or_else(|e| e.into_inner());
         let (idx, canonical) = g.runtime.find_cli_command(&candidate)?;

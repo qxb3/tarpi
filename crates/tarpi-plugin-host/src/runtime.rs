@@ -745,6 +745,7 @@ struct RuntimeIndex {
     embedding: HashMap<(String, String), (usize, EmbeddingProviderRegistration)>,
     backends: HashMap<String, (usize, GenerationBackendRegistration)>,
     sync_providers: HashMap<String, (usize, SyncProviderRegistration)>,
+    sync_cli_aliases: HashMap<String, (usize, String)>,
     sync_categories: HashMap<String, (usize, SyncCategoryRegistration)>,
     cli_commands: HashMap<String, (usize, String)>,
     services: HashMap<String, (usize, ServiceRegistration)>,
@@ -1120,6 +1121,26 @@ impl PluginRuntime {
                             s.id
                         )));
                     }
+                    let mut provider_aliases = HashSet::new();
+                    for alias in &s.cli_aliases {
+                        validate_cli_name("sync provider CLI alias", alias)?;
+                        if RESERVED_CLI_NAMES.contains(&alias.as_str()) {
+                            return Err(reg_err(format!(
+                                "sync provider CLI alias `{alias}` collides with a built-in or reserved command"
+                            )));
+                        }
+                        if !provider_aliases.insert(alias.clone())
+                            || new_index.sync_cli_aliases.contains_key(alias)
+                            || new_index.cli_commands.contains_key(alias)
+                        {
+                            return Err(reg_err(format!(
+                                "duplicate CLI command or alias `{alias}`"
+                            )));
+                        }
+                        new_index
+                            .sync_cli_aliases
+                            .insert(alias.clone(), (idx, s.id.clone()));
+                    }
                     new_index.sync_providers.insert(s.id.clone(), (idx, s.clone()));
                 }
                 Registration::SyncCategory(c) => {
@@ -1155,7 +1176,10 @@ impl PluginRuntime {
                                 "CLI command `{n}` collides with a built-in or reserved command"
                             )));
                         }
-                        if !own_cli.insert(n.clone()) || new_index.cli_commands.contains_key(&n) {
+                        if !own_cli.insert(n.clone())
+                            || new_index.cli_commands.contains_key(&n)
+                            || new_index.sync_cli_aliases.contains_key(&n)
+                        {
                             return Err(reg_err(format!(
                                 "duplicate plugin CLI command `{n}`"
                             )));
@@ -2244,6 +2268,16 @@ impl PluginRuntime {
         Some((*idx, reg.clone()))
     }
 
+    /// Resolve a provider-backed CLI alias to its sync provider id.
+    pub fn find_sync_cli_provider(&self, name: &str) -> Option<String> {
+        let (idx, provider_id) = self.index.sync_cli_aliases.get(name)?;
+        let slot = self.slots.get(*idx)?;
+        if !slot.active || slot.faulted || slot.removed {
+            return None;
+        }
+        Some(provider_id.clone())
+    }
+
     pub fn sync_categories(&self) -> Vec<(String, usize, SyncCategoryRegistration)> {
         self.index
             .sync_categories
@@ -2807,6 +2841,73 @@ mod tests {
         assert!(rt
             .validate_and_add_registrations(3, "org.example.bad", &invalid_runtime)
             .is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn sync_provider_cli_aliases_validate_and_resolve_generically() {
+        let dir = std::env::temp_dir().join(format!(
+            "tarpi-host-sync-cli-alias-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let opts = LoadOptions {
+            disabled_by_gate: false,
+            master_enabled: true,
+            debug_logs: false,
+            slow_threshold_ms: 1000,
+            worker_limits: WorkerLimits::default(),
+            reserved_slash_commands: Vec::new(),
+        };
+        let mut rt = PluginRuntime::empty(dir.clone(), Arc::new(TestBridge), &opts);
+        let provider = |id: &str, aliases: &[&str]| {
+            Registration::SyncProvider(SyncProviderRegistration {
+                id: id.into(),
+                label: "Custom".into(),
+                description: "Custom sync provider".into(),
+                capabilities: Default::default(),
+                config_keys: serde_json::json!({}),
+                cli_aliases: aliases.iter().map(|a| (*a).to_string()).collect(),
+            })
+        };
+        let first_id = "org.example.sync";
+        let first = install_fake(&mut rt, first_id, fake_dispatch);
+        let regs = Registrations {
+            entries: vec![provider("custom-sync", &["custom-sync-cli"])],
+        };
+        rt.validate_and_add_registrations(first, first_id, &regs)
+            .expect("provider CLI alias accepted");
+        assert_eq!(
+            rt.find_sync_cli_provider("custom-sync-cli").as_deref(),
+            Some("custom-sync")
+        );
+
+        let second_id = "org.example.sync2";
+        let second = install_fake(&mut rt, second_id, fake_dispatch);
+        let duplicate = Registrations {
+            entries: vec![provider("other-sync", &["custom-sync-cli"])],
+        };
+        let err = rt
+            .validate_and_add_registrations(second, second_id, &duplicate)
+            .unwrap_err();
+        assert!(err.message.contains("duplicate CLI"), "{err:?}");
+        let reserved = Registrations {
+            entries: vec![provider("other-sync", &["sync"])],
+        };
+        let err = rt
+            .validate_and_add_registrations(second, second_id, &reserved)
+            .unwrap_err();
+        assert!(err.message.contains("reserved"), "{err:?}");
+        let invalid = Registrations {
+            entries: vec![provider("other-sync", &["../escape"])],
+        };
+        assert!(rt
+            .validate_and_add_registrations(second, second_id, &invalid)
+            .is_err());
+
+        rt.slots[first].active = false;
+        assert_eq!(rt.find_sync_cli_provider("custom-sync-cli"), None);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

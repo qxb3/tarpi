@@ -21,7 +21,7 @@ edition = "2021"
 crate-type = ["cdylib"]
 
 [dependencies]
-tarpi-plugin = { git = "https://github.com/qxb3/tarpi", tag = "plugin-sdk-v1.0.0" }
+tarpi-plugin = { git = "https://github.com/qxb3/tarpi", tag = "plugin-sdk-v1.1.0" }
 serde_json = "1"
 ```
 

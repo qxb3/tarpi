@@ -1,6 +1,6 @@
 # Operations reference
 
-Generated from the universal operation registry in `tarpi-plugin-protocol` (SDK `plugin-sdk-v1.0.0`). Do not edit by hand.
+Generated from the universal operation registry in `tarpi-plugin-protocol` (SDK `plugin-sdk-v1.1.0`). Do not edit by hand.
 
 Every operation accepts an object input, has a JSON schema derived from the catalog, runs `operation.<name>.before` (rewrite/cancel/handled) and `operation.<name>.after` (observe/replace result), validates input/output, and is invokable through the queued API (`operation.queue` / `operation.batch`). Plugin-registered operations are added at runtime; they cannot replace built-ins.
 

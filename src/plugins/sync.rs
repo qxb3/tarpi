@@ -1194,9 +1194,13 @@ pub fn set_items(
     Ok(all)
 }
 
-/// `tarpi sync` and compatibility `tarpi git-sync`.
-pub async fn run_cli(services: Arc<Services>, compat_provider: Option<&str>, rest: &[String]) -> anyhow::Result<()> {
-    let mut provider: Option<String> = compat_provider.map(str::to_string);
+/// `tarpi sync` and provider-declared CLI aliases.
+pub async fn run_cli(
+    services: Arc<Services>,
+    provider_override: Option<&str>,
+    rest: &[String],
+) -> anyhow::Result<()> {
+    let mut provider: Option<String> = provider_override.map(str::to_string);
     let mut mode = SyncMode::Once;
     let mut status = false;
     let mut set_items: Option<String> = None;
@@ -1334,6 +1338,7 @@ pub fn providers_json_with(rt: &mut SyncRuntime) -> Value {
             "description": p.description,
             "builtin": false,
             "capabilities": p.capabilities,
+            "cli_aliases": p.cli_aliases,
         }));
     }
     Value::Array(list)

@@ -5486,9 +5486,9 @@ pub fn sc_cli_subcommand_help_and_errors() {
             "connect",
         ),
         (
-            &["git-sync", "--help"],
-            &["--status", "--once", "--pull", "--set-items"],
-            "git-sync",
+            &["sync", "--help"],
+            &["--provider", "--status", "--once", "--pull", "--set-items"],
+            "sync",
         ),
         (&["import-st", "--help"], &["--overwrite"], "import-st"),
     ];
@@ -5511,7 +5511,7 @@ pub fn sc_cli_subcommand_help_and_errors() {
     }
     let bad: [(&[&str], &str); 2] = [
         (&["serve", "--no-such-option"], "serve unknown option"),
-        (&["git-sync", "--not-a-flag"], "git-sync unknown option"),
+        (&["sync", "--not-a-flag"], "sync unknown option"),
     ];
     for (args, label) in bad {
         let (rc, _out, _err) = run_cli(args, &xdg);

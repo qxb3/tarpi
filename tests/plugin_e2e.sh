@@ -316,6 +316,7 @@ sync:
     root: test
 YAML
 "$BIN" sync --status | grep -q "fixture sync ok" || fail "fixture sync status"
+"$BIN" fixture-sync --status | grep -q "fixture sync ok" || fail "provider-declared CLI alias status"
 "$BIN" sync --set-items chat,x.org.example.fixture.data >/dev/null
 "$BIN" sync --once | grep -q "fixture-sync" || fail "fixture sync once"
 set +e

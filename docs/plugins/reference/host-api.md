@@ -1,6 +1,6 @@
 # Host API reference
 
-Generated for SDK `plugin-sdk-v1.0.0`. Do not edit by hand.
+Generated for SDK `plugin-sdk-v1.1.0`. Do not edit by hand.
 
 ## Plugin -> host (`Api::host_call` / `Api::call`)
 

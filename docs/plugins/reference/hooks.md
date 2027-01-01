@@ -1,6 +1,6 @@
 # Hook reference
 
-Generated from `tarpi-plugin-protocol` (SDK `plugin-sdk-v1.0.0`). Do not edit by hand.
+Generated from `tarpi-plugin-protocol` (SDK `plugin-sdk-v1.1.0`). Do not edit by hand.
 
 Hooks run by descending priority, then ascending plugin id, then registration order. Filters receive the current payload and may return `pass`, `changed`, `cancel`, `handled`, or `drop`. Notifications observe the result. Every built-in operation also has `operation.<name>.before` and `operation.<name>.after` hooks (see [operations](operations.md)), registered with priority 0 or a wildcard such as `operation.*.before`.
 

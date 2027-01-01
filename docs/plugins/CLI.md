@@ -12,8 +12,11 @@ tarpi fixture-cli echo --text hi -- extra args
 tarpi fixture-cli fail    # non-zero exit code
 ```
 
-Reserved command names (`plugin`, `serve`/`s`, `connect`/`c`, `git-sync`, `sync`,
-`import-st`, help/version) cannot be registered. Duplicate/invalid registrations are
+Reserved command names (`plugin`, `serve`/`s`, `connect`/`c`, `sync`, `import-st`,
+help/version) cannot be registered. Sync providers may additionally declare
+provider-backed CLI aliases through `SyncProviderRegistration.cli_aliases`; active aliases
+behave like `tarpi sync --provider <id>` and share the same validation/uniqueness rules.
+Duplicate/invalid registrations are
 rejected at init with a clear error. `--disable-plugins` / env/master/per-plugin disable
 hides plugin commands (they become unknown). Arguments parse into `CliInvokeRequest`;
 the plugin returns `CliInvokeResponse { exit_code, stdout, stderr, launch_tui? }`.

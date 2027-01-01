@@ -226,5 +226,16 @@ pub async fn finish(outcome: CliOutcome, services: Arc<Services>) -> Result<i32,
             .await?;
             Ok(response.exit_code)
         }
+        CliOutcome::SyncProvider { provider, args } => {
+            if let Some(rt) = services.plugin_runtime() {
+                rt.lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .set_mode("sync", None, true);
+            }
+            crate::plugins::sync::run_cli(services, Some(&provider), &args)
+                .await
+                .map(|()| 0)
+                .map_err(|e| format!("{e:#}"))
+        }
     }
 }
