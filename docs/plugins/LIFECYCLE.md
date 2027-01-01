@@ -6,7 +6,9 @@
    checklist, accepts a direct `repo:member` selector, or installs all members, then
    installs the selected members from the same clone. Source build is the default; with
    `--prebuilt` the same source resolution/clone provides `source_commit` binding and
-   source manifests for release verification. An existing local `.tar.gz` argument with
+   source manifests for release verification (when no `--rev` is given and the derived
+   release tag exists in the clone, binding resolves at that tag's commit/manifest so
+   post-release default-branch commits do not break existing releases). An existing local `.tar.gz` argument with
    `--prebuilt` takes the offline archive path and does not clone or use the network.
 2. **Build (source, default)** — `cargo build --release` runs with JSON diagnostics,
    produces the cdylib, captures optional declared `lib/` assets, archives `Cargo.lock`,

@@ -21,7 +21,9 @@ offline archive the user names). The installer verifies the metadata schema, plu
 id/version/ABI, exact host target, `source_commit` against the cloned source checkout,
 archive size/SHA-256, `manifest.json` and `manifest_sha256`, `build.json` target/SDK/ABI
 and source commit, the `tarpi_plugin_v1` descriptor, and declared `lib/` assets before
-committing atomically.
+committing atomically. When no `--rev` is provided and the derived release tag exists,
+the source-commit/manifest binding resolves at that tag's checkout; an explicit `--rev`
+binds to that checkout.
 
 Checksums and the `source_commit` binding provide integrity/consistency checks: they
 detect truncated/tampered downloads and metadata/archive mismatches against the metadata

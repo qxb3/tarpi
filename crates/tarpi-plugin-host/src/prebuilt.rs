@@ -727,6 +727,67 @@ fn prebuilt_build_meta(build: &ArchiveBuildMeta) -> BuildMeta {
     }
 }
 
+fn git_tag_commit(clone_dir: &Path, tag: &str) -> Option<String> {
+    let out = std::process::Command::new("git")
+        .args(["rev-parse", "--verify", "--quiet", &format!("refs/tags/{tag}^{{commit}}")])
+        .current_dir(clone_dir)
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let commit = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    if commit.len() >= 40 && commit.chars().all(|c| c.is_ascii_hexdigit()) {
+        Some(commit)
+    } else {
+        None
+    }
+}
+
+fn manifest_at_commit(
+    clone_dir: &Path,
+    member_path: Option<&str>,
+    commit: &str,
+) -> Result<PluginManifest, PluginError> {
+    let manifest_rel = match member_path {
+        Some(path) => {
+            let normalized = path.replace('\\', "/").trim_matches('/').to_string();
+            format!("{normalized}/tarpi-plugin.toml")
+        }
+        None => "tarpi-plugin.toml".to_string(),
+    };
+    let spec = format!("{commit}:{manifest_rel}");
+    let out = std::process::Command::new("git")
+        .args(["show", &spec])
+        .current_dir(clone_dir)
+        .output()
+        .map_err(|e| {
+            PluginError::new(
+                error_code::LOAD_FAILED,
+                format!("cannot run git to read release manifest: {e}"),
+            )
+        })?;
+    if !out.status.success() {
+        return Err(PluginError::new(
+            error_code::INVALID_MANIFEST,
+            format!(
+                "cannot read {manifest_rel} at release commit {commit}: {}",
+                String::from_utf8_lossy(&out.stderr).trim()
+            ),
+        ));
+    }
+    let text = String::from_utf8(out.stdout).map_err(|_| {
+        PluginError::new(error_code::INVALID_MANIFEST, "release manifest is not UTF-8")
+    })?;
+    match tarpi_plugin_protocol::RepoManifest::parse_toml(&text)? {
+        tarpi_plugin_protocol::RepoManifest::Plugin(m) => Ok(m),
+        tarpi_plugin_protocol::RepoManifest::Group(_) => Err(PluginError::new(
+            error_code::INVALID_MANIFEST,
+            format!("release manifest `{manifest_rel}` is a group manifest, not a plugin manifest"),
+        )),
+    }
+}
+
 /// Install one selected plugin from a cloned repository using the release's
 /// combined `prebuilt.json` + target `.tar.gz` asset.
 pub fn install_cloned_plugin_prebuilt(
@@ -740,18 +801,42 @@ pub fn install_cloned_plugin_prebuilt(
     manifest.validate()?;
     let target = host_target_triple();
     let tag = prebuilt_release_tag(&manifest.version, member_path)?;
+    // Prebuilt release metadata is bound to the release tag's source commit.
+    // When no explicit `--rev` was requested and the derived release tag exists
+    // locally (cloned from the repository), use that tag's commit/manifest so a
+    // later default-branch commit does not break installing an older release.
+    let (source_commit, manifest_owned, requested_tag) = if opts.rev.is_none() {
+        if let Some(tag_commit) = git_tag_commit(&cloned.clone_dir, &tag) {
+            let tag_manifest = manifest_at_commit(&cloned.clone_dir, member_path, &tag_commit)?;
+            if tag_manifest.id != manifest.id || tag_manifest.version != manifest.version {
+                return Err(PluginError::new(
+                    error_code::INVALID_MANIFEST,
+                    format!(
+                        "release tag `{tag}` manifest `{}` {} does not match selected plugin `{}` {}",
+                        tag_manifest.id, tag_manifest.version, manifest.id, manifest.version
+                    ),
+                ));
+            }
+            (tag_commit, tag_manifest, Some(tag.clone()))
+        } else {
+            (cloned.commit.clone(), manifest.clone(), None)
+        }
+    } else {
+        (cloned.commit.clone(), manifest.clone(), None)
+    };
+    let manifest = &manifest_owned;
     let base = release_download_base(&cloned.repo, &tag)?;
     events(InstallEvent::Progress(format!(
         "fetching prebuilt metadata {} for {} {} ({target})",
         tag, manifest.id, manifest.version
     )));
     let meta = fetch_metadata(&format!("{base}/prebuilt.json"))?;
-    if !meta.source_commit.eq_ignore_ascii_case(&cloned.commit) {
+    if !meta.source_commit.eq_ignore_ascii_case(&source_commit) {
         return Err(PluginError::new(
             error_code::CONFLICT,
             format!(
                 "prebuilt.json source_commit {} does not match source checkout {}",
-                meta.source_commit, cloned.commit
+                meta.source_commit, source_commit
             ),
         ));
     }
@@ -779,7 +864,7 @@ pub fn install_cloned_plugin_prebuilt(
         Some(manifest),
         &target,
         Some(&artifact),
-        Some(&cloned.commit),
+        Some(&source_commit),
     )?;
     drop(cleanup_download);
     let origin = PrebuiltOrigin {
@@ -789,7 +874,7 @@ pub fn install_cloned_plugin_prebuilt(
         archive_sha256: artifact.sha256.clone(),
         sdk_tag: artifact.sdk_tag.clone(),
         abi_minor: artifact.abi_minor,
-        source_commit: Some(cloned.commit.clone()),
+        source_commit: Some(source_commit.clone()),
         offline: false,
     };
     let build_meta = prebuilt_build_meta(&verified.build);
@@ -798,8 +883,8 @@ pub fn install_cloned_plugin_prebuilt(
         &verified.manifest,
         &cloned.repo,
         member_path,
-        cloned.rev.as_deref(),
-        &cloned.commit,
+        cloned.rev.as_deref().or(requested_tag.as_deref()),
+        &source_commit,
         install_stage,
         &verified.artifact_name,
         &verified.artifact_sha,
@@ -1648,6 +1733,37 @@ pub extern "C" fn tarpi_plugin_v1() -> *const PluginDescriptor {{ &DESC }}
         assert_eq!(mixed_entry.origin(), "source");
         assert!(!mixed_entry.enabled);
         verify_entry(&plugins_mixed, &mixed_entry).unwrap();
+
+        // A later default-branch commit must not break installing an existing
+        // release: prebuilt resolution checks out the release tag's commit and
+        // manifest when no --rev was requested.
+        let git_repo = |args: &[&str]| {
+            let out = Command::new("git").args(args).current_dir(&repo).output().unwrap();
+            assert!(
+                out.status.success(),
+                "git {:?}: {}",
+                args,
+                String::from_utf8_lossy(&out.stderr)
+            );
+        };
+        git_repo(&["tag", "-a", &tag, "-m", &tag]);
+        fs::write(repo.join("README.extra"), b"post-release docs commit").unwrap();
+        git_repo(&["add", "-A"]);
+        git_repo(&["-c", "user.email=t@e", "-c", "user.name=T", "commit", "-qm", "post-release"]);
+        let head_after = String::from_utf8_lossy(
+            &Command::new("git").args(["rev-parse", "HEAD"]).current_dir(&repo).output().unwrap().stdout,
+        )
+        .trim()
+        .to_string();
+        assert_ne!(head_after, commit);
+        let plugins_tag = base.join("plugins-tag");
+        let tagged = crate::install_plugin(&plugins_tag, &opts, &mut |_| {}).unwrap();
+        assert_eq!(tagged.commit, commit);
+        assert_eq!(tagged.kind, crate::InstallKind::Installed);
+        assert_eq!(tagged.prebuilt.as_ref().unwrap().source_commit.as_deref(), Some(commit.as_str()));
+        let tagged_entry = load_registry(&plugins_tag).unwrap().plugins.get(id).unwrap().clone();
+        assert_eq!(tagged_entry.requested_ref.as_deref(), Some(tag.as_str()));
+        verify_entry(&plugins_tag, &tagged_entry).unwrap();
 
         // Wrong source_commit metadata is rejected before download.
         let bad_commit = "f".repeat(40);

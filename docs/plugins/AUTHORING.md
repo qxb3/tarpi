@@ -162,7 +162,10 @@ prebuilt install never runs `cargo` or `rustc`.
 
 Installer validation: schema version, plugin id/version/ABI, exact target match,
 `source_commit` against the cloned source checkout, required fields, and archive
-SHA-256/size before extraction. Missing plugin entries or unsupported targets fail
+SHA-256/size before extraction. Without `--rev`, when the derived release tag exists in
+the cloned repository, binding uses that tag's commit and manifest (so later default
+branch commits do not break installing an existing release); an explicit `--rev` binds
+to the requested checkout. Missing plugin entries or unsupported targets fail
 clearly and list the available entries/targets.
 
 ### Archive contract
