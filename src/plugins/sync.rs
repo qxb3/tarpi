@@ -64,6 +64,7 @@ struct Opened {
     scope: Scope,
     warnings: Vec<String>,
     workspace_key: String,
+    identity: Option<String>,
 }
 
 fn local_dir(services: &Services) -> Result<PathBuf, String> {
@@ -343,6 +344,7 @@ fn open_provider(
         scope: scope_hint.cloned().unwrap_or_default(),
         warnings,
         workspace_key: prep.workspace_key.clone(),
+        identity: prep.identity.clone(),
     })
 }
 
@@ -882,6 +884,12 @@ pub fn sync_round(
     let root = data_root_override
         .map(Path::to_path_buf)
         .unwrap_or_else(|| data_root(services));
+    // A connect copy starts without the device's own `api.yaml` /
+    // `embeddings.yaml` / `config.yaml` when the repository already has data.
+    // Merge device-local fields (API keys, embedding model paths, the local
+    // `sync:` block) from the plain local root on the first pull so they are
+    // not wiped out just because the shared files were not seeded.
+    let local_merge_root = (root != local_root).then(|| local_root.clone());
     let mut state = EngineState::load(&opened.state_dir);
     if state.base.is_empty() {
         // Legacy `.sync-state.json` base fallback.
@@ -895,6 +903,20 @@ pub fn sync_round(
             }
         }
     }
+    // A different remote/branch/path is a different repository: the old
+    // base must not be applied to it (that would look like mass deletion or
+    // conflicts). Providers that expose an identity (Git) drive this.
+    if let (Some(old), Some(new_id)) = (state.identity.as_deref(), opened.identity.as_deref()) {
+        if old != new_id {
+            state.base.clear();
+            state.revision = None;
+            state.scope.clear();
+        }
+    }
+    state.provider = Some(provider_id.to_string());
+    if let Some(id) = &opened.identity {
+        state.identity = Some(id.clone());
+    }
     let known_categories: HashSet<(String, String)> = rt
         .sync_categories()
         .into_iter()
@@ -905,8 +927,11 @@ pub fn sync_round(
         warnings: opened.warnings.clone(),
         ..Default::default()
     };
+    let save_state = |st: &EngineState| -> Result<(), String> {
+        st.save(&opened.state_dir)
+            .map_err(|e| format!("saving sync state: {e}"))
+    };
     let mut current_scope = requested_scope.clone().unwrap_or_else(|| opened.scope.clone());
-    let mut final_state = state.clone();
     let mut attempt = 0;
     loop {
         attempt += 1;
@@ -955,15 +980,17 @@ pub fn sync_round(
         if current_scope.is_empty() && requested_scope.is_none() && head.scope.is_none() {
             current_scope = Scope::default();
         }
-        if state.scope != current_scope.all_names() {
+        let scope_names = current_scope.all_names();
+        let mut state_dirty = false;
+        if state.scope != scope_names {
             let _ = sync_hook(
                 rt,
                 "sync.scope.changed",
-                json!({"provider": provider_id, "from": state.scope, "to": current_scope.all_names()}),
+                json!({"provider": provider_id, "from": state.scope, "to": scope_names}),
             );
-            final_state.scope = current_scope.all_names();
+            state.scope = scope_names.clone();
+            state_dirty = true;
         }
-        state.scope = current_scope.all_names();
         let cats = category_roots(rt, &current_scope);
         let (local_map, local_unreadable) =
             scan_local(rt, &root, &current_scope, &cats, clean_api);
@@ -990,8 +1017,9 @@ pub fn sync_round(
             .map(|(p, h)| (p.clone(), h.clone()))
             .collect();
         if remote_map.is_empty()
-            && scoped_base.keys().any(|p| current_scope.includes(p) || category_for(&cats, p).is_some())
-            && !head.revision.is_empty()
+            && scoped_base
+                .keys()
+                .any(|p| current_scope.includes(p) || category_for(&cats, p).is_some())
         {
             let _ = sync_hook(
                 rt,
@@ -1060,7 +1088,11 @@ pub fn sync_round(
         // Exact hashes both sides now agree on. A local edit that lands while
         // this round runs must stay *outside* the base so the next round
         // uploads it instead of treating the older remote copy as settled.
-        let mut base_updates: Vec<(String, Option<String>)> = Vec::new();
+        // Local-side actions advance `state.base` immediately (and persist it
+        // on retry/failure) so a raced push never replays a pull as a local
+        // edit and turns it into a bogus conflict. Remote-side actions stay
+        // in `pending_base` until the commit is accepted.
+        let mut pending_base: Vec<(String, Option<String>)> = Vec::new();
         let mut pulled_count = 0usize;
         let mut pushed_count = 0usize;
         let mut deleted_count = 0usize;
@@ -1070,10 +1102,15 @@ pub fn sync_round(
             let p = a.path().to_string();
             match (a, mode) {
                 (Action::Settled(_), _) => {
-                    base_updates.push((
-                        p.clone(),
-                        local_map.get(&p).map(|e| e.hash.clone()),
-                    ));
+                    match local_map.get(&p).map(|e| e.hash.clone()) {
+                        Some(h) => {
+                            state.base.insert(p.clone(), h);
+                        }
+                        None => {
+                            state.base.remove(&p);
+                        }
+                    }
+                    state_dirty = true;
                 }
                 (Action::Pull(_), SyncMode::Once | SyncMode::Pull) => {
                     let Some(remote) = remote_bytes.get(&p) else {
@@ -1095,7 +1132,11 @@ pub fn sync_round(
                             ) {
                                 return Ok(false);
                             }
-                            let local_bytes = std::fs::read(path).ok();
+                            let local_bytes = std::fs::read(path).ok().or_else(|| {
+                                local_merge_root.as_ref().and_then(|lr| {
+                                    std::fs::read(tarpi_sync_core::to_fs(lr, &p)).ok()
+                                })
+                            });
                             let new_bytes = if category_for(&cats, &p).is_some() {
                                 remote.clone()
                             } else {
@@ -1115,6 +1156,9 @@ pub fn sync_round(
                         Ok(changed) => changed,
                         Err(e) => {
                             let _ = sync_hook(rt, "sync.error", json!({"provider": provider_id, "error": e}));
+                            if state_dirty {
+                                let _ = save_state(&state);
+                            }
                             close_provider(rt, &opened);
                             return Err(format!("writing {p}: {e}"));
                         }
@@ -1125,15 +1169,12 @@ pub fn sync_round(
                         // a conflict copy instead of overwriting it.
                         continue;
                     }
-                    base_updates.push((
-                        p.clone(),
-                        Some(
-                            remote_map
-                                .get(&p)
-                                .map(|e| e.hash.clone())
-                                .unwrap_or_else(|| crate::mirror::hash_bytes(remote)),
-                        ),
-                    ));
+                    let agreed = remote_map
+                        .get(&p)
+                        .map(|e| e.hash.clone())
+                        .unwrap_or_else(|| crate::mirror::hash_bytes(remote));
+                    state.base.insert(p.clone(), agreed);
+                    state_dirty = true;
                     pulled_count += 1;
                 }
                 (Action::DeleteLocal(_), SyncMode::Once | SyncMode::Pull) => {
@@ -1161,12 +1202,16 @@ pub fn sync_round(
                         .map_err(|e| e.to_string());
                     match changed {
                         Ok(true) => {
-                            base_updates.push((p.clone(), None));
+                            state.base.remove(&p);
+                            state_dirty = true;
                             deleted_count += 1;
                         }
                         Ok(false) => continue,
                         Err(e) => {
                             let _ = sync_hook(rt, "sync.error", json!({"provider": provider_id, "error": e}));
+                            if state_dirty {
+                                let _ = save_state(&state);
+                            }
                             close_provider(rt, &opened);
                             return Err(format!("deleting {p}: {e}"));
                         }
@@ -1177,12 +1222,15 @@ pub fn sync_round(
                     let bytes = match std::fs::read(&fs) {
                         Ok(b) => b,
                         Err(e) => {
+                            if state_dirty {
+                                let _ = save_state(&state);
+                            }
                             close_provider(rt, &opened);
                             return Err(format!("reading {p}: {e}"));
                         }
                     };
                     let clean = cleaned_bytes(rt, &cats, &p, &bytes, clean_api);
-                    base_updates.push((
+                    pending_base.push((
                         p.clone(),
                         Some(crate::mirror::hash_bytes(&clean)),
                     ));
@@ -1191,7 +1239,7 @@ pub fn sync_round(
                 }
                 (Action::DeleteRemote(_), SyncMode::Once | SyncMode::Push) => {
                     deletes.push(p.clone());
-                    base_updates.push((p.clone(), None));
+                    pending_base.push((p.clone(), None));
                     deleted_count += 1;
                 }
                 (Action::ConflictPull(_), SyncMode::Once | SyncMode::Pull) => {
@@ -1214,7 +1262,11 @@ pub fn sync_round(
                             ) {
                                 return Ok(false);
                             }
-                            let local_bytes = std::fs::read(path).ok();
+                            let local_bytes = std::fs::read(path).ok().or_else(|| {
+                                local_merge_root.as_ref().and_then(|lr| {
+                                    std::fs::read(tarpi_sync_core::to_fs(lr, &p)).ok()
+                                })
+                            });
                             if let Some(local) = &local_bytes {
                                 let conflict = crate::mirror::write_conflict_copy(path, local)
                                     .map_err(crate::store::StorageError::from_anyhow)?;
@@ -1250,6 +1302,9 @@ pub fn sync_round(
                         Ok(changed) => changed,
                         Err(e) => {
                             let _ = sync_hook(rt, "sync.error", json!({"provider": provider_id, "error": e}));
+                            if state_dirty {
+                                let _ = save_state(&state);
+                            }
                             close_provider(rt, &opened);
                             return Err(format!("writing {p}: {e}"));
                         }
@@ -1257,15 +1312,12 @@ pub fn sync_round(
                     if !changed {
                         continue;
                     }
-                    base_updates.push((
-                        p.clone(),
-                        Some(
-                            remote_map
-                                .get(&p)
-                                .map(|e| e.hash.clone())
-                                .unwrap_or_else(|| crate::mirror::hash_bytes(remote)),
-                        ),
-                    ));
+                    let agreed = remote_map
+                        .get(&p)
+                        .map(|e| e.hash.clone())
+                        .unwrap_or_else(|| crate::mirror::hash_bytes(remote));
+                    state.base.insert(p.clone(), agreed);
+                    state_dirty = true;
                     conflict_count += 1;
                     let _ = sync_hook(rt, "sync.conflict", json!({"path": p, "resolution": "pull"}));
                 }
@@ -1282,7 +1334,7 @@ pub fn sync_round(
                         .as_deref()
                         .map(|b| cleaned_bytes(rt, &cats, &p, b, clean_api))
                         .unwrap_or_default();
-                    base_updates.push((
+                    pending_base.push((
                         p.clone(),
                         Some(crate::mirror::hash_bytes(&clean)),
                     ));
@@ -1301,6 +1353,9 @@ pub fn sync_round(
                 "sync.push.before",
                 json!({"provider": provider_id, "paths": puts.iter().map(|(p, _)| p.clone()).collect::<Vec<_>>(), "deletes": deletes}),
             ) {
+                if state_dirty {
+                    let _ = save_state(&state);
+                }
                 close_provider(rt, &opened);
                 return Err(reason);
             }
@@ -1319,6 +1374,9 @@ pub fn sync_round(
                 Ok(v) => v,
                 Err(e) => {
                     let _ = sync_hook(rt, "sync.error", json!({"provider": provider_id, "error": e.message}));
+                    if state_dirty {
+                        let _ = save_state(&state);
+                    }
                     close_provider(rt, &opened);
                     return Err(format!("sync commit failed: {}", e.message));
                 }
@@ -1326,6 +1384,9 @@ pub fn sync_round(
             let outcome: CommitOutcome = match serde_json::from_value(val) {
                 Ok(o) => o,
                 Err(e) => {
+                    if state_dirty {
+                        let _ = save_state(&state);
+                    }
                     close_provider(rt, &opened);
                     return Err(format!("sync.commit reply: {e}"));
                 }
@@ -1335,10 +1396,25 @@ pub fn sync_round(
                     if let Some(r) = revision {
                         new_revision = r;
                     }
+                    for (p, hash) in pending_base {
+                        match hash {
+                            Some(h) => {
+                                state.base.insert(p, h);
+                            }
+                            None => {
+                                state.base.remove(&p);
+                            }
+                        }
+                    }
                     let _ = sync_hook(rt, "sync.push.after", json!({"provider": provider_id, "revision": new_revision}));
                 }
                 CommitOutcome::Conflict { revision } => {
                     let _ = revision;
+                    // Keep the base for pulls/deletes already applied this
+                    // attempt; pending pushes stay unbased and are retried.
+                    if state_dirty {
+                        save_state(&state)?;
+                    }
                     if attempt < 3 {
                         need_retry = true;
                     } else {
@@ -1348,6 +1424,9 @@ pub fn sync_round(
                 }
                 CommitOutcome::Failed { message, .. } => {
                     let _ = sync_hook(rt, "sync.error", json!({"provider": provider_id, "error": message}));
+                    if state_dirty {
+                        let _ = save_state(&state);
+                    }
                     close_provider(rt, &opened);
                     return Err(format!("sync provider failed: {message}"));
                 }
@@ -1359,21 +1438,10 @@ pub fn sync_round(
         // Advance the base to the exact agreed hashes from this round; do
         // not rescan local files, which could fold a concurrent local save
         // into the base and make the older remote copy look unchanged.
-        for (p, hash) in base_updates {
-            match hash {
-                Some(h) => {
-                    final_state.base.insert(p, h);
-                }
-                None => {
-                    final_state.base.remove(&p);
-                }
-            }
-        }
-        final_state.provider = Some(provider_id.to_string());
-        final_state.revision = Some(new_revision.clone());
-        if let Err(e) = final_state.save(&opened.state_dir) {
+        state.revision = Some(new_revision.clone());
+        if let Err(e) = save_state(&state) {
             close_provider(rt, &opened);
-            return Err(format!("saving sync state: {e}"));
+            return Err(e);
         }
         stats.pulled += pulled_count;
         stats.pushed += pushed_count;
@@ -1393,6 +1461,52 @@ pub fn sync_round(
     }
 }
 
+/// Whether the remote repository already contains files in the provider's
+/// synced scope. Used before seeding a fresh `connect` copy so a repository
+/// with data always wins over stale local files (seeding otherwise makes
+/// every differing file look like a two-sided conflict and can overwrite the
+/// repository with local copies).
+pub fn remote_has_scoped_files(
+    services: &Arc<Services>,
+    cfg: &FileConfig,
+    provider_id: &str,
+    data_root_override: Option<&Path>,
+) -> Result<bool, String> {
+    if provider_id == "server" {
+        return Err("server provider is not a plugin sync provider".into());
+    }
+    let local_root = local_dir(services)?;
+    let _round_lock = crate::mirror::SyncLock::acquire(&local_root.join(".sync.lock"))
+        .map_err(|e| format!("locking sync round: {e}"))?;
+    let mut rt = SyncRuntime::locked(services);
+    let opened = open_provider(
+        services,
+        &mut rt,
+        cfg,
+        provider_id,
+        "connect",
+        data_root_override,
+        None,
+    )?;
+    let head = rt.worker_call(
+        &opened.plugin_id,
+        "sync.head",
+        json!({"session_token": opened.session.session_token}),
+        60_000,
+    );
+    let result = match head {
+        Ok(v) => serde_json::from_value::<RemoteHead>(v)
+            .map(|h| !h.entries.is_empty())
+            .map_err(|e| format!("sync provider `{provider_id}` returned malformed head: {e}")),
+        Err(e) => Err(format!(
+            "sync provider `{provider_id}` head failed: {}",
+            e.message
+        )),
+    };
+    close_provider(&mut rt, &opened);
+    result
+}
+
 /// Set the provider-wide scope (provider-owned item selection).
 pub fn set_items(
     services: &Arc<Services>,
@@ -1405,6 +1519,9 @@ pub fn set_items(
         return Err("sync provider `server` uses `sync.server.items` in config.yaml".into());
     }
     let scope = Scope::parse(names)?;
+    let local_root = local_dir(services)?;
+    let _round_lock = crate::mirror::SyncLock::acquire(&local_root.join(".sync.lock"))
+        .map_err(|e| format!("locking sync round: {e}"))?;
     let opened = open_provider(services, rt, cfg, provider_id, "sync", None, None)?;
     if !opened.session.capabilities.set_scope {
         close_provider(rt, &opened);
@@ -1498,23 +1615,8 @@ pub async fn run_cli(
             .filter(|s| !s.is_empty())
             .map(str::to_string)
             .collect();
-        let scope = Scope::parse(&names).map_err(|e| anyhow::anyhow!("--set-items: {e}"))?;
-        let opened = open_provider(&services, &mut rt, &cfg, &provider, "sync", None, None)
-            .map_err(|e| anyhow::anyhow!(e))?;
-        if !opened.session.capabilities.set_scope {
-            close_provider(&mut rt, &opened);
-            anyhow::bail!("sync provider `{provider}` does not support set_scope/.item-settings");
-        }
-        let all = scope.all_names();
-        let res = rt.worker_call(
-            &opened.plugin_id,
-            "sync.set_scope",
-            json!({"session_token": opened.session.session_token, "scope": all}),
-            60_000,
-        )
-        .map_err(|e| anyhow::anyhow!(e.message));
-        close_provider(&mut rt, &opened);
-        res?;
+        let all = crate::plugins::sync::set_items(&services, &mut rt, &cfg, &provider, &names)
+            .map_err(|e| anyhow::anyhow!("--set-items: {e}"))?;
         println!("sync items saved: {}", if all.is_empty() { "(nothing)".to_string() } else { all.join(", ") });
         return Ok(());
     }

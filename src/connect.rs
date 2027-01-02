@@ -1171,12 +1171,26 @@ pub async fn run(services: std::sync::Arc<crate::services::Services>) -> Result<
                 .map_err(|e| anyhow!("{e}"))?;
         std::fs::create_dir_all(&copy_root)
             .with_context(|| format!("creating {}", copy_root.display()))?;
-        // Seed an empty connect copy from this device's own data (existing
-        // repository data always wins once the first round runs).
+        // Seed an empty connect copy from this device's own data only when
+        // the repository has no synced files yet. Seeding over an existing
+        // repository with an empty sync base would make every differing file
+        // a two-sided conflict (and local copies, being freshly written, would
+        // win and overwrite the repository).
         let empty = std::fs::read_dir(&copy_root)
             .map(|mut d| d.next().is_none())
             .unwrap_or(false);
-        if empty {
+        let remote_has_files = if empty {
+            crate::plugins::sync::remote_has_scoped_files(
+                &services,
+                &cfg,
+                &which,
+                Some(&copy_root),
+            )
+            .map_err(|e| anyhow!("{e}"))?
+        } else {
+            true
+        };
+        if empty && !remote_has_files {
             let local_root = config::StorageRoot::for_root(local.clone());
             if let Some(data_dir) = local_root.data_root() {
                 if data_dir != copy_root {

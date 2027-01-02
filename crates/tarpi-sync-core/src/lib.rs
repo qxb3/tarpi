@@ -181,7 +181,10 @@ impl Scope {
         match path {
             "api.yaml" => self.api,
             "formatting.yaml" => self.formatting,
-            "system-prompt.jsonl" | "vector-memory.yaml" | "embeddings.yaml" => self.system,
+            "system-prompt.jsonl"
+            | "vector-memory.yaml"
+            | "embeddings.yaml"
+            | "summarize-prompt.yaml" => self.system,
             "config.yaml" => self.config,
             "command_history" => self.command_hist,
             p if p.starts_with("presets/") => self.preset,
@@ -292,6 +295,7 @@ pub fn valid_path(p: &str) -> bool {
             | "system-prompt.jsonl"
             | "vector-memory.yaml"
             | "embeddings.yaml"
+            | "summarize-prompt.yaml"
             | "config.yaml"
             | "command_history"
             | "global-variables.json"
@@ -482,6 +486,11 @@ pub struct EngineState {
     pub scope: Vec<String>,
     #[serde(default)]
     pub workspace_key: Option<String>,
+    /// Provider-defined repository identity (for Git: remote/branch/path).
+    /// When it changes, the persisted base belongs to a different remote and
+    /// must not be applied to the new one.
+    #[serde(default)]
+    pub identity: Option<String>,
 }
 
 impl EngineState {
@@ -508,6 +517,7 @@ impl EngineState {
                             base,
                             scope: Vec::new(),
                             workspace_key: None,
+                            identity: None,
                         };
                     }
                 }
@@ -546,6 +556,10 @@ mod tests {
         assert!(s.chat && s.api && !s.config);
         assert!(s.includes("chats/A.jsonl"));
         assert!(s.includes("api.yaml"));
+        assert!(!s.includes("summarize-prompt.yaml"));
+        assert!(Scope::parse(&["system".into()])
+            .unwrap()
+            .includes("summarize-prompt.yaml"));
         assert!(!s.includes("config.yaml"));
         assert!(s.includes("plugins/org.example.fixture/sync/data/a.json"));
         assert!(s.plugin_categories().contains(&("org.example.fixture".into(), "data".into())));
@@ -599,6 +613,7 @@ mod tests {
         assert_eq!(clean, api);
         assert!(!valid_path("../x"));
         assert!(valid_path("chats/A/A01.jsonl"));
+        assert!(valid_path("summarize-prompt.yaml"));
         let scope = Scope::parse(&["chat".into(), "x.a.data".into()]).unwrap();
         let bytes = item_settings_bytes(&scope);
         let names = parse_item_settings_bytes(&bytes).unwrap();

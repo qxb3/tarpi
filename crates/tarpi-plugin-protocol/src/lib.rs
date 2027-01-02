@@ -2048,6 +2048,10 @@ pub struct PreparedProvider {
     pub warnings: Vec<String>,
     #[serde(default)]
     pub writable_scope: Option<Vec<String>>,
+    /// Optional provider repository identity (remote/branch/path). The host
+    /// clears its persisted base when the identity changes.
+    #[serde(default)]
+    pub identity: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
