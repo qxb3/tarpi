@@ -15,7 +15,10 @@ screens, modals, slots, and anchors is [reference/surfaces.md](reference/surface
   `Absolute{x,y}`, and `Relative{base,dx,dy}`. Missing anchors resolve as `found=false`
   and layers are skipped.
 - **Slots** — plugins register slots and implement `measure` (rows or cols) plus render.
-  Host reserves space from measurements only; draw passes cannot alter layout.
+  Host reserves space from measurements only; draw passes cannot alter layout. On the
+  chat screen, `status.left` and `status.right` reserve columns at the ends of the
+  status row so built-in scroll, status, and token text stays beside them;
+  `title.left` slots render after the chat path on the title row.
 - **Custom screens/modals** — registered by id, opened via `ui.open_screen` /
   `ui.open_modal`; input is delivered to the top plugin modal first, then host, then
   bubble hooks. Cursor and hit regions are owned by the top active surface.

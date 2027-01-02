@@ -76,6 +76,7 @@ pub fn draw(f: &mut Frame, app: &App, render: &mut RenderState) -> FrameLayout {
         modal: ModalRender::None,
         ask: AskBoxRender::default(),
     };
+    frame.layout.title_slots.clear();
     // Title + one message row + a 3-row input box + status row.
     if area.width < 10 || area.height < 6 {
         f.render_widget(Paragraph::new("too small"), area);
@@ -786,6 +787,10 @@ mod tests {
             rows[chars_y - 1]
         );
         assert!(rows[help_y].contains("/help"), "{}", rows[help_y]);
+        assert!(
+            !text.contains("PLUGINS"),
+            "no plugin group without plugin commands: {text}"
+        );
     }
 
     #[test]

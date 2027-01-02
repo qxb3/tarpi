@@ -38,7 +38,9 @@ pub struct Layout {
     /// `(screen row, index)` of each spelling-menu entry.
     pub spell_rows: Vec<(u16, usize)>,
     /// `(screen row, command)` of each completion-menu entry.
-    pub comp_rows: Vec<(u16, &'static str)>,
+    pub comp_rows: Vec<(u16, String)>,
+    /// `(slot key, rect)` of plugin `title.left` slots on the header row.
+    pub title_slots: Vec<(String, Rect)>,
     /// `(screen row, index)` of each `/import` path-menu entry.
     pub path_rows: Vec<(u16, usize)>,
     /// `(message index, first line, end line)` of every drawn message.
@@ -91,6 +93,7 @@ impl Default for Layout {
             scroll_below_area: Rect::default(),
             spell_rows: Vec::new(),
             comp_rows: Vec::new(),
+            title_slots: Vec::new(),
             path_rows: Vec::new(),
             line_map: Vec::new(),
             viewport_h: 20,

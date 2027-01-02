@@ -212,6 +212,8 @@ Typing `/` opens a menu of commands above the message box. The menu narrows as y
 | Esc or Ctrl+C | Hide the menu. The box keeps its text. |
 
 The menu lists short forms such as `/summ`, `/nc`, `/db`, `/n`, `/c`, `/u`, `/q` and `/h`.
+Commands registered by active plugins appear in a separate `PLUGINS` group at the end of
+the menu; when no active plugin registers a visible command, that group is not shown.
 
 Esc or Ctrl+C with a menu open only hides that menu. It does not quit, stop a reply, cancel an edit or leave a mode. With no menu open, Esc does what it normally does.
 

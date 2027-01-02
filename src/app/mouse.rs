@@ -234,10 +234,15 @@ impl App {
                 }
                 if self.ui.layout.comp_area.contains(pos) {
                     // A click on a command of the menu fills it in.
-                    if let Some(&(_, name)) =
-                        self.ui.layout.comp_rows.iter().find(|(y, _)| *y == m.row)
-                    {
-                        if self.accept_completion(name) {
+                    let clicked = self
+                        .ui
+                        .layout
+                        .comp_rows
+                        .iter()
+                        .find(|(y, _)| *y == m.row)
+                        .map(|(_, name)| name.clone());
+                    if let Some(name) = clicked {
+                        if self.accept_completion(&name) {
                             self.submit().await;
                         }
                     } else if let Some(&(_, i)) =

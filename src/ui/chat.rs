@@ -24,10 +24,11 @@ pub struct TitleBar<'a> {
     pub app: &'a App,
 }
 
-impl Component for TitleBar<'_> {
-    fn render(&mut self, f: &mut Frame, area: Rect) {
+impl TitleBar<'_> {
+    pub fn render(&mut self, f: &mut Frame, area: Rect, layout: &mut AppLayout) {
         let theme = theme::current();
         let width = area.width as usize;
+        layout.title_slots.clear();
         if width == 0 || area.height == 0 {
             return;
         }
@@ -50,29 +51,58 @@ impl Component for TitleBar<'_> {
         // first, then the dot, before crowding the chat path.
         let full = format!("● {backend}");
         let show_label = width >= 100;
+        let left_slots = crate::plugins::ui::measure_title_left_slots(self.app, area);
+        let slot_total: usize = left_slots.iter().map(|(_, w)| *w as usize).sum();
         let path_need = if path.is_empty() {
             0
         } else {
-            cols_of(&path) + 2
+            cols_of(&path) + 2 + slot_total
         };
-        let right_w = if show_label && path_need + cols_of(&full) <= width {
-            Some(cols_of(&full))
-        } else if path.is_empty() || (width >= 10 && path_need < width) {
-            Some(1)
+        let right_width = |need: usize| -> Option<usize> {
+            if show_label && need + cols_of(&full) <= width {
+                Some(cols_of(&full))
+            } else if path.is_empty() || (width >= 10 && need < width) {
+                Some(1)
+            } else {
+                None
+            }
+        };
+        let mut right_w = right_width(path_need);
+        let mut left_room = width
+            .saturating_sub(right_w.unwrap_or(0) + if right_w.is_some() { 2 } else { 0 });
+        let mut show_slots = !left_slots.is_empty() && !path.is_empty();
+        if show_slots && left_room <= slot_total {
+            show_slots = false;
+            let base_need = cols_of(&path) + 2;
+            right_w = right_width(base_need);
+            left_room = width
+                .saturating_sub(right_w.unwrap_or(0) + if right_w.is_some() { 2 } else { 0 });
+        }
+        let slot_total_eff = if show_slots { slot_total } else { 0 };
+        let path_room = left_room.saturating_sub(slot_total_eff);
+        let path_text = if path.is_empty() {
+            String::new()
         } else {
-            None
+            fit_cols(&path, path_room.max(1))
         };
-        let left_room =
-            width.saturating_sub(right_w.unwrap_or(0) + if right_w.is_some() { 2 } else { 0 });
-        let path = fit_cols(&path, left_room.max(1));
-        if !path.is_empty() {
+        let path_w = cols_of(&path_text) as u16;
+        if !path_text.is_empty() {
             f.render_widget(
                 Paragraph::new(Line::from(Span::styled(
-                    path,
+                    path_text,
                     Style::default().fg(theme.fg),
                 ))),
                 area,
             );
+        }
+        if show_slots {
+            let mut x = area.x.saturating_add(path_w);
+            for (key, size) in &left_slots {
+                layout
+                    .title_slots
+                    .push((key.clone(), Rect::new(x, area.y, *size, 1)));
+                x = x.saturating_add(*size);
+            }
         }
         if let Some(rw) = right_w {
             let use_label = rw > 1;
@@ -682,9 +712,29 @@ impl StatusBar<'_> {
         let below = (self.app.chat_session.scroll > 0)
             .then(|| format!("\u{2193} {} lines below", self.app.chat_session.scroll));
 
+        // Plugin status slots reserve their own columns at the row's edges so
+        // the built-in scroll button/status/stats stay readable beside them.
+        let (slot_left, slot_right) =
+            crate::plugins::ui::measure_status_slots(self.app, area);
+        let left_pad = if slot_left > 0 {
+            slot_left.saturating_add(2).min(area.width)
+        } else {
+            0
+        };
+        let right_pad = if slot_right > 0 {
+            slot_right
+                .saturating_add(2)
+                .min(area.width.saturating_sub(left_pad))
+        } else {
+            0
+        };
+        let content_w = area.width.saturating_sub(left_pad).saturating_sub(right_pad);
+        let content_x = area.x.saturating_add(left_pad);
+        let content_area = Rect::new(content_x, area.y, content_w, 1);
+
         // The `:` command line takes over this row while it is open.
         if self.app.chat_session.input.mode == Mode::Command {
-            let w = area.width as usize;
+            let w = content_w as usize;
             let mut shown_cmd: Vec<char> = Vec::new();
             let mut used = 0usize;
             for c in self.app.chat_session.input.command_text().chars().rev() {
@@ -697,13 +747,13 @@ impl StatusBar<'_> {
             }
             shown_cmd.reverse();
             let cmd_str: String = shown_cmd.into_iter().collect();
-            let cursor = (area.x + 1 + used as u16, area.y);
+            let cursor = (content_x + 1 + used as u16, area.y);
             f.render_widget(
                 Paragraph::new(Line::from(vec![
                     Span::styled(":", theme.role_style(Role::Info)),
                     Span::raw(cmd_str),
                 ])),
-                area,
+                content_area,
             );
             if let Some(l) = self.app.chat_session.input.command_live() {
                 let info = match l.count {
@@ -721,7 +771,7 @@ impl StatusBar<'_> {
                     f.render_widget(
                         Paragraph::new(Line::from(Span::styled(info, Style::default().fg(color))))
                             .alignment(Alignment::Right),
-                        area,
+                        content_area,
                     );
                 }
             }
@@ -752,12 +802,12 @@ impl StatusBar<'_> {
         let show_stats = area.width >= 60;
 
         let has_status = !status.is_empty();
-        let mut left_w = 0usize;
-        let mut cursor_x = area.x;
+        let mut left_w = left_pad as usize;
+        let mut cursor_x = content_x;
 
         // The "↓ n lines below" jump is a real button: hovering it lights it up.
         if let Some(b) = &below {
-            let bw = (cols_of(b) as u16).min(area.width.saturating_sub(cursor_x - area.x));
+            let bw = (cols_of(b) as u16).min(content_w);
             let rect = Rect::new(cursor_x, area.y, bw, 1);
             let mut button = Button::secondary(b).hovered(is_hovered(rect, self.app.hover_pos()));
             button.render(f, rect);
@@ -785,18 +835,18 @@ impl StatusBar<'_> {
             left_w += cols_of(&status);
             tail.push(Span::styled(status, rest_style));
         }
-        if !tail.is_empty() && cursor_x < area.x + area.width {
-            let avail = area.width.saturating_sub(cursor_x - area.x);
+        if !tail.is_empty() && cursor_x < content_x + content_w {
+            let avail = (content_x + content_w).saturating_sub(cursor_x);
             f.render_widget(
                 Paragraph::new(Line::from(tail)),
                 Rect::new(cursor_x, area.y, avail, 1),
             );
         }
-        if show_stats && left_w + 3 + cols_of(&stats) <= area.width as usize {
+        if show_stats && left_w + 3 + cols_of(&stats) <= content_w as usize {
             f.render_widget(
                 Paragraph::new(Line::from(Span::styled(stats, theme.muted_style())))
                     .alignment(Alignment::Right),
-                area,
+                content_area,
             );
         }
         None
@@ -851,7 +901,7 @@ pub fn draw_chat(
     .split(area);
 
     let mut title = TitleBar { app };
-    title.render(f, chunks[0]);
+    title.render(f, chunks[0], &mut frame.layout);
     let mut scroll = app.chat_session.scroll;
     let mut reveal_consumed = false;
     let mut messages = MessageView {

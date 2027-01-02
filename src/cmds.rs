@@ -16,6 +16,7 @@ pub const SECTION_CHARACTERS: &str = "Characters";
 pub const SECTION_WRITING: &str = "Writing";
 pub const SECTION_TOOLS: &str = "Tools";
 pub const SECTION_CHAT: &str = "Chat";
+pub const SECTION_PLUGINS: &str = "Plugins";
 
 /// One entry of the completion menu.
 pub struct Cmd {
@@ -32,14 +33,93 @@ pub struct Cmd {
     pub section: &'static str,
 }
 
-impl Cmd {
-    /// What choosing the command puts in the input box: `/name ` (with a
-    /// space to type its argument after) when it takes one, else just `/name`.
+/// One entry of the live `/` command menu: a built-in command or a command
+/// registered by an active plugin. Plugin commands carry a `Plugins` section
+/// and are only listed while their plugin is active.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MenuCmd {
+    pub name: String,
+    pub aliases: Vec<String>,
+    pub desc: String,
+    pub args: bool,
+    pub section: &'static str,
+}
+
+impl MenuCmd {
+    pub fn from_builtin(c: &Cmd) -> Self {
+        Self {
+            name: c.name.to_string(),
+            aliases: if c.alias.is_empty() {
+                Vec::new()
+            } else {
+                vec![c.alias.to_string()]
+            },
+            desc: c.desc.to_string(),
+            args: c.args,
+            section: c.section,
+        }
+    }
+
+    pub fn from_plugin(reg: &tarpi_plugin_protocol::CommandRegistration) -> Self {
+        let mut aliases: Vec<String> = reg
+            .aliases
+            .iter()
+            .filter(|a| !a.trim().is_empty())
+            .cloned()
+            .collect();
+        aliases.sort();
+        aliases.dedup();
+        let schema = &reg.args_schema;
+        let schema_args = schema
+            .get("properties")
+            .and_then(serde_json::Value::as_object)
+            .is_some_and(|m| !m.is_empty())
+            || schema
+                .get("required")
+                .and_then(serde_json::Value::as_array)
+                .is_some_and(|a| !a.is_empty());
+        let usage_args = reg
+            .usage
+            .as_deref()
+            .is_some_and(|u| u.contains('<') || u.contains('['));
+        let desc = if reg.description.trim().is_empty() {
+            reg.usage
+                .as_deref()
+                .map(str::trim)
+                .filter(|u| !u.is_empty())
+                .map(str::to_string)
+                .unwrap_or_else(|| reg.name.clone())
+        } else {
+            reg.description.trim().to_string()
+        };
+        Self {
+            name: reg.name.clone(),
+            aliases,
+            desc,
+            args: schema_args || usage_args,
+            section: SECTION_PLUGINS,
+        }
+    }
+
     pub fn fill(&self) -> String {
         if self.args {
             format!("/{} ", self.name)
         } else {
             format!("/{}", self.name)
+        }
+    }
+
+    pub fn label(&self) -> String {
+        if self.aliases.is_empty() {
+            format!("/{}", self.name)
+        } else {
+            let aliases = self
+                .aliases
+                .iter()
+                .map(|a| format!("/{a}"))
+                .collect::<Vec<_>>()
+                .join(", ");
+            format!("/{} ({})", self.name, aliases)
         }
     }
 }
@@ -402,7 +482,7 @@ mod tests {
 
     #[test]
     fn only_commands_with_arguments_leave_a_space() {
-        let fill = |w: &str| matches(w)[0].fill();
+        let fill = |w: &str| MenuCmd::from_builtin(matches(w)[0]).fill();
         assert_eq!(fill("import"), "/import ");
         assert_eq!(fill("regen"), "/regen ");
         assert_eq!(fill("swipe"), "/swipe ");
@@ -528,6 +608,38 @@ mod tests {
         // Cursor before a leading-space command is unchanged.
         let (_, cursor) = cycle_reply_mode("  /n x", 1).unwrap();
         assert_eq!(cursor, 1);
+    }
+
+    #[test]
+    fn plugin_commands_become_plugin_section_menu_entries() {
+        use serde_json::json;
+        let reg = tarpi_plugin_protocol::CommandRegistration {
+            name: "one-shot".into(),
+            aliases: vec![],
+            description: "lock this chat (permanent)".into(),
+            usage: None,
+            args_schema: json!({"type": "object"}),
+            hidden: false,
+        };
+        let cmd = MenuCmd::from_plugin(&reg);
+        assert_eq!(cmd.name, "one-shot");
+        assert_eq!(cmd.section, SECTION_PLUGINS);
+        assert_eq!(cmd.label(), "/one-shot");
+        assert_eq!(cmd.fill(), "/one-shot");
+        assert!(!cmd.args);
+
+        let takes_args = tarpi_plugin_protocol::CommandRegistration {
+            name: "fixture".into(),
+            aliases: vec!["fx".into()],
+            description: "Fixture command".into(),
+            usage: Some("/fixture [action]".into()),
+            args_schema: json!({"type": "object", "properties": {"action": {"type": "string"}}}),
+            hidden: false,
+        };
+        let cmd = MenuCmd::from_plugin(&takes_args);
+        assert_eq!(cmd.label(), "/fixture (/fx)");
+        assert_eq!(cmd.fill(), "/fixture ");
+        assert!(cmd.args);
     }
 
     #[test]

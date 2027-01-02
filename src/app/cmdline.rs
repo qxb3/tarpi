@@ -9,16 +9,45 @@ use super::Mode;
 use crate::keybinds::Action;
 
 impl App {
-    /// The commands the menu offers for `word`.
-    pub(super) fn menu_commands(&self, word: &str) -> Vec<&'static cmds::Cmd> {
-        cmds::matches(word)
+    /// The commands the menu offers for `word`: built-in matches in table
+    /// order, then active plugin commands under the `Plugins` section.
+    pub(super) fn menu_commands(&self, word: &str) -> Vec<cmds::MenuCmd> {
+        let lower = word.to_lowercase();
+        let mut out: Vec<cmds::MenuCmd> = cmds::matches(word)
+            .into_iter()
+            .map(cmds::MenuCmd::from_builtin)
+            .collect();
+        let Some(rt) = self.runtime.services.plugin_runtime() else {
+            return out;
+        };
+        let guard = rt.lock().unwrap_or_else(|e| e.into_inner());
+        let mut by_name = Vec::new();
+        let mut by_alias = Vec::new();
+        for (_name, reg) in guard.runtime.commands() {
+            if reg.hidden {
+                continue;
+            }
+            let cmd = cmds::MenuCmd::from_plugin(&reg);
+            if cmd.name.to_lowercase().starts_with(&lower) {
+                by_name.push(cmd);
+            } else if cmd
+                .aliases
+                .iter()
+                .any(|a| a.to_lowercase().starts_with(&lower))
+            {
+                by_alias.push(cmd);
+            }
+        }
+        out.extend(by_name);
+        out.extend(by_alias);
+        out
     }
 
     /// The completion menu, when it should show: the box is in INSERT mode
     /// and holds one `/word` and nothing else. The entries are the commands
     /// that word starts; then the highlighted entry (the top one until Tab /
     /// the arrows move it) and whether it has been filled into the box yet.
-    pub fn completion(&self) -> Option<(Vec<&'static cmds::Cmd>, usize, bool)> {
+    pub fn completion(&self) -> Option<(Vec<cmds::MenuCmd>, usize, bool)> {
         if !self.ui.command_menu
             || self.chat_session.editing.is_some()
             || self.chat_session.comp.done
@@ -183,13 +212,14 @@ impl App {
         let word = cmds::typed_word(&self.chat_session.input.text)
             .unwrap_or("")
             .to_lowercase();
-        let complete = cmds::COMMANDS
-            .iter()
-            .any(|c| c.name == word || (!c.alias.is_empty() && c.alias == word));
+        let complete = list.iter().any(|c| {
+            c.name.eq_ignore_ascii_case(&word)
+                || c.aliases.iter().any(|a| a.eq_ignore_ascii_case(&word))
+        });
         if complete {
             return false;
         }
-        let top = list[sel];
+        let top = list[sel].clone();
         self.set_input_text(&top.fill());
         self.chat_session.comp = Comp::default();
         top.args
@@ -392,7 +422,8 @@ impl App {
     /// A command was clicked in the menu: fill it in and close the menu.
     /// Returns true when the command takes nothing more, so it should run now.
     pub(super) fn accept_completion(&mut self, name: &str) -> bool {
-        let args = cmds::COMMANDS
+        let args = self
+            .menu_commands(name)
             .iter()
             .find(|c| c.name == name)
             .is_none_or(|c| c.args);

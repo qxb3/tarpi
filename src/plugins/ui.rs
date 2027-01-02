@@ -552,7 +552,94 @@ pub fn apply_theme_overrides(session: &PluginSession, theme: &mut crate::theme::
     }
 }
 
+/// Measure active plugin slots matching `names` on the chat title/status rows.
+/// Returns `(slot name, slot key, columns)`.
+fn active_slot_measures(app: &App, area: RRect, names: &[&str]) -> Vec<(String, String, u16)> {
+    let Some(rt) = app.runtime.services.plugin_runtime() else {
+        return Vec::new();
+    };
+    let mut session = rt.lock().unwrap_or_else(|e| e.into_inner());
+    if session.runtime.active_plugin_count() == 0 {
+        return Vec::new();
+    }
+    let slots = session.runtime.slots_registered();
+    if !slots
+        .iter()
+        .any(|(_, s)| names.contains(&s.slot.as_str()))
+    {
+        return Vec::new();
+    }
+    let screen = RRect::new(area.x, 0, area.width, area.y.saturating_add(area.height));
+    let geo = build_geometry(app, screen, "chat");
+    let mut out = Vec::new();
+    for (idx, slot) in &slots {
+        if !names.contains(&slot.slot.as_str()) {
+            continue;
+        }
+        let plugin_id = {
+            let Some(slot_obj) = session.runtime.slot_at(*idx) else {
+                continue;
+            };
+            if !slot_obj.active || slot_obj.faulted || slot_obj.removed {
+                continue;
+            }
+            slot_obj.entry.id.clone()
+        };
+        let req = SurfaceRequest {
+            action: "measure".into(),
+            surface: format!("slot:{}", slot.slot),
+            event: None,
+            rect: PRect::new(area.x, area.y, 0, 1),
+            geometry: geo.clone(),
+            tick: 0,
+            payload: json!({
+                "slot": slot.slot,
+                "index": slot.index,
+                "axis": SlotAxis::Cols,
+                "max": area.width,
+            }),
+        };
+        let size = session
+            .runtime
+            .dispatch_surface(&plugin_id, req)
+            .map(|r| r.slot_size.min(area.width))
+            .unwrap_or(0);
+        let key = match slot.index {
+            Some(i) => format!("{}#{i}", slot.slot),
+            None => slot.slot.clone(),
+        };
+        out.push((slot.slot.clone(), key, size));
+    }
+    out
+}
+
+/// Measured widths of the active `status.left` and `status.right` plugin
+/// slots for the status row. The host reserves this space before drawing the
+/// row so built-in status content stays beside plugin contributions.
+pub fn measure_status_slots(app: &App, area: RRect) -> (u16, u16) {
+    let mut left = 0u16;
+    let mut right = 0u16;
+    for (slot, _, size) in active_slot_measures(app, area, &["status.left", "status.right"]) {
+        if slot == "status.left" {
+            left = left.saturating_add(size).min(area.width);
+        } else {
+            right = right.saturating_add(size).min(area.width);
+        }
+    }
+    (left, right)
+}
+
+/// Measured active `title.left` plugin slots, as `(slot key, columns)`.
+pub fn measure_title_left_slots(app: &App, area: RRect) -> Vec<(String, u16)> {
+    active_slot_measures(app, area, &["title.left"])
+        .into_iter()
+        .filter(|(_, _, size)| *size > 0)
+        .map(|(_, key, size)| (key, size))
+        .collect()
+}
+
 /// Composite slots and layers over the already-drawn base frame. Returns true
+/// when a plugin requested a redraw/animation frame./// Composite slots and layers over the already-drawn base frame. Returns true
 /// when a plugin requested a redraw/animation frame.
 pub fn composite_frame(services: &std::sync::Arc<crate::services::Services>, app: &mut App, frame: &mut Frame) -> bool {
     let Some(rt) = services.plugin_runtime() else {
@@ -628,9 +715,13 @@ pub fn composite_frame(services: &std::sync::Arc<crate::services::Services>, app
         } else {
             SlotAxis::Rows
         };
-        let max = match axis {
-            SlotAxis::Rows => geo.content.height,
-            SlotAxis::Cols => geo.content.width,
+        let max = if slot.slot.starts_with("status.") {
+            geo.status.width
+        } else {
+            match axis {
+                SlotAxis::Rows => geo.content.height,
+                SlotAxis::Cols => geo.content.width,
+            }
         };
         let req = SurfaceRequest {
             action: "measure".into(),
@@ -654,6 +745,13 @@ pub fn composite_frame(services: &std::sync::Arc<crate::services::Services>, app
             measured.push((*idx, slot.slot.clone(), slot.index, size));
         }
     }
+    let total_status_right: u16 = measured
+        .iter()
+        .filter(|(_, slot, _, _)| slot == "status.right")
+        .map(|(_, _, _, size)| *size)
+        .fold(0u16, u16::saturating_add);
+    let mut used_status_left = 0u16;
+    let mut used_status_right = 0u16;
     for (idx, slot_name, index, size) in measured {
         let plugin_id = session
             .runtime
@@ -688,20 +786,39 @@ pub fn composite_frame(services: &std::sync::Arc<crate::services::Services>, app
                     PRect::new(geo.content.x, geo.content.y, geo.content.width, size)
                 }
             }
-            "title.left" => PRect::new(geo.title.x, geo.title.y, size, 1),
+            "title.left" => {
+                let stored = if active == "chat" {
+                    app.ui
+                        .layout
+                        .title_slots
+                        .iter()
+                        .find(|(k, _)| *k == key)
+                        .map(|(_, r)| ra_to_p(*r))
+                } else {
+                    None
+                };
+                stored.unwrap_or_else(|| PRect::new(geo.title.x, geo.title.y, size, 1))
+            }
             "title.right" => PRect::new(
                 geo.title.x + geo.title.width.saturating_sub(size),
                 geo.title.y,
                 size,
                 1,
             ),
-            "status.left" => PRect::new(geo.status.x, geo.status.y, size, 1),
-            "status.right" => PRect::new(
-                geo.status.x + geo.status.width.saturating_sub(size),
-                geo.status.y,
-                size,
-                1,
-            ),
+            "status.left" => {
+                let x = geo.status.x.saturating_add(used_status_left);
+                used_status_left = used_status_left.saturating_add(size);
+                PRect::new(x, geo.status.y, size, 1)
+            }
+            "status.right" => {
+                let x = geo
+                    .status
+                    .x
+                    .saturating_add(geo.status.width.saturating_sub(total_status_right))
+                    .saturating_add(used_status_right);
+                used_status_right = used_status_right.saturating_add(size);
+                PRect::new(x, geo.status.y, size, 1)
+            }
             "menu.footer" => {
                 let menu = geo.menu.unwrap_or(geo.content);
                 PRect::new(menu.x, menu.y + menu.height, menu.width, size)

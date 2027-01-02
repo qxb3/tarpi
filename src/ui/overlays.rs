@@ -65,22 +65,19 @@ impl CommandMenu<'_> {
         if rows < 1 || self.input_area.width < 8 {
             return;
         }
-        let label = |c: &crate::cmds::Cmd| -> String {
-            if c.alias.is_empty() {
-                format!("/{}", c.name)
-            } else {
-                format!("/{} (/{})", c.name, c.alias)
-            }
-        };
+        let label = |c: &crate::cmds::MenuCmd| -> String { c.label() };
         let label_w = list.iter().map(|c| cols_of(&label(c))).max().unwrap_or(0);
-        let desc_w = list.iter().map(|c| cols_of(c.desc)).max().unwrap_or(0);
+        let desc_w = list.iter().map(|c| cols_of(&c.desc)).max().unwrap_or(0);
         let want = 1 + label_w + 2 + desc_w + 1;
         let pad = 2;
         let w = (want as u16 + pad).min(self.input_area.width).max(4);
         let iw = (w - pad) as usize;
-        // Grouped section headers only when the list is long enough to need
-        // them; a filtered short list stays a flat, quiet list.
-        let grouped = list.len() >= 12;
+        // Grouped section headers when the list is long enough to need them,
+        // and always when a plugin command is present so its group is clear.
+        let grouped = list.len() >= 12
+            || list
+                .iter()
+                .any(|c| c.section == crate::cmds::SECTION_PLUGINS);
         enum MenuRow {
             Header(&'static str),
             /// A blank row between two groups (never before the first).
@@ -159,14 +156,14 @@ impl CommandMenu<'_> {
                     );
                 }
                 MenuRow::Entry(n) => {
-                    let c = list[*n];
+                    let c = &list[*n];
                     let line =
-                        menu_line(&label(c), c.desc, theme.fg, label_w, iw, *n == sel, theme);
+                        menu_line(&label(c), &c.desc, theme.fg, label_w, iw, *n == sel, theme);
                     let mut button = Button::row(line)
                         .selected(*n == sel)
                         .hovered(is_hovered(row_rect, hover));
                     button.render(f, row_rect);
-                    self.layout.comp_rows.push((y, c.name));
+                    self.layout.comp_rows.push((y, c.name.clone()));
                 }
             }
         }
