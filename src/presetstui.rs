@@ -15,7 +15,7 @@ use crate::input::{Input, Mode};
 use crate::preset;
 use crate::services::Services;
 use crate::theme;
-use crate::tui::keep_row_visible;
+use crate::tui::{keep_row_visible, list_jump, ListJump};
 use crate::ui::{
     arrows, cols_of, fit_cols, inline_preview, is_hovered, norm_text, render_status_line, Button,
     Component,
@@ -478,6 +478,8 @@ struct Tui {
     provider: Option<&'static dyn Provider>,
     items: Vec<Item>,
     sel: usize,
+    /// A first `g` was typed on a list, waiting for `gg`.
+    pending_g: bool,
     scroll: usize,
     page: usize,
     rows_rect: Rect,
@@ -613,6 +615,7 @@ impl PresetsScreen {
             provider,
             items: Vec::new(),
             sel: 0,
+            pending_g: false,
             scroll: 0,
             page: 10,
             rows_rect: Rect::default(),
@@ -817,6 +820,18 @@ impl PresetsScreen {
             return None;
         }
         self.t.note = None;
+        match list_jump(&mut self.t.pending_g, &k, self.t.cfg.vim_enabled()) {
+            ListJump::Pending => return None,
+            ListJump::First => {
+                self.t.sel = 0;
+                return None;
+            }
+            ListJump::Last => {
+                self.t.sel = self.t.items.len().saturating_sub(1);
+                return None;
+            }
+            ListJump::None => {}
+        }
         let page = self.t.page.max(1) as isize;
         match k.code {
             KeyCode::Esc | KeyCode::Char('q') if !ctrl && !alt => self.t.quit = true,
@@ -1008,6 +1023,18 @@ impl PresetsScreen {
     async fn form_page_key(&mut self, k: KeyEvent) -> Option<String> {
         let ctrl = k.modifiers.contains(KeyModifiers::CONTROL);
         let alt = k.modifiers.contains(KeyModifiers::ALT);
+        match list_jump(&mut self.t.pending_g, &k, self.t.cfg.vim_enabled()) {
+            ListJump::Pending => return None,
+            ListJump::First => {
+                self.set_form_sel(0);
+                return None;
+            }
+            ListJump::Last => {
+                self.set_form_sel(PRESET_FIELDS.len() - 1);
+                return None;
+            }
+            ListJump::None => {}
+        }
         if ctrl {
             return match k.code {
                 KeyCode::Char('c') => {
@@ -1074,11 +1101,11 @@ impl PresetsScreen {
                 self.move_form_sel(page);
                 None
             }
-            KeyCode::Home | KeyCode::Char('g') => {
+            KeyCode::Home => {
                 self.set_form_sel(0);
                 None
             }
-            KeyCode::End | KeyCode::Char('G') => {
+            KeyCode::End => {
                 self.set_form_sel(PRESET_FIELDS.len() - 1);
                 None
             }
@@ -1114,6 +1141,21 @@ impl PresetsScreen {
     async fn block_page_key(&mut self, k: KeyEvent) -> Option<String> {
         let ctrl = k.modifiers.contains(KeyModifiers::CONTROL);
         let alt = k.modifiers.contains(KeyModifiers::ALT);
+        let jump = list_jump(&mut self.t.pending_g, &k, self.t.cfg.vim_enabled());
+        if jump == ListJump::Pending {
+            return None;
+        }
+        if matches!(jump, ListJump::First | ListJump::Last) {
+            if let Some(be) = self.t.block_edit.as_mut() {
+                be.sel = if jump == ListJump::First {
+                    0
+                } else {
+                    BLOCK_FIELDS.len().saturating_sub(1)
+                };
+                be.note = None;
+            }
+            return None;
+        }
         if ctrl {
             return match k.code {
                 KeyCode::Char('c') => {
@@ -1156,8 +1198,8 @@ impl PresetsScreen {
                 KeyCode::Down | KeyCode::Char('j') => be.sel = (be.sel + 1).min(n - 1),
                 KeyCode::PageUp => be.sel = be.sel.saturating_sub(6),
                 KeyCode::PageDown => be.sel = (be.sel + 6).min(n - 1),
-                KeyCode::Home | KeyCode::Char('g') => be.sel = 0,
-                KeyCode::End | KeyCode::Char('G') => be.sel = n - 1,
+                KeyCode::Home => be.sel = 0,
+                KeyCode::End => be.sel = n - 1,
                 KeyCode::Left | KeyCode::Char('h') => {
                     let f = BLOCK_FIELDS[be.sel.min(n - 1)];
                     if f.is_pick() {
@@ -1623,6 +1665,11 @@ impl PresetsScreen {
             return None;
         }
 
+        let jump = list_jump(&mut self.t.pending_g, &k, self.t.cfg.vim_enabled());
+        if jump == ListJump::Pending {
+            self.t.edit = Some(screen);
+            return None;
+        }
         // The edit session's pages: Tab / Shift+Tab, ← / → (or h / l) and
         // 1–4 switch pages, like `/prompt`.
         let tab_to: Option<usize> = match k.code {
@@ -1644,6 +1691,14 @@ impl PresetsScreen {
             PresetScreenKind::Form => 0,
             PresetScreenKind::Blocks => {
                 let n = Self::block_rows(&screen).len();
+                match jump {
+                    ListJump::First => screen.sel = 0,
+                    ListJump::Last => screen.sel = usize::MAX,
+                    ListJump::Pending | ListJump::None => {}
+                }
+                if matches!(jump, ListJump::First | ListJump::Last) {
+                    // selection is clamped and scrolled below
+                } else {
                 match k.code {
                     KeyCode::Esc | KeyCode::Char('q') if !ctrl && !alt => close_to_form = true,
                     KeyCode::Down | KeyCode::Char('j') if !ctrl && !alt => {
@@ -1654,8 +1709,8 @@ impl PresetsScreen {
                     }
                     KeyCode::PageDown => screen.sel = screen.sel.saturating_add(page),
                     KeyCode::PageUp => screen.sel = screen.sel.saturating_sub(page),
-                    KeyCode::Home | KeyCode::Char('g') if !ctrl => screen.sel = 0,
-                    KeyCode::End | KeyCode::Char('G') if !ctrl => screen.sel = usize::MAX,
+                    KeyCode::Home if !ctrl => screen.sel = 0,
+                    KeyCode::End if !ctrl => screen.sel = usize::MAX,
                     KeyCode::Char('c') if !ctrl && !alt => {
                         if let Some((cid, cname)) = self.t.character.clone() {
                             let mut idx = None;
@@ -1822,6 +1877,7 @@ impl PresetsScreen {
                     }
                     _ => {}
                 }
+                }
                 n
             }
             PresetScreenKind::Vars => {
@@ -1836,6 +1892,11 @@ impl PresetsScreen {
                             .collect()
                     })
                     .unwrap_or_default();
+                if matches!(jump, ListJump::First) {
+                    screen.sel = 0;
+                } else if matches!(jump, ListJump::Last) {
+                    screen.sel = usize::MAX;
+                } else {
                 match k.code {
                     KeyCode::Esc | KeyCode::Char('q') if !ctrl && !alt => close_to_form = true,
                     KeyCode::Down | KeyCode::Char('j') if !ctrl && !alt => {
@@ -1846,8 +1907,8 @@ impl PresetsScreen {
                     }
                     KeyCode::PageDown => screen.sel = screen.sel.saturating_add(page),
                     KeyCode::PageUp => screen.sel = screen.sel.saturating_sub(page),
-                    KeyCode::Home | KeyCode::Char('g') if !ctrl => screen.sel = 0,
-                    KeyCode::End | KeyCode::Char('G') if !ctrl => screen.sel = usize::MAX,
+                    KeyCode::Home if !ctrl => screen.sel = 0,
+                    KeyCode::End if !ctrl => screen.sel = usize::MAX,
                     KeyCode::Enter | KeyCode::Char(' ') if !ctrl && !alt => {
                         if let Some(name) = names.get(screen.sel).cloned() {
                             let cid = screen.character_id;
@@ -1866,9 +1927,15 @@ impl PresetsScreen {
                     }
                     _ => {}
                 }
+                }
                 names.len()
             }
             PresetScreenKind::Lint => {
+                if matches!(jump, ListJump::First) {
+                    screen.sel = 0;
+                } else if matches!(jump, ListJump::Last) {
+                    screen.sel = usize::MAX;
+                } else {
                 match k.code {
                     KeyCode::Esc | KeyCode::Char('q') if !ctrl && !alt => close_to_form = true,
                     KeyCode::Down | KeyCode::Char('j') if !ctrl && !alt => {
@@ -1879,9 +1946,10 @@ impl PresetsScreen {
                     }
                     KeyCode::PageDown => screen.sel = screen.sel.saturating_add(page),
                     KeyCode::PageUp => screen.sel = screen.sel.saturating_sub(page),
-                    KeyCode::Home | KeyCode::Char('g') if !ctrl => screen.sel = 0,
-                    KeyCode::End | KeyCode::Char('G') if !ctrl => screen.sel = usize::MAX,
+                    KeyCode::Home if !ctrl => screen.sel = 0,
+                    KeyCode::End if !ctrl => screen.sel = usize::MAX,
                     _ => {}
+                }
                 }
                 screen
                     .preset

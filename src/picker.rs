@@ -5,6 +5,7 @@
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 use ratatui::layout::{Position, Rect};
+use crate::tui::{list_jump, ListJump};
 
 pub struct Item {
     /// What the caller gets back when this entry is chosen.
@@ -35,6 +36,8 @@ pub struct Picker {
     pub items: Vec<Item>,
     /// Selected row, counted in `visible()`.
     pub sel: usize,
+    /// A first `g` was typed, waiting for `gg`.
+    pending_g: bool,
     /// First row shown, kept in range by `ui::draw_picker`.
     pub first: usize,
     /// Rows the list shows (for PgUp / PgDn); set by `ui::draw_picker`.
@@ -63,6 +66,7 @@ impl Picker {
             title: title.into(),
             items,
             sel: 0,
+            pending_g: false,
             first: 0,
             page: 10,
             window: Rect::default(),
@@ -129,7 +133,14 @@ impl Picker {
         self.sel = self.sel.min(n.saturating_sub(1));
     }
 
+    #[cfg(test)]
     pub fn handle_key(&mut self, k: KeyEvent) -> Action {
+        self.handle_key_vim(k, false)
+    }
+
+    /// [`handle_key`], with vim `G` / `gg` (last / first item) when
+    /// `vim_motions` is on (`editor.vim.enabled`).
+    pub fn handle_key_vim(&mut self, k: KeyEvent, vim_motions: bool) -> Action {
         if let Some(key) = self.confirm.take() {
             return match k.code {
                 KeyCode::Char('y') | KeyCode::Char('Y') => Action::Delete(key),
@@ -141,6 +152,18 @@ impl Picker {
         self.note = None;
         let ctrl = k.modifiers.contains(KeyModifiers::CONTROL);
         let alt = k.modifiers.contains(KeyModifiers::ALT);
+        match list_jump(&mut self.pending_g, &k, vim_motions) {
+            ListJump::Pending => return Action::None,
+            ListJump::First => {
+                self.sel = 0;
+                return Action::None;
+            }
+            ListJump::Last => {
+                self.sel = self.visible().len().saturating_sub(1);
+                return Action::None;
+            }
+            ListJump::None => {}
+        }
         let page = self.page.max(1) as isize;
         match k.code {
             KeyCode::Esc | KeyCode::Char('q') if !ctrl && !alt => return Action::Cancel,
@@ -246,4 +269,30 @@ mod tests {
         assert_eq!(p.sel, 0);
         assert_eq!(p.items.len(), 1);
     }
+    #[test]
+    fn vim_motions_jump_to_the_first_and_last_item() {
+        let mut p = Picker::new(
+            "characters",
+            vec![
+                item("a", false),
+                item("b", false),
+                item("c", false),
+            ],
+        );
+        p.sel = 1;
+        p.handle_key_vim(key(KeyCode::Char('G')), true);
+        assert_eq!(p.sel, 2);
+        p.handle_key_vim(key(KeyCode::Char('g')), true);
+        assert_eq!(p.sel, 2, "first g waits for gg");
+        p.handle_key_vim(key(KeyCode::Char('g')), true);
+        assert_eq!(p.sel, 0);
+        // Vim off: g/G do nothing.
+        let mut p = Picker::new("x", vec![item("a", false), item("b", false)]);
+        p.handle_key_vim(key(KeyCode::Char('G')), false);
+        assert_eq!(p.sel, 0);
+        p.handle_key_vim(key(KeyCode::Char('g')), false);
+        p.handle_key_vim(key(KeyCode::Char('g')), false);
+        assert_eq!(p.sel, 0);
+    }
+
 }

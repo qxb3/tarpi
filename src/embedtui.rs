@@ -22,7 +22,7 @@ use crate::fmttui::{
 };
 use crate::input::{Input, Mode};
 use crate::theme;
-use crate::tui::keep_row_visible;
+use crate::tui::{keep_row_visible, list_jump, ListJump};
 use crate::ui::{
     arrows, centered, fit_cols as clip, is_hovered, modal_backdrop, render_status_line,
     screen_panel, Button, Component,
@@ -129,6 +129,8 @@ struct Tui {
     cur: usize,
     rows: Vec<Row>,
     sel: usize,
+    /// A first `g` was typed on a list, waiting for `gg`.
+    pending_g: bool,
     /// Scroll offset within the rest-of-form rows (everything below the
     /// Connections group).
     scroll: usize,
@@ -205,6 +207,7 @@ impl Tui {
             cur: 0,
             rows: Vec::new(),
             sel: 0,
+            pending_g: false,
             scroll: 0,
             follow: true,
             rows_rect: Rect::default(),
@@ -1434,6 +1437,7 @@ impl Tui {
         let ctrl = k.modifiers.contains(KeyModifiers::CONTROL);
         let alt = k.modifiers.contains(KeyModifiers::ALT);
         if ctrl && k.code == KeyCode::Char('c') {
+            self.pending_g = false;
             self.quit = true;
             return;
         }
@@ -1444,6 +1448,22 @@ impl Tui {
         if self.modal != Modal::None {
             self.modal_key(k);
             return;
+        }
+        match list_jump(&mut self.pending_g, &k, self.cfg.vim_enabled()) {
+            ListJump::Pending => return,
+            ListJump::First => {
+                if let Some(&idx) = self.area_nav_rows().first() {
+                    self.set_selection(idx);
+                }
+                return;
+            }
+            ListJump::Last => {
+                if let Some(&idx) = self.area_nav_rows().last() {
+                    self.set_selection(idx);
+                }
+                return;
+            }
+            ListJump::None => {}
         }
         if self.calibration.is_some() {
             if !ctrl && !alt && matches!(k.code, KeyCode::Esc | KeyCode::Enter | KeyCode::Char('q'))
@@ -1617,6 +1637,18 @@ impl Tui {
             Modal::PickKind(sel) => {
                 let kinds = self.kinds();
                 let n = kinds.len().max(1);
+                match list_jump(&mut self.pending_g, &k, self.cfg.vim_enabled()) {
+                    ListJump::Pending => return,
+                    ListJump::First => {
+                        self.modal = Modal::PickKind(0);
+                        return;
+                    }
+                    ListJump::Last => {
+                        self.modal = Modal::PickKind(kinds.len().saturating_sub(1));
+                        return;
+                    }
+                    ListJump::None => {}
+                }
                 match k.code {
                     KeyCode::Up | KeyCode::Left | KeyCode::Char('k') => {
                         self.modal = Modal::PickKind((sel + n - 1) % n)
@@ -1649,6 +1681,18 @@ impl Tui {
                     .map(Self::conn_fields)
                     .unwrap_or_default();
                 let n = fields.len().max(1);
+                match list_jump(&mut self.pending_g, &k, self.cfg.vim_enabled()) {
+                    ListJump::Pending => return,
+                    ListJump::First => {
+                        self.modal = Modal::EditConnection { sel: 0 };
+                        return;
+                    }
+                    ListJump::Last => {
+                        self.modal = Modal::EditConnection { sel: n - 1 };
+                        return;
+                    }
+                    ListJump::None => {}
+                }
                 match k.code {
                     KeyCode::Up | KeyCode::Char('k') | KeyCode::BackTab => {
                         self.modal = Modal::EditConnection {
@@ -3500,4 +3544,25 @@ mod tests {
         assert_eq!(t.emb.connections[0].kind, ConnectionKind::Api);
         assert_eq!(t.emb.connections[0].name, "API");
     }
+    #[test]
+    fn vim_motions_jump_connections_and_form_rows_only_when_enabled() {
+        let mut t = open();
+        let k = |c| KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE);
+        t.focus_list = true;
+        t.sel = t.connection_row(0).unwrap();
+        t.on_key(k('g'));
+        t.on_key(k('g'));
+        assert_eq!(t.sel, t.area_nav_rows()[0]);
+        t.on_key(k('G'));
+        assert_eq!(t.sel, *t.area_nav_rows().last().unwrap());
+
+        t.cfg.configure(false, vec![]);
+        let before = t.sel;
+        t.on_key(k('g'));
+        t.on_key(k('g'));
+        assert_eq!(t.sel, before);
+        t.on_key(k('G'));
+        assert_eq!(t.sel, before);
+    }
+
 }

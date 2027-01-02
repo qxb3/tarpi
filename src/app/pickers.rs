@@ -17,6 +17,7 @@ use super::Picker;
 use super::NEW_CHAT;
 use super::NEW_PERSONA;
 use super::NEW_SYSPROMPT;
+use crate::tui::{list_jump, ListJump};
 use std::collections::HashMap;
 
 /// Key of a `/chats` row: the character's avatar and the chat file name.
@@ -466,6 +467,27 @@ impl App {
             c.note_err = false;
             let was_armed = std::mem::replace(&mut c.discard_armed, false);
             c.follow = true;
+            match list_jump(&mut c.pending_g, &k, c.input.vim_enabled()) {
+                ListJump::Pending => return,
+                ListJump::First | ListJump::Last => {
+                    let last = matches!(k.code, KeyCode::Char('G'));
+                    let target = if last {
+                        c.fields.iter().rposition(|f| f.editable)
+                    } else {
+                        c.fields.iter().position(|f| f.editable)
+                    };
+                    if let Some(target) = target {
+                        for _ in 0..c.fields.len() {
+                            if c.focus == target {
+                                break;
+                            }
+                            c.move_row(if target > c.focus { 1 } else { -1 });
+                        }
+                    }
+                    return;
+                }
+                ListJump::None => {}
+            }
             match k.code {
                 KeyCode::Esc => {
                     if c.dirty() && !was_armed {

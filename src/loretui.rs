@@ -26,7 +26,9 @@ use crate::input::{Input, Mode};
 use crate::lorestore::{self, Book, Item, AFTER, BEFORE, DEPTH};
 use crate::spell::Checker;
 use crate::theme;
-use crate::tui::{confirm_choice, keep_row_visible, nav_selection, ConfirmChoice};
+use crate::tui::{
+    confirm_choice, keep_row_visible, list_jump, nav_selection, ConfirmChoice, ListJump,
+};
 use crate::ui::{
     arrows, centered, fit_cols as clip, is_hovered, modal_backdrop, place_spell_menu,
     render_status_line, screen_panel, Button, Component, SpellPlace,
@@ -294,6 +296,8 @@ struct Tui {
     outdated: Vec<String>,
     /// The selected row of each screen.
     sels: [usize; 3],
+    /// A first `g` was typed on a list, waiting for `gg`.
+    pending_g: bool,
     scroll: usize,
     follow: bool,
     /// The book being edited, and what its file holds.
@@ -455,6 +459,7 @@ impl Tui {
             problems: Vec::new(),
             outdated: Vec::new(),
             sels: [0; 3],
+            pending_g: false,
             scroll: 0,
             follow: true,
             cur: None,
@@ -1533,6 +1538,7 @@ impl Tui {
     fn on_key(&mut self, k: KeyEvent) {
         let ctrl = k.modifiers.contains(KeyModifiers::CONTROL);
         if ctrl && matches!(k.code, KeyCode::Char('c')) {
+            self.pending_g = false;
             self.try_quit();
             return;
         }
@@ -1616,6 +1622,23 @@ impl Tui {
     }
 
     fn chars_key(&mut self, list: Vec<(String, String, usize)>, mut i: usize, k: KeyEvent) {
+        match list_jump(&mut self.pending_g, &k, self.cfg.vim_enabled()) {
+            ListJump::Pending => {
+                self.modal = Modal::Chars(list, i);
+                return;
+            }
+            ListJump::First => {
+                i = 0;
+                self.modal = Modal::Chars(list, i);
+                return;
+            }
+            ListJump::Last => {
+                i = list.len().saturating_sub(1);
+                self.modal = Modal::Chars(list, i);
+                return;
+            }
+            ListJump::None => {}
+        }
         let mut keep = true;
         if matches!(k.code, KeyCode::Esc | KeyCode::Char('q')) {
             keep = false;
@@ -1634,6 +1657,23 @@ impl Tui {
     }
 
     fn toggle_key(&mut self, list: Vec<(String, String)>, mut i: usize, k: KeyEvent) {
+        match list_jump(&mut self.pending_g, &k, self.cfg.vim_enabled()) {
+            ListJump::Pending => {
+                self.modal = Modal::Toggle(list, i);
+                return;
+            }
+            ListJump::First => {
+                i = 0;
+                self.modal = Modal::Toggle(list, i);
+                return;
+            }
+            ListJump::Last => {
+                i = list.len().saturating_sub(1);
+                self.modal = Modal::Toggle(list, i);
+                return;
+            }
+            ListJump::None => {}
+        }
         let mut keep = true;
         if matches!(k.code, KeyCode::Esc | KeyCode::Char('q')) {
             keep = false;
@@ -1660,6 +1700,18 @@ impl Tui {
 
     /// The keys that move through the rows, on every screen.
     fn nav(&mut self, k: KeyEvent) -> bool {
+        match list_jump(&mut self.pending_g, &k, self.cfg.vim_enabled()) {
+            ListJump::Pending => return true,
+            ListJump::First => {
+                self.first_row();
+                return true;
+            }
+            ListJump::Last => {
+                self.last_row();
+                return true;
+            }
+            ListJump::None => {}
+        }
         match k.code {
             KeyCode::Up | KeyCode::Char('k') => self.move_row(-1),
             KeyCode::Down | KeyCode::Char('j') => self.move_row(1),
@@ -3258,4 +3310,33 @@ mod tests {
             .unwrap_or(sp.since);
         assert_eq!(sp.marks(&inp), vec![(0, 3)]);
     }
+    #[test]
+    fn vim_motions_jump_the_book_rows_only_when_enabled() {
+        let mut t = open();
+        let n = t.row_count();
+        let first = (0..n).find(|i| t.selectable(*i)).unwrap();
+        let last = (0..n).rev().find(|i| t.selectable(*i)).unwrap();
+        assert!(last > first);
+        t.on_key_plain(key(KeyCode::Char('g')));
+        assert_eq!(t.sels[1], 1);
+        t.on_key_plain(key(KeyCode::Char('g')));
+        assert_eq!(t.sels[1], first);
+        t.on_key_plain(key(KeyCode::Char('G')));
+        assert_eq!(t.sels[1], last);
+
+        let mut cfg = Input::default();
+        cfg.configure(false, vec![]);
+        let mut t = Tui::new(&cfg, "Tarpi.png", "Tarpi");
+        let b = Book::new("Test");
+        t.saved = Some(b.clone());
+        t.cur = Some(b);
+        t.screen = Screen::Book;
+        t.sels[1] = 1;
+        t.on_key_plain(key(KeyCode::Char('G')));
+        assert_eq!(t.sels[1], 1);
+        t.on_key_plain(key(KeyCode::Char('g')));
+        t.on_key_plain(key(KeyCode::Char('g')));
+        assert_eq!(t.sels[1], 1);
+    }
+
 }

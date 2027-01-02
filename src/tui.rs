@@ -102,6 +102,51 @@ pub fn confirm_choice(k: &KeyEvent) -> ConfirmChoice {
     }
 }
 
+/// What a vim list motion (`G` / `gg`) asks for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ListJump {
+    /// Not a list jump key; handle the key normally.
+    None,
+    /// A first `g` was typed; wait for the next key.
+    Pending,
+    /// `gg`: go to the first item / top.
+    First,
+    /// `G`: go to the last item / bottom.
+    Last,
+}
+
+/// Track `G` / `gg` for a list screen when vim motions are enabled
+/// (`editor.vim.enabled`). `pending` is the caller's remembered first `g`;
+/// any other key clears it. Ctrl/Alt chords are left alone.
+pub fn list_jump(pending: &mut bool, k: &KeyEvent, vim_motions: bool) -> ListJump {
+    if !vim_motions
+        || k.modifiers
+            .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT)
+    {
+        *pending = false;
+        return ListJump::None;
+    }
+    match k.code {
+        KeyCode::Char('G') => {
+            *pending = false;
+            ListJump::Last
+        }
+        KeyCode::Char('g') => {
+            if *pending {
+                *pending = false;
+                ListJump::First
+            } else {
+                *pending = true;
+                ListJump::Pending
+            }
+        }
+        _ => {
+            *pending = false;
+            ListJump::None
+        }
+    }
+}
+
 /// Move a selection through a list of `len` items. Arrow keys always work and
 /// wrap-safely clamp to the list; `vim_keys` also maps `j`/`k`. Returns
 /// whether the key was a navigation key.
@@ -126,6 +171,32 @@ pub fn nav_selection(
     }
     *sel = (*sel).min(last);
     true
+}
+
+/// [`nav_selection`] plus vim `G` / `gg` (last / first item) when
+/// `vim_motions` is on. `pending_g` remembers a first `g` between calls.
+pub fn nav_selection_vim(
+    k: &KeyEvent,
+    sel: &mut usize,
+    len: usize,
+    page: usize,
+    vim_keys: bool,
+    vim_motions: bool,
+    pending_g: &mut bool,
+) -> bool {
+    match list_jump(pending_g, k, vim_motions) {
+        ListJump::Pending => return true,
+        ListJump::First => {
+            *sel = 0;
+            return true;
+        }
+        ListJump::Last => {
+            *sel = len.saturating_sub(1);
+            return true;
+        }
+        ListJump::None => {}
+    }
+    nav_selection(k, sel, len, page, vim_keys)
 }
 
 /// Keep a selected row visible in a scrolling list of `rows` visible lines,
@@ -196,6 +267,99 @@ mod tests {
             5,
             2,
             false
+        ));
+    }
+
+    #[test]
+    fn vim_list_jump_tracks_gg_and_g_only_when_enabled() {
+        let mut pending = false;
+        assert_eq!(
+            list_jump(&mut pending, &key(KeyCode::Char('g')), true),
+            ListJump::Pending
+        );
+        assert!(pending);
+        assert_eq!(
+            list_jump(&mut pending, &key(KeyCode::Char('g')), true),
+            ListJump::First
+        );
+        assert!(!pending);
+        assert_eq!(
+            list_jump(&mut pending, &key(KeyCode::Char('G')), true),
+            ListJump::Last
+        );
+        // A non-g key clears a pending g.
+        assert_eq!(
+            list_jump(&mut pending, &key(KeyCode::Char('g')), true),
+            ListJump::Pending
+        );
+        assert_eq!(
+            list_jump(&mut pending, &key(KeyCode::Down), true),
+            ListJump::None
+        );
+        assert!(!pending);
+        // With vim motions off, g/G are left to the caller.
+        assert_eq!(
+            list_jump(&mut pending, &key(KeyCode::Char('G')), false),
+            ListJump::None
+        );
+        assert_eq!(
+            list_jump(&mut pending, &key(KeyCode::Char('g')), false),
+            ListJump::None
+        );
+        // Ctrl/Alt chords are not motions either.
+        assert_eq!(
+            list_jump(
+                &mut pending,
+                &KeyEvent::new(KeyCode::Char('G'), KeyModifiers::CONTROL),
+                true
+            ),
+            ListJump::None
+        );
+    }
+
+    #[test]
+    fn nav_selection_vim_handles_jump_keys() {
+        let mut sel = 2;
+        let mut pending = false;
+        assert!(nav_selection_vim(
+            &key(KeyCode::Char('g')),
+            &mut sel,
+            5,
+            2,
+            true,
+            true,
+            &mut pending
+        ));
+        assert_eq!(sel, 2);
+        assert!(pending);
+        assert!(nav_selection_vim(
+            &key(KeyCode::Char('g')),
+            &mut sel,
+            5,
+            2,
+            true,
+            true,
+            &mut pending
+        ));
+        assert_eq!(sel, 0);
+        assert!(nav_selection_vim(
+            &key(KeyCode::Char('G')),
+            &mut sel,
+            5,
+            2,
+            true,
+            true,
+            &mut pending
+        ));
+        assert_eq!(sel, 4);
+        assert!(!nav_selection_vim(
+            &key(KeyCode::Char('G')),
+            &mut sel,
+            5,
+            2,
+            true,
+            false,
+            &mut pending
         ));
     }
 

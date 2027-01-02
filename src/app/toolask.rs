@@ -6,8 +6,9 @@ use crate::toolask::Action;
 
 impl App {
     pub(super) async fn on_ask_key(&mut self, k: KeyEvent) {
+        let vim = self.chat_session.input.vim_enabled();
         let action = match self.chat_session.pending_ask.as_mut() {
-            Some(ask) => ask.handle_key(k),
+            Some(ask) => ask.handle_key_vim(k, vim),
             None => Action::None,
         };
         self.ask_action(action).await;

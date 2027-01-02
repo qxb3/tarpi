@@ -6,7 +6,9 @@
 use crate::formatting::{self, Field, Formatting, Kind, Sec, FIELDS};
 use crate::input::{Input, Mode};
 use crate::theme;
-use crate::tui::{confirm_choice, keep_row_visible, nav_selection, ConfirmChoice};
+use crate::tui::{
+    confirm_choice, keep_row_visible, list_jump, nav_selection, ConfirmChoice, ListJump,
+};
 #[cfg(test)]
 use crate::ui::char_width as cw;
 use crate::ui::{
@@ -253,6 +255,8 @@ struct Tui {
     rows: Vec<Row>,
     /// Selected row (index into `rows`).
     row: usize,
+    /// A first `g` was typed on a list, waiting for `gg`.
+    pending_g: bool,
     scroll: usize,
     /// Scroll to keep the selected row visible (off while using the wheel).
     follow: bool,
@@ -290,6 +294,7 @@ impl Tui {
             fmt,
             rows,
             row: 1,
+            pending_g: false,
             scroll: 0,
             follow: true,
             status: None,
@@ -603,12 +608,22 @@ impl Tui {
             }
             Modal::Presets(sec, mut i) => {
                 let count = formatting::presets(sec).len();
+                let vim = self.cfg.vim_enabled();
+                let jump = list_jump(&mut self.pending_g, &k, vim);
+                if jump == ListJump::Pending {
+                    self.modal = Modal::Presets(sec, i);
+                    return;
+                }
                 let mut keep = true;
                 if matches!(k.code, KeyCode::Esc | KeyCode::Char('q')) {
                     keep = false;
                 } else if k.code == KeyCode::Enter {
                     self.apply_preset(sec, i);
                     keep = false;
+                } else if jump == ListJump::First {
+                    i = 0;
+                } else if jump == ListJump::Last {
+                    i = count.saturating_sub(1);
                 } else {
                     nav_selection(&k, &mut i, count, 8, true);
                 }
@@ -624,6 +639,28 @@ impl Tui {
         self.status = None;
         let ctrl = k.modifiers.contains(KeyModifiers::CONTROL);
         let shift = k.modifiers.contains(KeyModifiers::SHIFT);
+        match list_jump(&mut self.pending_g, &k, self.cfg.vim_enabled()) {
+            ListJump::Pending => return,
+            ListJump::First => {
+                self.row = self
+                    .rows
+                    .iter()
+                    .position(|r| matches!(r, Row::Field(_)))
+                    .unwrap_or(0);
+                self.follow = true;
+                return;
+            }
+            ListJump::Last => {
+                self.row = self
+                    .rows
+                    .iter()
+                    .rposition(|r| matches!(r, Row::Field(_)))
+                    .unwrap_or_else(|| self.rows.len().saturating_sub(1));
+                self.follow = true;
+                return;
+            }
+            ListJump::None => {}
+        }
         match k.code {
             KeyCode::Char('q') | KeyCode::Esc => self.try_quit(),
             KeyCode::Char('s') => self.save(),
@@ -2911,4 +2948,31 @@ mod tests {
             "a click outside is not a text tap"
         );
     }
+    #[test]
+    fn vim_motions_jump_settings_rows_only_when_enabled() {
+        let mut t = Tui::new(Formatting::default());
+        let first = t
+            .rows
+            .iter()
+            .position(|r| matches!(r, Row::Field(_)))
+            .unwrap();
+        let last = t
+            .rows
+            .iter()
+            .rposition(|r| matches!(r, Row::Field(_)))
+            .unwrap();
+        t.row = 3;
+        t.on_key_plain(KeyEvent::new(KeyCode::Char('G'), KeyModifiers::NONE));
+        assert_eq!(t.row, last);
+        t.on_key_plain(KeyEvent::new(KeyCode::Char('g'), KeyModifiers::NONE));
+        t.on_key_plain(KeyEvent::new(KeyCode::Char('g'), KeyModifiers::NONE));
+        assert_eq!(t.row, first);
+
+        let mut t = Tui::new(Formatting::default());
+        t.cfg.configure(false, vec![]);
+        t.row = 3;
+        t.on_key_plain(KeyEvent::new(KeyCode::Char('G'), KeyModifiers::NONE));
+        assert_eq!(t.row, 3);
+    }
+
 }

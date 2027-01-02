@@ -8,6 +8,7 @@
 //! on the custom row opens the field.
 
 use crate::input::Input;
+use crate::tui::{list_jump, ListJump};
 use crate::tools::{AskRequest, ToolCall};
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 use ratatui::layout::{Position, Rect};
@@ -31,6 +32,8 @@ pub struct PendingAsk {
     /// Selected item: `0..choices.len()` is a choice; `choices.len()` is the
     /// custom-answer row when `allow_custom` is on.
     pub selected: usize,
+    /// A first `g` was typed on the list, waiting for `gg`.
+    pending_g: bool,
     /// Text typed for the custom answer.
     pub custom: Input,
     pub custom_active: bool,
@@ -51,6 +54,7 @@ impl PendingAsk {
             plugin_id: None,
             invocation_token: None,
             selected: 0,
+            pending_g: false,
             custom,
             custom_active: false,
             rows: Vec::new(),
@@ -94,7 +98,14 @@ impl PendingAsk {
         self.custom.cursor = self.custom.len_chars();
     }
 
+    #[cfg(test)]
     pub fn handle_key(&mut self, k: KeyEvent) -> Action {
+        self.handle_key_vim(k, false)
+    }
+
+    /// [`handle_key`], with vim `G` / `gg` (last / first choice) when
+    /// `vim_motions` is on (`editor.vim.enabled`).
+    pub fn handle_key_vim(&mut self, k: KeyEvent, vim_motions: bool) -> Action {
         let ctrl = k.modifiers.contains(KeyModifiers::CONTROL);
         let alt = k.modifiers.contains(KeyModifiers::ALT);
         if matches!(k.code, KeyCode::Esc) || (ctrl && matches!(k.code, KeyCode::Char('c'))) {
@@ -127,6 +138,20 @@ impl PendingAsk {
             return Action::None;
         }
         let on_custom = self.custom_index() == Some(self.selected);
+        match list_jump(&mut self.pending_g, &k, vim_motions) {
+            ListJump::Pending => return Action::None,
+            ListJump::First => {
+                self.custom_active = false;
+                self.selected = 0;
+                return Action::None;
+            }
+            ListJump::Last => {
+                self.custom_active = false;
+                self.selected = self.item_count().saturating_sub(1);
+                return Action::None;
+            }
+            ListJump::None => {}
+        }
         match k.code {
             KeyCode::Up => {
                 self.move_selection(-1);
@@ -336,4 +361,17 @@ mod tests {
             modifiers: KeyModifiers::NONE,
         }));
     }
+    #[test]
+    fn vim_motions_jump_choices_and_wait_for_gg() {
+        let mut a = ask(false);
+        a.handle_key_vim(key(KeyCode::Char('G')), true);
+        assert_eq!(a.selected, 1);
+        a.handle_key_vim(key(KeyCode::Char('g')), true);
+        assert_eq!(a.selected, 1);
+        a.handle_key_vim(key(KeyCode::Char('g')), true);
+        assert_eq!(a.selected, 0);
+        a.handle_key_vim(key(KeyCode::Char('G')), false);
+        assert_eq!(a.selected, 0);
+    }
+
 }

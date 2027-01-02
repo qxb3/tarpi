@@ -385,6 +385,8 @@ pub struct PromptView {
     pub scroll: usize,
     /// Text rows the window shows, for PgUp / PgDn (set when drawing).
     pub page: usize,
+    /// A first `g` was typed in the prompt window, waiting for `gg`.
+    pub pending_g: bool,
     /// `text` cut into screen rows for the width in `wrapped_w`.
     pub wrapped: Vec<String>,
     pub wrapped_w: usize,

@@ -40,14 +40,24 @@ impl App {
                 self.on_card_key(k).await;
             }
             ActiveModal::PosEdit => {
-                if let Some(e) = self.ui.windows.pos_edit_mut() {
-                    let act = e.handle_key(k);
+                let vim = self.chat_session.input.vim_enabled();
+                let act = self
+                    .ui
+                    .windows
+                    .pos_edit_mut()
+                    .map(|e| e.handle_key_vim(k, vim));
+                if let Some(act) = act {
                     self.pos_action(act).await;
                 }
             }
             ActiveModal::Picker => {
-                if let Some((_, p)) = self.ui.windows.picker_mut() {
-                    let act = p.handle_key(k);
+                let vim = self.chat_session.input.vim_enabled();
+                let act = self
+                    .ui
+                    .windows
+                    .picker_mut()
+                    .map(|(_, p)| p.handle_key_vim(k, vim));
+                if let Some(act) = act {
                     self.picker_action(act).await;
                 }
             }

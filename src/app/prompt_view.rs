@@ -9,6 +9,7 @@ use super::KeyCode;
 use super::KeyEvent;
 use super::KeyModifiers;
 use super::PromptView;
+use crate::tui::{list_jump, ListJump};
 use std::hash::{Hash, Hasher};
 
 impl App {
@@ -159,6 +160,7 @@ impl App {
             title,
             scroll: 0,
             page: 10,
+            pending_g: false,
             wrapped: Vec::new(),
             wrapped_w: 0,
         }
@@ -168,9 +170,22 @@ impl App {
     pub(super) fn prompt_key(&mut self, k: KeyEvent) {
         let ctrl = k.modifiers.contains(KeyModifiers::CONTROL);
         let mut close = false;
+        let vim = self.chat_session.input.vim_enabled();
         if let Some(v) = self.ui.windows.prompt_view_mut() {
             let page = v.page.max(1);
             let half = (page / 2).max(1);
+            match list_jump(&mut v.pending_g, &k, vim) {
+                ListJump::Pending => return,
+                ListJump::First => {
+                    v.scroll = 0;
+                    return;
+                }
+                ListJump::Last => {
+                    v.scroll = usize::MAX;
+                    return;
+                }
+                ListJump::None => {}
+            }
             match k.code {
                 KeyCode::Esc | KeyCode::Char('q') | KeyCode::Enter if !ctrl => close = true,
                 KeyCode::Char('c') if ctrl => close = true,
@@ -182,8 +197,8 @@ impl App {
                 KeyCode::PageDown | KeyCode::Char(' ') => v.scroll = v.scroll.saturating_add(page),
                 KeyCode::Char('u') if ctrl => v.scroll = v.scroll.saturating_sub(half),
                 KeyCode::Char('d') if ctrl => v.scroll = v.scroll.saturating_add(half),
-                KeyCode::Home | KeyCode::Char('g') => v.scroll = 0,
-                KeyCode::End | KeyCode::Char('G') => v.scroll = usize::MAX,
+                KeyCode::Home => v.scroll = 0,
+                KeyCode::End => v.scroll = usize::MAX,
                 // The two pages: pre-prompt and post-prompt.
                 KeyCode::Tab | KeyCode::Right | KeyCode::Char('l') if !ctrl => v.set_tab(1),
                 KeyCode::BackTab | KeyCode::Left | KeyCode::Char('h') if !ctrl => v.set_tab(0),

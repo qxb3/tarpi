@@ -358,6 +358,7 @@ mod tests {
             title: String::new(),
             scroll: 0,
             page: 10,
+            pending_g: false,
             wrapped: Vec::new(),
             wrapped_w: 0,
         }

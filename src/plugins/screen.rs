@@ -22,7 +22,7 @@ use crate::app::App;
 use crate::input::Input;
 use crate::services::{Services, UiMsg};
 use crate::theme;
-use crate::tui::{keep_row_visible, nav_selection};
+use crate::tui::{keep_row_visible, list_jump, nav_selection_vim, ListJump};
 use crate::ui::{
     arrows, centered, fit_cols as clip, is_hovered, modal_backdrop, render_status_line,
     screen_panel, Button, Component,
@@ -69,6 +69,8 @@ pub struct PluginsScreen {
     all_rows: Vec<RowView>,
     rows: Vec<RowView>,
     selected: usize,
+    /// A first `g` was typed on a list, waiting for `gg`.
+    pending_g: bool,
     scroll: usize,
     registry_error: Option<String>,
     master_enabled: bool,
@@ -107,6 +109,7 @@ impl PluginsScreen {
             all_rows: Vec::new(),
             rows: Vec::new(),
             selected: 0,
+            pending_g: false,
             scroll: 0,
             registry_error: None,
             master_enabled: true,
@@ -692,7 +695,16 @@ impl PluginsScreen {
                     }
                 } else {
                     let page = self.rows_rect.height.max(1) as usize;
-                    if nav_selection(&k, &mut self.settings_field, fields.len(), page, true) {
+                    let vim = self.cfg.vim_enabled();
+                    if nav_selection_vim(
+                        &k,
+                        &mut self.settings_field,
+                        fields.len(),
+                        page,
+                        true,
+                        vim,
+                        &mut self.pending_g,
+                    ) {
                         return;
                     }
                     match k.code {
@@ -741,7 +753,16 @@ impl PluginsScreen {
             Mode::KeyActions => {
                 let actions = self.selected_key_actions();
                 let page = self.rows_rect.height.max(1) as usize;
-                if nav_selection(&k, &mut self.key_action_sel, actions.len(), page, true) {
+                let vim = self.cfg.vim_enabled();
+                if nav_selection_vim(
+                    &k,
+                    &mut self.key_action_sel,
+                    actions.len(),
+                    page,
+                    true,
+                    vim,
+                    &mut self.pending_g,
+                ) {
                     return;
                 }
                 match k.code {
@@ -789,7 +810,20 @@ impl PluginsScreen {
                     self.mode = Mode::KeyActions;
                 }
             }
-            Mode::Normal => match k.code {
+            Mode::Normal => {
+                match list_jump(&mut self.pending_g, &k, self.cfg.vim_enabled()) {
+                    ListJump::Pending => return,
+                    ListJump::First => {
+                        self.selected = 0;
+                        return;
+                    }
+                    ListJump::Last => {
+                        self.selected = self.rows.len().saturating_sub(1);
+                        return;
+                    }
+                    ListJump::None => {}
+                }
+                match k.code {
                 KeyCode::Esc | KeyCode::Char('q') => {
                     self.quit = true;
                 }
@@ -846,12 +880,13 @@ impl PluginsScreen {
                     let page = self.rows_rect.height.max(1) as usize;
                     self.selected = (self.selected + page).min(self.rows.len().saturating_sub(1));
                 }
-                KeyCode::Home | KeyCode::Char('g') => self.selected = 0,
-                KeyCode::End | KeyCode::Char('G') => {
+                KeyCode::Home => self.selected = 0,
+                KeyCode::End => {
                     self.selected = self.rows.len().saturating_sub(1)
                 }
                 _ => {}
-            },
+                }
+            }
         }
     }
 

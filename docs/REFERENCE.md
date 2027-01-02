@@ -299,6 +299,7 @@ To turn vim modes off, set `editor: {vim: {enabled: false}}` in `/config`. The b
 | `d c y` plus `i` or `a` plus an object | Text objects: `iw aw iW aW` (word), `i" a"` and `i' a'` (quotes), backtick quotes, `i* a*` (a `*narration*` around the cursor), `i( a( ib ab`, `i[ a[`, `i{ a{ iB aB` (brackets), and `i< a<`. When the cursor sits before a quote pair on the same line, the next pair is used. |
 | `Y` | Yank the line, same as `yy`. |
 | `gg` and `G` in `/char`, persona, system prompt and note windows | Go to the first line of the first field, or the last line of the last field. |
+| `gg` and `G` in list windows | With vim modes on, go to the first or last item in `/char`, `/persona`, `/system`, `/note`, `/memory`, `/chars`, `/chats`, `/api`, `/formatting`, `/lore`, `/embedding`, `/presets` and `/plugins`, and in the prompt window and the `ask` prompt. |
 | `<leader>y` plus a motion, `<leader>yy`, `<leader>Y` | Yank as above, and also copy to the system clipboard. A count goes before the leader, as in `3<leader>yy`. |
 | `v` `V` | VISUAL mode, by character or by line. |
 | `p` `P` | Paste after or before the cursor. |
@@ -574,7 +575,7 @@ The window has two pages, shown as tabs. The **pre-prompt** page holds everythin
 | Up, Down (`k`, `j`), wheel | Scroll one row (the wheel scrolls three). |
 | PgUp, PgDn, or Space | Scroll one page. |
 | Ctrl+U, Ctrl+D | Half a page up or down. |
-| Home, End (`g`, `G`) | Top or bottom. |
+| Home, End (`gg`, `G` with vim modes on) | Top or bottom. |
 | Tab, Right (`l`), Shift+Tab, Left (`h`), `1`, `2` | Switch between the post-prompt and pre-prompt pages. |
 | Esc, `q`, Enter, Ctrl+C, click | Close. |
 

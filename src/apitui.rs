@@ -14,7 +14,9 @@ use crate::input::{Input, Mode};
 use crate::modelpick::{ModelOutcome, ModelPicker, ModelUpdate, ModelsMsg};
 use crate::services::Services;
 use crate::theme;
-use crate::tui::{confirm_choice, keep_row_visible, nav_selection, ConfirmChoice};
+use crate::tui::{
+    confirm_choice, keep_row_visible, list_jump, nav_selection, ConfirmChoice, ListJump,
+};
 use crate::ui::{centered, fit_cols, is_hovered, Button, Component};
 use anyhow::Result;
 use crossterm::event::{
@@ -301,6 +303,8 @@ struct Tui {
     rows: Vec<Row>,
     /// Selected row (index into `rows`).
     row: usize,
+    /// A first `g` was typed on a list, waiting for `gg`.
+    pending_g: bool,
     scroll: usize,
     /// Scroll to keep the selected row visible (off while using the wheel).
     follow: bool,
@@ -389,6 +393,7 @@ impl Tui {
             defs: Vec::new(),
             rows: Vec::new(),
             row: 1,
+            pending_g: false,
             scroll: 0,
             follow: true,
             focus_list: false,
@@ -715,6 +720,31 @@ impl Tui {
     fn prefetch_models(&mut self) {
         if let Some(c) = self.conn().cloned() {
             self.picker.prefetch(&c);
+        }
+    }
+
+    /// `gg` / `G`: the first / last connection when the connection list has
+    /// focus, else the first / last settings row.
+    fn jump_list(&mut self, last: bool) {
+        if self.focus_list {
+            let n = self.store.connections.len();
+            if n > 0 {
+                self.select_conn(if last { n - 1 } else { 0 });
+            }
+            return;
+        }
+        let hit = if last {
+            self.rows
+                .iter()
+                .rposition(|r| !matches!(r, Row::Header(_) | Row::Blank))
+        } else {
+            self.rows
+                .iter()
+                .position(|r| !matches!(r, Row::Header(_) | Row::Blank))
+        };
+        if let Some(i) = hit {
+            self.row = i;
+            self.follow = true;
         }
     }
 
@@ -1465,6 +1495,7 @@ impl Tui {
     fn on_key(&mut self, k: KeyEvent) -> Option<String> {
         let ctrl = k.modifiers.contains(KeyModifiers::CONTROL);
         if ctrl && matches!(k.code, KeyCode::Char('c')) {
+            self.pending_g = false;
             self.try_quit();
             return None;
         }
@@ -1602,6 +1633,12 @@ impl Tui {
             }
             Modal::PickPreset(mut i) => {
                 let count = self.presets().len();
+                let vim = self.edit_cfg.vim_enabled();
+                let jump = list_jump(&mut self.pending_g, &k, vim);
+                if jump == ListJump::Pending {
+                    self.modal = Modal::PickPreset(i);
+                    return None;
+                }
                 let mut keep = true;
                 if matches!(
                     k.code,
@@ -1616,6 +1653,10 @@ impl Tui {
                 } else if k.code == KeyCode::Enter {
                     keep = false;
                     self.apply_preset(i);
+                } else if jump == ListJump::First {
+                    i = 0;
+                } else if jump == ListJump::Last {
+                    i = count.saturating_sub(1);
                 } else {
                     nav_selection(&k, &mut i, count, 10, true);
                 }
@@ -1641,6 +1682,18 @@ impl Tui {
         let shift = k.modifiers.contains(KeyModifiers::SHIFT);
         let big = if shift { 10.0 } else { 1.0 };
         self.status = None;
+        match list_jump(&mut self.pending_g, &k, self.edit_cfg.vim_enabled()) {
+            ListJump::Pending => return,
+            ListJump::First => {
+                self.jump_list(false);
+                return;
+            }
+            ListJump::Last => {
+                self.jump_list(true);
+                return;
+            }
+            ListJump::None => {}
+        }
         match k.code {
             KeyCode::Char('q') | KeyCode::Esc => self.try_quit(),
             KeyCode::Char('s') => self.save(),
@@ -3948,4 +4001,45 @@ mod tests {
             "click below the filter is not a text tap"
         );
     }
+    #[test]
+    fn vim_motions_jump_connections_and_form_rows_only_when_enabled() {
+        let mut t = api_tui_with_conns(&["a", "b", "c"], "b");
+        let k = |c| KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE);
+        t.focus_list = false;
+        let first = t
+            .rows
+            .iter()
+            .position(|r| !matches!(r, Row::Header(_) | Row::Blank))
+            .unwrap();
+        let last = t
+            .rows
+            .iter()
+            .rposition(|r| !matches!(r, Row::Header(_) | Row::Blank))
+            .unwrap();
+        t.row = first;
+        t.on_key_plain(k('G'));
+        assert_eq!(t.row, last);
+        t.on_key_plain(k('g'));
+        t.on_key_plain(k('g'));
+        assert_eq!(t.row, first);
+
+        t.focus_list = true;
+        t.cur = 1;
+        t.on_key_plain(k('G'));
+        assert_eq!(t.cur, 2);
+        t.on_key_plain(k('g'));
+        t.on_key_plain(k('g'));
+        assert_eq!(t.cur, 0);
+
+        t.edit_cfg.configure(false, vec![]);
+        t.cur = 1;
+        t.focus_list = true;
+        t.on_key_plain(k('G'));
+        assert_eq!(t.cur, 1);
+        t.focus_list = false;
+        t.row = first;
+        t.on_key_plain(k('G'));
+        assert_eq!(t.row, first);
+    }
+
 }

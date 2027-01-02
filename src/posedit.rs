@@ -10,6 +10,7 @@
 //! itself goes (`/note`).
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
+use crate::tui::{list_jump, ListJump};
 use ratatui::layout::{Position, Rect};
 
 /// Into the story string of the context template, with the character card.
@@ -116,6 +117,8 @@ pub struct PosEdit {
     pub role: i64,
     /// The row with the cursor.
     pub sel: Row,
+    /// A first `g` was typed on the rows, waiting for `gg`.
+    pending_g: bool,
     /// The next digit typed replaces the depth instead of adding to it.
     fresh: bool,
     /// Message for the bottom edge, shown after a failed save.
@@ -134,6 +137,7 @@ impl PosEdit {
             depth: depth.clamp(0, MAX_DEPTH),
             role: role.clamp(0, 2),
             sel: Row::Position,
+            pending_g: false,
             fresh: true,
             note: None,
             window: Rect::default(),
@@ -201,11 +205,34 @@ impl PosEdit {
         self.fresh = false;
     }
 
+    #[cfg(test)]
     pub fn handle_key(&mut self, k: KeyEvent) -> Action {
+        self.handle_key_vim(k, false)
+    }
+
+    /// [`handle_key`], with vim `G` / `gg` (last / first row) when
+    /// `vim_motions` is on (`editor.vim.enabled`).
+    pub fn handle_key_vim(&mut self, k: KeyEvent, vim_motions: bool) -> Action {
         let ctrl = k.modifiers.contains(KeyModifiers::CONTROL);
         let alt = k.modifiers.contains(KeyModifiers::ALT);
         let shift = k.modifiers.contains(KeyModifiers::SHIFT);
         let big = if shift { 10 } else { 1 };
+        match list_jump(&mut self.pending_g, &k, vim_motions) {
+            ListJump::Pending => return Action::None,
+            ListJump::First => {
+                if let Some(r) = self.rows().first().copied() {
+                    self.select(r);
+                }
+                return Action::None;
+            }
+            ListJump::Last => {
+                if let Some(r) = self.rows().last().copied() {
+                    self.select(r);
+                }
+                return Action::None;
+            }
+            ListJump::None => {}
+        }
         match k.code {
             KeyCode::Esc => return Action::Cancel,
             KeyCode::Char('c') if ctrl => return Action::Cancel,
@@ -384,4 +411,18 @@ mod tests {
             Action::Cancel
         ));
     }
+    #[test]
+    fn vim_motions_jump_to_the_first_and_last_row() {
+        let mut e = edit(AT_DEPTH);
+        e.sel = Row::Depth;
+        e.handle_key_vim(key(KeyCode::Char('G')), true);
+        assert_eq!(e.sel, Row::Role);
+        e.handle_key_vim(key(KeyCode::Char('g')), true);
+        assert_eq!(e.sel, Row::Role);
+        e.handle_key_vim(key(KeyCode::Char('g')), true);
+        assert_eq!(e.sel, Row::Position);
+        e.handle_key_vim(key(KeyCode::Char('G')), false);
+        assert_eq!(e.sel, Row::Position);
+    }
+
 }

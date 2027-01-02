@@ -18,7 +18,7 @@ use crate::posedit::{self, Action as PosAction, PosEdit, Row as PosRow};
 use crate::services::Services;
 use crate::sysprompt;
 use crate::theme;
-use crate::tui::keep_row_visible;
+use crate::tui::{keep_row_visible, list_jump, ListJump};
 use crate::ui::{
     arrows, fit_cols, inline_preview, input_row_styled, is_hovered, norm_text, render_status_line,
     text_preview_rows, text_styles, Button, Component,
@@ -51,6 +51,8 @@ struct Form {
     card: CardModal,
     cfg: Input,
     sel: usize,
+    /// A first `g` was typed on the field list, waiting for `gg`.
+    pending_g: bool,
     scroll: usize,
     page: usize,
     rows_rect: Rect,
@@ -76,6 +78,7 @@ impl Form {
             card,
             cfg: input,
             sel,
+            pending_g: false,
             scroll: 0,
             page: 10,
             rows_rect: Rect::default(),
@@ -245,11 +248,31 @@ impl Form {
         }
     }
 
+    /// Handle a vim `G` / `gg` list jump when vim motions are enabled.
+    /// Returns true when the key was a jump (including the first pending `g`).
+    fn jump_key(&mut self, k: &KeyEvent) -> bool {
+        match list_jump(&mut self.pending_g, k, self.cfg.vim_enabled()) {
+            ListJump::Pending => true,
+            ListJump::First => {
+                self.edge_sel(false);
+                true
+            }
+            ListJump::Last => {
+                self.edge_sel(true);
+                true
+            }
+            ListJump::None => false,
+        }
+    }
+
     /// Common list keys: moving, stepping picks and opening a text field.
     fn common_key(&mut self, k: KeyEvent) {
         let ctrl = k.modifiers.contains(KeyModifiers::CONTROL);
         let alt = k.modifiers.contains(KeyModifiers::ALT);
         let page = self.page.max(1) as isize;
+        if self.jump_key(&k) {
+            return;
+        }
         match k.code {
             KeyCode::Up => self.move_sel(-1),
             KeyCode::Down => self.move_sel(1),
@@ -257,8 +280,8 @@ impl Form {
             KeyCode::Char('j') if !ctrl && !alt => self.move_sel(1),
             KeyCode::PageUp => self.move_sel(-page),
             KeyCode::PageDown => self.move_sel(page),
-            KeyCode::Home | KeyCode::Char('g') if !ctrl && !alt => self.edge_sel(false),
-            KeyCode::End | KeyCode::Char('G') if !ctrl && !alt => self.edge_sel(true),
+            KeyCode::Home if !ctrl && !alt => self.edge_sel(false),
+            KeyCode::End if !ctrl && !alt => self.edge_sel(true),
             KeyCode::Tab => self.move_sel(1),
             KeyCode::BackTab => self.move_sel(-1),
             KeyCode::Left if !ctrl && !alt => self.step_selected(-1),
@@ -672,6 +695,9 @@ impl CharScreen {
             }
             return clip;
         }
+        if self.form.jump_key(&k) {
+            return None;
+        }
         let ctrl = k.modifiers.contains(KeyModifiers::CONTROL);
         let alt = k.modifiers.contains(KeyModifiers::ALT);
         if ctrl && k.code == KeyCode::Char('c') {
@@ -725,6 +751,13 @@ impl CharScreen {
                 self.save_char_note().await;
             }
             return clip;
+        }
+        if self
+            .note_form
+            .as_mut()
+            .is_some_and(|f| f.jump_key(&k))
+        {
+            return None;
         }
         let ctrl = k.modifiers.contains(KeyModifiers::CONTROL);
         let alt = k.modifiers.contains(KeyModifiers::ALT);
@@ -923,6 +956,8 @@ pub struct PickScreen {
     cfg: Input,
     items: Vec<Item>,
     sel: usize,
+    /// A first `g` was typed on the list, waiting for `gg`.
+    pending_g: bool,
     scroll: usize,
     page: usize,
     rows_rect: Rect,
@@ -950,6 +985,7 @@ impl PickScreen {
             cfg: input,
             items: Vec::new(),
             sel: 0,
+            pending_g: false,
             scroll: 0,
             page: 10,
             rows_rect: Rect::default(),
@@ -1317,6 +1353,18 @@ impl PickScreen {
             return;
         }
         self.note = None;
+        match list_jump(&mut self.pending_g, &k, self.cfg.vim_enabled()) {
+            ListJump::Pending => return,
+            ListJump::First => {
+                self.sel = 0;
+                return;
+            }
+            ListJump::Last => {
+                self.sel = self.items.len().saturating_sub(1);
+                return;
+            }
+            ListJump::None => {}
+        }
         let page = self.page.max(1) as isize;
         match k.code {
             KeyCode::Esc | KeyCode::Char('q') if !ctrl && !alt => self.quit = true,
@@ -1529,6 +1577,11 @@ impl PickScreen {
             }
             return clip;
         }
+        if let Some(PickMode::Form { form, .. }) = self.mode.as_mut() {
+            if form.jump_key(&k) {
+                return None;
+            }
+        }
         if ctrl && k.code == KeyCode::Char('c') {
             self.quit = true;
             return None;
@@ -1677,8 +1730,9 @@ impl PickScreen {
     }
 
     async fn position_key(&mut self, k: KeyEvent) {
+        let vim = self.cfg.vim_enabled();
         let act = match self.mode.as_mut() {
-            Some(PickMode::Position { edit }) => edit.handle_key(k),
+            Some(PickMode::Position { edit }) => edit.handle_key_vim(k, vim),
             _ => PosAction::None,
         };
         match act {
@@ -1910,6 +1964,9 @@ impl NoteScreen {
             }
             return clip;
         }
+        if self.form.jump_key(&k) {
+            return None;
+        }
         let ctrl = k.modifiers.contains(KeyModifiers::CONTROL);
         let alt = k.modifiers.contains(KeyModifiers::ALT);
         if ctrl && k.code == KeyCode::Char('c') {
@@ -2109,6 +2166,9 @@ impl MemoryScreen {
                 self.save();
             }
             return clip;
+        }
+        if self.form.jump_key(&k) {
+            return None;
         }
         let ctrl = k.modifiers.contains(KeyModifiers::CONTROL);
         let alt = k.modifiers.contains(KeyModifiers::ALT);
@@ -3863,4 +3923,32 @@ mod tests {
         assert!(!sum.take_tap_keyboard());
         let _ = std::fs::remove_dir_all(&dir);
     }
+    fn form_key(code: KeyCode) -> KeyEvent {
+        KeyEvent::new(code, KeyModifiers::NONE)
+    }
+
+    #[test]
+    fn form_list_gg_and_g_jump_when_vim_motions_are_on_only() {
+        let mut form = Form::new(
+            CardModal::persona("A", "B", "text", &Input::default()),
+            &Input::default(),
+        );
+        assert_eq!(form.sel, 0);
+        form.common_key(form_key(KeyCode::Char('G')));
+        assert_eq!(form.sel, 2);
+        form.common_key(form_key(KeyCode::Char('g')));
+        assert_eq!(form.sel, 2, "a lone g waits for gg");
+        form.common_key(form_key(KeyCode::Char('g')));
+        assert_eq!(form.sel, 0);
+
+        let mut cfg = Input::default();
+        cfg.configure(false, vec![]);
+        let mut form = Form::new(CardModal::persona("A", "B", "text", &cfg), &cfg);
+        form.common_key(form_key(KeyCode::Char('G')));
+        assert_eq!(form.sel, 0);
+        form.common_key(form_key(KeyCode::Char('g')));
+        form.common_key(form_key(KeyCode::Char('g')));
+        assert_eq!(form.sel, 0);
+    }
+
 }

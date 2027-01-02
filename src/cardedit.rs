@@ -104,6 +104,8 @@ pub struct CardModal {
     pub fields: Vec<CardField>,
     /// Field being edited (always an editable one).
     pub focus: usize,
+    /// A first `g` was typed on a row of choices, waiting for `gg`.
+    pub pending_g: bool,
     /// The editor of the focused field: text, cursor and vim mode live here
     /// (the same box as the chat input, so every vim motion works). Its text
     /// is copied back into `fields[focus]` by `sync` after every key.
@@ -578,6 +580,7 @@ impl CardModal {
             undo: vec![Vec::new(); fields.len()],
             fields,
             focus,
+            pending_g: false,
             input,
             note: String::new(),
             note_err: false,
@@ -802,7 +805,10 @@ impl CardModal {
     /// chat box's own vim code.
     pub fn normal_key(&mut self, c: char) {
         let w = self.text_w.max(1);
-        if self.input.mode == Mode::Normal && !self.input.leader_waiting() {
+        if self.input.vim_enabled()
+            && self.input.mode == Mode::Normal
+            && !self.input.leader_waiting()
+        {
             // `G` / `gg` go to the very end / start of the whole form, not
             // just of the field being edited.
             if c == 'G' && !self.input.has_pending() {
