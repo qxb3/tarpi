@@ -249,6 +249,7 @@ impl App {
                 gen_tx,
                 metrics,
                 chars_per_token,
+                chat_img_res: 100,
                 should_quit: false,
                 exit_to: None,
                 open_api: false,

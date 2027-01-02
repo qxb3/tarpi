@@ -144,6 +144,8 @@ pub struct Runtime {
     /// Token counter, cached prompt text and status-row totals.
     pub metrics: StatsState,
     pub chars_per_token: f32,
+    /// Config `chat_img_res`: inline chat image resolution percentage (1-100).
+    pub chat_img_res: u8,
     pub should_quit: bool,
     /// Set with `should_quit` when a picker choice sends us to another chat.
     pub exit_to: Option<Exit>,

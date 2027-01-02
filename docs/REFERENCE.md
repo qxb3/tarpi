@@ -1032,7 +1032,7 @@ tarpi fits terminals as small as about 10 columns by 6 rows. Below that, it show
 
 Settings live in `~/.config/tarpi/config.yaml`. Edit them with `/config`, or open the file in any editor. The first run creates the file with every option written and commented out. Every setting is optional.
 
-Ctrl+S (or `:w`) checks the YAML, saves it and applies it at once. A YAML error is reported and nothing is written. Unknown keys are refused, at any level. A typo such as `editor.vim.enable` is reported with a suggestion for the correct key. `chars_per_token` must be a positive number. Settings under `sync:` are read when `serve`, `connect` or `git-sync` starts.
+Ctrl+S (or `:w`) checks the YAML, saves it and applies it at once. A YAML error is reported and nothing is written. Unknown keys are refused, at any level. A typo such as `editor.vim.enable` is reported with a suggestion for the correct key. `chars_per_token` must be a positive number. `chat_img_res` must be a whole number `1`-`100` or a percentage `1%`-`100%`. Settings under `sync:` are read when `serve`, `connect` or `git-sync` starts.
 
 The main settings are:
 
@@ -1040,6 +1040,7 @@ The main settings are:
 | --- | --- | --- |
 | `chars_per_token` | `3.2` | Characters per token used to estimate prompt size and fit history when there is no exact count |
 | `command_menu` | `true` | Show the `/` command menu above the box. `false` turns it off. Enter then runs what you typed, and command history still works. |
+| `chat_img_res` | `100` | Resolution percentage for images shown in chats: a number `1`-`100` or text `1%`-`100%`. Lower values keep the same display size but reduce pixel resolution to save work. |
 | `sync` | see [Sync](#sync) | `use`, `server` and `git` settings |
 | `mouse.open_keyboard_on_tap` | `true` | On a phone, tapping a text input opens the keyboard |
 | `mouse.tap_to_move_cursor` | `true` | Tapping or clicking the box moves the cursor |

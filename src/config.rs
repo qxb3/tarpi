@@ -17,6 +17,10 @@ pub struct FileConfig {
     /// The menu of `/commands` that opens above the input box while a command
     /// is typed (Tab / arrows / Enter pick from it). Default true.
     pub command_menu: Option<bool>,
+    /// Resolution percentage for images shown in chats (1-100 or 1%-100%).
+    /// Lower values keep the same display size but reduce image resolution to
+    /// save work. Default 100.
+    pub chat_img_res: Option<ChatImgRes>,
     /// `sync:` section: sharing between devices (`tarpi serve` / `tarpi connect`).
     sync: Option<SyncSection>,
     mouse: Option<MouseConfig>,
@@ -29,6 +33,72 @@ pub struct FileConfig {
     keybinds: Option<BTreeMap<String, crate::keybinds::KeybindSpec>>,
     /// `tools:` — model tool calling for chat-completion connections.
     tools: Option<ToolsConfig>,
+}
+
+/// Resolution percentage for inline chat images: a YAML number (`50`) or a
+/// percentage string (`50%`). Valid range is 1-100.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ChatImgRes(u8);
+
+impl ChatImgRes {
+    pub fn percent(self) -> u8 {
+        self.0
+    }
+}
+
+impl<'de> Deserialize<'de> for ChatImgRes {
+    fn deserialize<D>(deserializer: D) -> std::result::Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        use serde::de::Error as DeError;
+        let value = serde_yaml::Value::deserialize(deserializer)?;
+        parse_chat_img_res(&value).map_err(D::Error::custom)
+    }
+}
+
+fn parse_chat_img_res(value: &serde_yaml::Value) -> std::result::Result<ChatImgRes, String> {
+    let range_err = |shown: &str| {
+        format!("chat_img_res must be between 1 and 100 (or 1%-100%), got {shown}")
+    };
+    let whole_err = |shown: &str| {
+        format!(
+            "chat_img_res must be a whole number from 1 to 100, or a percentage from 1% to 100%, got {shown}"
+        )
+    };
+    match value {
+        serde_yaml::Value::Number(n) => {
+            if let Some(i) = n.as_u64() {
+                if (1..=100).contains(&i) {
+                    Ok(ChatImgRes(i as u8))
+                } else {
+                    Err(range_err(&i.to_string()))
+                }
+            } else if let Some(i) = n.as_i64() {
+                Err(range_err(&i.to_string()))
+            } else if let Some(f) = n.as_f64() {
+                Err(whole_err(&f.to_string()))
+            } else {
+                Err(whole_err("an unsupported number"))
+            }
+        }
+        serde_yaml::Value::String(s) => {
+            let raw = s.trim();
+            let Some(number) = raw.strip_suffix('%') else {
+                return Err(whole_err(&format!("'{raw}'")));
+            };
+            let number = number.trim();
+            if number.is_empty() || !number.chars().all(|c| c.is_ascii_digit()) {
+                return Err(whole_err(&format!("'{raw}'")));
+            }
+            match number.parse::<u32>() {
+                Ok(v) if (1..=100).contains(&v) => Ok(ChatImgRes(v as u8)),
+                Ok(v) => Err(range_err(&format!("{v}%"))),
+                Err(_) => Err(whole_err(&format!("'{raw}'"))),
+            }
+        }
+        _ => Err(whole_err("that value")),
+    }
 }
 
 /// Global tool-calling settings.
@@ -523,6 +593,11 @@ impl VimConfig {
 }
 
 impl FileConfig {
+    /// Effective resolution percentage for chat images (1-100). Default 100.
+    pub fn chat_img_res(&self) -> u8 {
+        self.chat_img_res.map(ChatImgRes::percent).unwrap_or(100)
+    }
+
     /// The `sync:` settings, with the defaults filled in.
     pub fn sync(&self) -> SyncConfig {
         let sec = self.sync.clone().unwrap_or_default();
@@ -582,6 +657,11 @@ const TEMPLATE: &str = "\
 # through it, Enter chooses the highlighted one (and adds a space). false: no
 # menu, and Enter runs exactly what you typed.
 # command_menu: true
+
+# Resolution of images embedded in chats, as a percentage: a number 1-100 or
+# a percentage string 1%-100% (for example 50 or 50%). Lower values keep the
+# same display size but use less pixel resolution to save work. Default 100.
+# chat_img_res: 100
 
 # Model tool calling (chat-completion connections): offer the tools registered
 # by active plugins, run the model's tool calls through their owning plugin,
@@ -1387,6 +1467,7 @@ pub fn unknown_config_keys(text: &str) -> Vec<String> {
             "" => &[
                 "chars_per_token",
                 "command_menu",
+                "chat_img_res",
                 "tools",
                 "sync",
                 "mouse",
@@ -2084,5 +2165,41 @@ mod tests {
             "tools:\n  enabled: false\n  max_rounds: 3\n  hide: false\n  max_result_chars: 4000\n"
         )
         .is_empty());
+    }
+
+    #[test]
+    fn chat_img_res_accepts_numbers_and_percentages_and_validates_range() {
+        assert_eq!(parse_text("").unwrap().chat_img_res(), 100);
+        for (raw, want) in [
+            ("1", 1),
+            ("100", 100),
+            ("\"1%\"", 1),
+            ("\"50%\"", 50),
+            ("\"100%\"", 100),
+            ("50%", 50),
+        ] {
+            let cfg = parse_text(&format!("chat_img_res: {raw}\n")).unwrap();
+            assert_eq!(cfg.chat_img_res(), want, "{raw}");
+        }
+        for (bad, needle) in [
+            ("0", "between 1 and 100"),
+            ("101", "between 1 and 100"),
+            ("-1", "between 1 and 100"),
+            ("50.5", "whole number"),
+            ("\"0%\"", "between 1 and 100"),
+            ("\"101%\"", "between 1 and 100"),
+            ("\"50\"", "percentage"),
+            ("\"abc%\"", "whole number"),
+            ("\"%\"", "whole number"),
+            ("\"-5%\"", "whole number"),
+        ] {
+            let err = format!(
+                "{:#}",
+                parse_text(&format!("chat_img_res: {bad}\n")).unwrap_err()
+            );
+            assert!(err.contains("chat_img_res"), "{bad}: {err}");
+            assert!(err.contains(needle), "{bad}: {err}");
+        }
+        assert!(unknown_config_keys("chat_img_res: 50%\n").is_empty());
     }
 }

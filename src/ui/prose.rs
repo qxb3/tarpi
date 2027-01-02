@@ -179,6 +179,7 @@ pub fn message_lines(
         crate::markup::ImageRenderMode::Render,
         &[],
         true,
+        100,
     )
     .0
 }
@@ -214,6 +215,7 @@ pub fn message_lines_with_images(
         mode,
         crate::markup::ImageRenderMode::Render,
         mid,
+        100,
     )
 }
 
@@ -232,10 +234,11 @@ pub fn message_lines_with_image_mode(
     mode: crate::markup::MarkupMode,
     image_mode: crate::markup::ImageRenderMode,
     mid: &[Line<'static>],
+    img_res: u8,
 ) -> (Vec<Line<'static>>, usize, Vec<crate::inlineimg::ImageSlot>) {
     message_lines_inner(
         is_user, name, text, width, swipe, branch, streaming, highlight, sep, mode, image_mode,
-        mid, true,
+        mid, true, img_res,
     )
 }
 
@@ -259,6 +262,7 @@ pub fn continuation_lines_with_images(
         mode,
         crate::markup::ImageRenderMode::Render,
         mid,
+        100,
     )
 }
 
@@ -271,9 +275,11 @@ pub fn continuation_lines_with_image_mode(
     mode: crate::markup::MarkupMode,
     image_mode: crate::markup::ImageRenderMode,
     mid: &[Line<'static>],
+    img_res: u8,
 ) -> (Vec<Line<'static>>, usize, Vec<crate::inlineimg::ImageSlot>) {
     message_lines_inner(
         false, "", text, width, None, None, streaming, false, sep, mode, image_mode, mid, false,
+        img_res,
     )
 }
 
@@ -649,6 +655,7 @@ fn message_lines_inner(
     image_mode: crate::markup::ImageRenderMode,
     mid: &[Line<'static>],
     show_header: bool,
+    img_res: u8,
 ) -> (Vec<Line<'static>>, usize, Vec<crate::inlineimg::ImageSlot>) {
     let theme = theme::current();
     let dim = theme.muted_style();
@@ -707,10 +714,11 @@ fn message_lines_inner(
                     let avail = body_w.saturating_sub(prefix_cols).max(1);
                     let spec = images.next().unwrap_or_default();
                     let marker_style = para[marker].1;
-                    match crate::inlineimg::render_block(
+                    match crate::inlineimg::render_block_at(
                         &spec,
                         avail,
                         crate::inlineimg::MAX_IMAGE_ROWS as usize,
+                        img_res,
                     ) {
                         crate::inlineimg::BlockRender::Pixels { cells } => {
                             let start_idx = body.len();

@@ -734,6 +734,7 @@ async fn run_tui(
     type InlineSig = (
         Vec<(ratatui::layout::Rect, String, Option<(u16, u16)>)>,
         (u32, u32),
+        u8,
     );
     let mut inline_sent: Option<InlineSig> = None;
     // Kitty pictures uploaded to the terminal once; placements after that
@@ -894,12 +895,14 @@ async fn run_tui(
                 } else {
                     Vec::new()
                 };
+            let img_res = app.runtime.chat_img_res;
             let sig: InlineSig = (
                 placements
                     .iter()
                     .map(|p| (p.rect, p.key.clone(), p.crop))
                     .collect(),
                 imgproto::cell_px_key(),
+                img_res,
             );
             let mut cleared_now = false;
             if inline_sent.as_ref() != Some(&sig) {
@@ -912,10 +915,13 @@ async fn run_tui(
                         // Upload each picture once; then replace only the
                         // visible placements (image data stays in the terminal).
                         for p in placements.iter() {
-                            if !kitty_uploaded.contains(&p.key) {
-                                if let Some(upload) = crate::inlineimg::kitty_transmit_for(&p.key) {
+                            let upload_key = format!("{}@{}", p.key, img_res);
+                            if !kitty_uploaded.contains(&upload_key) {
+                                if let Some(upload) =
+                                    crate::inlineimg::kitty_transmit_for(&p.key, img_res)
+                                {
                                     bytes.extend_from_slice(&upload);
-                                    kitty_uploaded.insert(p.key.clone());
+                                    kitty_uploaded.insert(upload_key);
                                 }
                             }
                         }
@@ -928,6 +934,7 @@ async fn run_tui(
                                 p.rect,
                                 i as u32 + 1,
                                 p.crop,
+                                img_res,
                             ) {
                                 placed.extend_from_slice(&esc);
                             }
@@ -964,6 +971,7 @@ async fn run_tui(
                                     p.rect,
                                     i as u32 + 1,
                                     p.crop,
+                                    img_res,
                                 ) {
                                     bytes.extend_from_slice(&esc);
                                 }

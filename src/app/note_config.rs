@@ -147,6 +147,7 @@ impl App {
         let sep = cfg.msg_separator();
         self.chat_session.msg_sep = if sep.enabled { sep.glyph() } else { None };
         self.runtime.chars_per_token = cfg.chars_per_token.unwrap_or(3.2);
+        self.runtime.chat_img_res = cfg.chat_img_res();
         // The token estimate (and so the status row) depends on it.
         self.runtime.config.bump_version();
     }

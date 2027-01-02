@@ -300,6 +300,7 @@ struct SizeKey {
     max_ph: u32,
     center: bool,
     upscale: bool,
+    res: u8,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
@@ -311,6 +312,7 @@ struct EscapeKey {
     ch: u32,
     placement: u32,
     source: Option<SourceRect>,
+    res: u8,
 }
 
 type BlockCache = VecDeque<(SizeKey, Arc<Vec<Vec<(Color, Color)>>>)>;
@@ -322,7 +324,7 @@ pub struct LoadedImage {
     rgb: RgbImage,
     blocks: Mutex<BlockCache>,
     escapes: Mutex<VecDeque<(EscapeKey, Arc<Vec<u8>>)>>,
-    kitty_upload: Mutex<Option<Arc<Vec<u8>>>>,
+    kitty_upload: Mutex<HashMap<u8, Arc<Vec<u8>>>>,
 }
 
 impl LoadedImage {
@@ -333,19 +335,22 @@ impl LoadedImage {
     /// Half-block grid fitted inside a pixel box. With `center`, the picture
     /// is centred on a black canvas of exactly `max_pw` x `max_ph` pixels
     /// (the `/char-img` square window); without it the grid shrinks to the
-    /// picture's own fitted size (inline chat images).
+    /// picture's own fitted size (inline chat images). `res` lowers the
+    /// sampling resolution while keeping the rendered cell size unchanged.
     fn half_blocks(
         &self,
         max_pw: u32,
         max_ph: u32,
         center: bool,
         upscale: bool,
+        res: u8,
     ) -> Arc<Vec<Vec<(Color, Color)>>> {
         let key = SizeKey {
             max_pw: max_pw.max(1),
             max_ph: max_ph.max(2),
             center,
             upscale,
+            res: res.clamp(1, 100),
         };
         if let Some(cached) = self
             .blocks
@@ -360,13 +365,13 @@ impl LoadedImage {
         let (iw, ih) = self.rgb.dimensions();
         let raw_scale =
             (key.max_pw as f32 / iw.max(1) as f32).min(key.max_ph as f32 / ih.max(1) as f32);
-        let scale = if key.upscale {
+        let base_scale = if key.upscale {
             raw_scale
         } else {
             raw_scale.min(1.0)
         };
-        let mut pw = ((iw as f32 * scale).round() as u32).clamp(1, key.max_pw);
-        let mut ph = ((ih as f32 * scale).round() as u32).clamp(1, key.max_ph);
+        let mut pw = ((iw as f32 * base_scale).round() as u32).clamp(1, key.max_pw);
+        let mut ph = ((ih as f32 * base_scale).round() as u32).clamp(1, key.max_ph);
         if !key.center {
             ph = ph.max(2);
             if ph % 2 == 1 {
@@ -379,35 +384,60 @@ impl LoadedImage {
             ph = ph.max(2);
         }
         pw = pw.max(1);
-        let small = if (pw, ph) == (iw, ih) {
+        let factor = key.res as f32 / 100.0;
+        let sw = ((pw as f32 * factor).round() as u32).clamp(1, pw);
+        let sh = ((ph as f32 * factor).round() as u32).clamp(1, ph);
+        let small = if (sw, sh) == (iw, ih) {
             self.rgb.clone()
         } else {
             // Dispatch through DynamicImage so the generic resize code is
             // monomorphized in the image crate (optimized in debug builds).
-            image::DynamicImage::ImageRgb8(self.rgb.clone())
-                .resize(pw, ph, FilterType::Triangle)
-                .into_rgb8()
-        };
-        let (out_w, out_h, canvas) = if key.center {
-            let mut sq = RgbImage::new(key.max_pw, key.max_ph);
-            let (ox, oy) = ((key.max_pw - pw) / 2, (key.max_ph - ph) / 2);
-            for (x, y, p) in small.enumerate_pixels() {
-                sq.put_pixel(x + ox, y + oy, *p);
+            let dynimg = image::DynamicImage::ImageRgb8(self.rgb.clone());
+            let down = (iw as f32 / sw as f32).max(ih as f32 / sh as f32);
+            if down >= 2.0 {
+                dynimg.thumbnail(sw, sh).into_rgb8()
+            } else {
+                dynimg.resize(sw, sh, FilterType::Triangle).into_rgb8()
             }
-            (key.max_pw, key.max_ph, sq)
-        } else {
-            (pw, ph, small)
         };
-        let rows = out_h / 2;
+        let rows = ph / 2;
         let mut cells: Vec<Vec<(Color, Color)>> = Vec::with_capacity(rows as usize);
-        for r in 0..rows {
-            let mut line = Vec::with_capacity(out_w as usize);
-            for x in 0..out_w {
-                let top = Self::cell_color(canvas.get_pixel(x, r * 2));
-                let bottom = Self::cell_color(canvas.get_pixel(x, r * 2 + 1));
-                line.push((top, bottom));
+        if key.center {
+            let (ox, oy) = ((key.max_pw - pw) / 2, (key.max_ph - ph) / 2);
+            let mut sq = RgbImage::new(key.max_pw, key.max_ph);
+            for y in 0..ph {
+                for x in 0..pw {
+                    let sx = ((x as u64 * sw as u64) / pw as u64).min(sw.saturating_sub(1) as u64) as u32;
+                    let sy = ((y as u64 * sh as u64) / ph as u64).min(sh.saturating_sub(1) as u64) as u32;
+                    sq.put_pixel(x + ox, y + oy, *small.get_pixel(sx, sy));
+                }
             }
-            cells.push(line);
+            let out_rows = key.max_ph / 2;
+            cells = Vec::with_capacity(out_rows as usize);
+            for r in 0..out_rows {
+                let mut line = Vec::with_capacity(key.max_pw as usize);
+                for x in 0..key.max_pw {
+                    let top = Self::cell_color(sq.get_pixel(x, r * 2));
+                    let bottom = Self::cell_color(sq.get_pixel(x, r * 2 + 1));
+                    line.push((top, bottom));
+                }
+                cells.push(line);
+            }
+        } else {
+            for r in 0..rows {
+                let mut line = Vec::with_capacity(pw as usize);
+                for x in 0..pw {
+                    let sx = ((x as u64 * sw as u64) / pw as u64).min(sw.saturating_sub(1) as u64) as u32;
+                    let y0 = r * 2;
+                    let y1 = y0 + 1;
+                    let sy0 = ((y0 as u64 * sh as u64) / ph as u64).min(sh.saturating_sub(1) as u64) as u32;
+                    let sy1 = ((y1 as u64 * sh as u64) / ph as u64).min(sh.saturating_sub(1) as u64) as u32;
+                    let top = Self::cell_color(small.get_pixel(sx, sy0));
+                    let bottom = Self::cell_color(small.get_pixel(sx, sy1));
+                    line.push((top, bottom));
+                }
+                cells.push(line);
+            }
         }
         let grid = Arc::new(cells);
         let mut cache = self.blocks.lock().unwrap_or_else(|e| e.into_inner());
@@ -418,9 +448,21 @@ impl LoadedImage {
         grid
     }
 
-    /// Half-block grid fitted inside `max_cols` x `max_rows` cells.
-    fn block_grid(&self, max_cols: u32, max_rows: u32) -> Arc<Vec<Vec<(Color, Color)>>> {
-        self.half_blocks(max_cols.max(1), (max_rows.max(1) * 2).max(2), false, false)
+    /// Half-block grid fitted inside `max_cols` x `max_rows` cells. `res`
+    /// lowers pixel resolution while keeping the cell size the same.
+    fn block_grid(
+        &self,
+        max_cols: u32,
+        max_rows: u32,
+        res: u8,
+    ) -> Arc<Vec<Vec<(Color, Color)>>> {
+        self.half_blocks(
+            max_cols.max(1),
+            (max_rows.max(1) * 2).max(2),
+            false,
+            false,
+            res,
+        )
     }
 
     /// A centred picture inside a `cols` x `rows` cell canvas (the
@@ -431,7 +473,7 @@ impl LoadedImage {
         rows: u32,
         upscale: bool,
     ) -> Arc<Vec<Vec<(Color, Color)>>> {
-        self.half_blocks(cols.max(1), (rows.max(1) * 2).max(2), true, upscale)
+        self.half_blocks(cols.max(1), (rows.max(1) * 2).max(2), true, upscale, 100)
     }
 
     pub fn dimensions(&self) -> (u32, u32) {
@@ -439,28 +481,77 @@ impl LoadedImage {
     }
 
     /// Cell size of a graphics-protocol placement fitted inside the box.
+    /// The display size is independent of `chat_img_res`; resolution is
+    /// reduced in the payload instead.
     fn graphic_size(&self, max_cols: u32, max_rows: u32) -> (u16, u16) {
         let (iw, ih) = self.rgb.dimensions();
         fit_cells(iw, ih, max_cols, max_rows, false)
     }
 
-    fn kitty_upload(&self) -> Arc<Vec<u8>> {
+    fn scaled_dims(&self, res: u8) -> (u32, u32) {
+        let (iw, ih) = self.rgb.dimensions();
+        let res = res.clamp(1, 100) as u64;
+        let w = ((iw as u64 * res + 50) / 100).clamp(1, iw as u64) as u32;
+        let h = ((ih as u64 * res + 50) / 100).clamp(1, ih as u64) as u32;
+        (w, h)
+    }
+
+    fn resized_rgb(&self, res: u8) -> RgbImage {
+        let (iw, ih) = self.rgb.dimensions();
+        let (w, h) = self.scaled_dims(res);
+        if (w, h) == (iw, ih) {
+            return self.rgb.clone();
+        }
+        let dynimg = image::DynamicImage::ImageRgb8(self.rgb.clone());
+        let down = (iw as f32 / w as f32).max(ih as f32 / h as f32);
+        if down >= 2.0 {
+            dynimg.thumbnail(w, h).into_rgb8()
+        } else {
+            dynimg.resize(w, h, FilterType::Triangle).into_rgb8()
+        }
+    }
+
+    fn png_for(&self, res: u8) -> Vec<u8> {
+        if res >= 100 {
+            self.png.clone()
+        } else {
+            encode_rgb_png(&self.resized_rgb(res))
+        }
+    }
+
+    fn kitty_upload(&self, res: u8) -> Arc<Vec<u8>> {
+        let res = res.clamp(1, 100);
         if let Some(data) = self
             .kitty_upload
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .clone()
+            .get(&res)
+            .cloned()
         {
             return data;
         }
-        let data = Arc::new(imgproto::kitty_transmit(&self.png, image_id(&self.key)));
-        *self.kitty_upload.lock().unwrap_or_else(|e| e.into_inner()) = Some(data.clone());
+        let data = if res >= 100 {
+            Arc::new(imgproto::kitty_transmit(&self.png, image_id(&self.key)))
+        } else {
+            let png = self.png_for(res);
+            Arc::new(imgproto::kitty_transmit(&png, image_id(&self.key)))
+        };
+        self.kitty_upload
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(res, data.clone());
         data
     }
 
     /// Pixel slice of a stored picture when only `visible_rows` starting at
-    /// `crop.0` (out of `crop.1` total rows) are on screen.
-    fn source_rect(&self, crop: Option<(u16, u16)>, visible_rows: u16) -> Option<SourceRect> {
+    /// `crop.0` (out of `crop.1` total rows) are on screen. Coordinates are
+    /// relative to the picture after applying the resolution percentage.
+    fn source_rect(
+        &self,
+        crop: Option<(u16, u16)>,
+        visible_rows: u16,
+        res: u8,
+    ) -> Option<SourceRect> {
         let (top, total_rows) = crop?;
         let total = total_rows.max(1);
         let top = top.min(total);
@@ -468,7 +559,7 @@ impl LoadedImage {
         if top == 0 && bottom == total {
             return None;
         }
-        let (iw, ih) = self.rgb.dimensions();
+        let (iw, ih) = self.scaled_dims(res);
         let total = total as u64;
         let y = (top as u64 * ih as u64 / total) as u32;
         let y2 = (bottom as u64 * ih as u64 / total) as u32;
@@ -484,9 +575,11 @@ impl LoadedImage {
         rows: u16,
         placement_id: u32,
         crop: Option<(u16, u16)>,
+        res: u8,
     ) -> Arc<Vec<u8>> {
+        let res = res.clamp(1, 100);
         let (cw, ch) = imgproto::cell_px();
-        let source = self.source_rect(crop, rows);
+        let source = self.source_rect(crop, rows, res);
         let (cw_bits, ch_bits) = (cw.to_bits(), ch.to_bits());
         let key = EscapeKey {
             proto: proto as u8,
@@ -500,6 +593,7 @@ impl LoadedImage {
                 0
             },
             source,
+            res,
         };
         if let Some(cached) = self
             .escapes
@@ -516,26 +610,39 @@ impl LoadedImage {
         } else {
             None
         };
-        let payload = Arc::new(if let Some(src) = source {
-            if proto == Proto::Kitty {
-                // Kitty crops at display time from the transmitted PNG.
-                imgproto::payload_region(
-                    proto,
-                    &self.png,
-                    &self.rgb,
-                    cols,
-                    rows,
-                    (cw, ch),
-                    Some(imgproto::KittyPlacement {
-                        ids: kitty_ids,
-                        source: Some(src),
-                    }),
-                )
+        let payload = Arc::new(if proto == Proto::Kitty {
+            let png;
+            let png_ref: &[u8] = if res >= 100 {
+                &self.png
             } else {
-                // iTerm2 / Sixel have no source rectangle: crop the small
-                // stored RGB image first (and re-encode PNG for iTerm2).
+                png = self.png_for(res);
+                &png
+            };
+            imgproto::payload_region(
+                proto,
+                png_ref,
+                &self.rgb,
+                cols,
+                rows,
+                (cw, ch),
+                Some(imgproto::KittyPlacement {
+                    ids: kitty_ids,
+                    source,
+                }),
+            )
+        } else {
+            let scaled;
+            let rgb: &RgbImage = if res >= 100 {
+                &self.rgb
+            } else {
+                scaled = self.resized_rgb(res);
+                &scaled
+            };
+            if let Some(src) = source {
+                // iTerm2 / Sixel have no source rectangle: crop the (scaled)
+                // stored RGB image first and re-encode PNG for iTerm2.
                 let cropped =
-                    image::imageops::crop_imm(&self.rgb, src.x, src.y, src.w, src.h).to_image();
+                    image::imageops::crop_imm(rgb, src.x, src.y, src.w, src.h).to_image();
                 let cropped_png = if proto == Proto::Iterm {
                     encode_rgb_png(&cropped)
                 } else {
@@ -558,20 +665,27 @@ impl LoadedImage {
                         source: None,
                     }),
                 )
+            } else {
+                let scaled_png;
+                let png: &[u8] = if proto == Proto::Iterm && res < 100 {
+                    scaled_png = encode_rgb_png(rgb);
+                    &scaled_png
+                } else {
+                    &self.png
+                };
+                imgproto::payload_region(
+                    proto,
+                    png,
+                    rgb,
+                    cols,
+                    rows,
+                    (cw, ch),
+                    Some(imgproto::KittyPlacement {
+                        ids: kitty_ids,
+                        source: None,
+                    }),
+                )
             }
-        } else {
-            imgproto::payload_region(
-                proto,
-                &self.png,
-                &self.rgb,
-                cols,
-                rows,
-                (cw, ch),
-                Some(imgproto::KittyPlacement {
-                    ids: kitty_ids,
-                    source: None,
-                }),
-            )
         });
         let mut cache = self.escapes.lock().unwrap_or_else(|e| e.into_inner());
         if cache.len() >= MAX_SIZES_PER_IMAGE {
@@ -596,14 +710,35 @@ impl LoadedImage {
         placement_id: u32,
         crop: Option<(u16, u16)>,
     ) -> Option<Vec<u8>> {
+        self.escape_at_region_res(proto, rect, placement_id, crop, 100)
+    }
+
+    /// [`Self::escape_at_region`] using a reduced payload resolution while
+    /// keeping the same placement `rect`.
+    pub fn escape_at_region_res(
+        &self,
+        proto: Proto,
+        rect: Rect,
+        placement_id: u32,
+        crop: Option<(u16, u16)>,
+        res: u8,
+    ) -> Option<Vec<u8>> {
         if proto == Proto::Blocks || rect.width == 0 || rect.height == 0 {
             return None;
         }
-        let payload = self.escape_payload(proto, rect.width, rect.height, placement_id, crop);
+        let payload = self.escape_payload(
+            proto,
+            rect.width,
+            rect.height,
+            placement_id,
+            crop,
+            res,
+        );
         let mut out = format!("\x1b[{};{}H", rect.y + 1, rect.x + 1).into_bytes();
         out.extend_from_slice(&payload);
         Some(out)
     }
+
 }
 
 fn encode_rgb_png(rgb: &RgbImage) -> Vec<u8> {
@@ -722,7 +857,18 @@ pub fn complete(key: &str, result: Result<LoadedImage, String>) {
     IMAGE_GEN.fetch_add(1, Ordering::Relaxed);
 }
 
+#[cfg(test)]
 pub fn render_block(spec: &ImageSpec, max_cols: usize, max_rows: usize) -> BlockRender {
+    render_block_at(spec, max_cols, max_rows, 100)
+}
+
+/// Render an inline chat image with the configured resolution percentage.
+pub fn render_block_at(
+    spec: &ImageSpec,
+    max_cols: usize,
+    max_rows: usize,
+    res: u8,
+) -> BlockRender {
     let mut cols = max_cols.max(1) as u32;
     let mut rows = max_rows.max(1).min(MAX_IMAGE_ROWS as usize) as u32;
     if let Some(w) = spec.width.filter(|w| *w > 0) {
@@ -735,7 +881,7 @@ pub fn render_block(spec: &ImageSpec, max_cols: usize, max_rows: usize) -> Block
     match resolve(&spec.src) {
         Status::Ready(img) => match proto {
             Proto::Blocks => {
-                let grid = img.block_grid(cols, rows);
+                let grid = img.block_grid(cols, rows, res);
                 BlockRender::Pixels { cells: grid }
             }
             _ => {
@@ -779,13 +925,13 @@ pub fn ready(key: &str) -> Option<Arc<LoadedImage>> {
 }
 
 /// Kitty upload bytes for a ready picture (sent once per terminal session).
-pub fn kitty_transmit_for(key: &str) -> Option<Arc<Vec<u8>>> {
+pub fn kitty_transmit_for(key: &str, res: u8) -> Option<Arc<Vec<u8>>> {
     let reg = registry().read().unwrap_or_else(|e| e.into_inner());
     let entry = reg.entries.get(key)?.clone();
     drop(reg);
     let state = entry.state.lock().unwrap_or_else(|e| e.into_inner());
     match &*state {
-        EntryState::Ready(img) => Some(img.kitty_upload()),
+        EntryState::Ready(img) => Some(img.kitty_upload(res)),
         _ => None,
     }
 }
@@ -796,6 +942,7 @@ pub fn kitty_place_region_for(
     rect: Rect,
     placement_id: u32,
     crop: Option<(u16, u16)>,
+    res: u8,
 ) -> Option<Vec<u8>> {
     let id = image_id(key);
     let reg = registry().read().unwrap_or_else(|e| e.into_inner());
@@ -803,7 +950,7 @@ pub fn kitty_place_region_for(
     drop(reg);
     let state = entry.state.lock().unwrap_or_else(|e| e.into_inner());
     let source = match &*state {
-        EntryState::Ready(img) => img.source_rect(crop, rect.height),
+        EntryState::Ready(img) => img.source_rect(crop, rect.height, res),
         _ => return None,
     };
     drop(state);
@@ -827,6 +974,7 @@ pub fn escape_region_for(
     rect: Rect,
     placement_id: u32,
     crop: Option<(u16, u16)>,
+    res: u8,
 ) -> Option<Vec<u8>> {
     if proto == Proto::Blocks || rect.width == 0 || rect.height == 0 {
         return None;
@@ -841,7 +989,7 @@ pub fn escape_region_for(
             _ => return None,
         }
     };
-    img.escape_at_region(proto, rect, placement_id, crop)
+    img.escape_at_region_res(proto, rect, placement_id, crop, res)
 }
 
 fn is_remote(src: &str) -> bool {
@@ -1042,7 +1190,7 @@ fn decode_image(key: String, bytes: Vec<u8>) -> Result<LoadedImage, String> {
         rgb,
         blocks: Mutex::new(VecDeque::new()),
         escapes: Mutex::new(VecDeque::new()),
-        kitty_upload: Mutex::new(None),
+        kitty_upload: Mutex::new(HashMap::new()),
     })
 }
 
@@ -1154,12 +1302,12 @@ mod tests {
             _ => panic!("image did not become ready"),
         };
         assert_eq!(img.rgb.dimensions(), (2, 2));
-        let grid = img.block_grid(20, 10);
+        let grid = img.block_grid(20, 10, 100);
         assert_eq!(grid.len(), 1);
         assert_eq!(grid[0].len(), 2);
         assert_eq!(grid[0][0], (Color::Rgb(255, 0, 0), Color::Rgb(0, 0, 255)));
         // Second call is cached (same Arc).
-        let again = img.block_grid(20, 10);
+        let again = img.block_grid(20, 10, 100);
         assert!(Arc::ptr_eq(&grid, &again));
         // In the default (non-graphics) terminal the layout gets pixel cells.
         if imgproto::detect() == Proto::Blocks {
@@ -1171,6 +1319,57 @@ mod tests {
                 _ => panic!("expected pixel block"),
             }
         }
+    }
+
+    fn png_data_uri_size(tag: &str, w: u32, h: u32) -> String {
+        let mut img = RgbImage::new(w, h);
+        for (x, y, p) in img.enumerate_pixels_mut() {
+            *p = image::Rgb([(x % 256) as u8, (y % 256) as u8, 120]);
+        }
+        let mut png = Vec::new();
+        image::DynamicImage::ImageRgb8(img)
+            .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+            .unwrap();
+        format!(
+            "data:image/png;name={tag};base64,{}",
+            crate::base64::encode(&png)
+        )
+    }
+
+    #[test]
+    fn chat_image_resolution_keeps_size_and_lowers_sampling_resolution() {
+        let src = png_data_uri_size("res", 64, 64);
+        load_now(&src);
+        let img = match resolve(&src) {
+            Status::Ready(img) => img,
+            _ => panic!("image did not become ready"),
+        };
+        let full = img.block_grid(20, 10, 100);
+        let half = img.block_grid(20, 10, 50);
+        assert_eq!((full.len(), full[0].len()), (10, 20));
+        assert_eq!((half.len(), half[0].len()), (full.len(), full[0].len()));
+        assert!(full.as_ref() != half.as_ref(), "lower res samples differently");
+        assert_eq!(img.graphic_size(20, 10), (8, 4));
+        assert_eq!(img.scaled_dims(100), (64, 64));
+        assert_eq!(img.scaled_dims(50), (32, 32));
+        let low_png = img.png_for(50);
+        let decoded = image::load_from_memory(&low_png).unwrap().to_rgb8();
+        assert_eq!(decoded.dimensions(), (32, 32));
+
+        let spec = ImageSpec {
+            src: src.clone(),
+            alt: "res".into(),
+            width: None,
+            height: None,
+        };
+        let dims = |r: BlockRender| match r {
+            BlockRender::Pixels { cells } => (cells.len(), cells[0].len()),
+            BlockRender::Graphic { cols, rows, .. } => (rows as usize, cols as usize),
+            BlockRender::Text(_) => panic!("expected rendered image"),
+        };
+        let full = dims(render_block_at(&spec, 20, 10, 100));
+        let half = dims(render_block_at(&spec, 20, 10, 50));
+        assert_eq!(half, full, "display size is unchanged by resolution");
     }
 
     #[test]
@@ -1238,18 +1437,18 @@ mod tests {
         let src = png_data_uri("escapes");
         load_now(&src);
         let rect = Rect::new(5, 4, 4, 3);
-        let kitty = escape_region_for(&src, Proto::Kitty, rect, 2, None).unwrap();
+        let kitty = escape_region_for(&src, Proto::Kitty, rect, 2, None, 100).unwrap();
         assert!(kitty.starts_with(b"\x1b[5;6H\x1b_Ga=T,f=100,i="));
         assert!(String::from_utf8_lossy(&kitty).contains(",c=4,r=3,"));
         assert!(kitty.ends_with(b"\x1b\\"));
-        let iterm = escape_region_for(&src, Proto::Iterm, rect, 2, None).unwrap();
+        let iterm = escape_region_for(&src, Proto::Iterm, rect, 2, None, 100).unwrap();
         assert!(iterm.starts_with(b"\x1b[5;6H\x1b]1337;File=inline=1;"));
-        let sixel = escape_region_for(&src, Proto::Sixel, rect, 2, None).unwrap();
+        let sixel = escape_region_for(&src, Proto::Sixel, rect, 2, None, 100).unwrap();
         assert!(sixel.starts_with(b"\x1b[5;6H\x1bPq"));
-        assert!(escape_region_for(&src, Proto::Blocks, rect, 2, None).is_none());
+        assert!(escape_region_for(&src, Proto::Blocks, rect, 2, None, 100).is_none());
         // Unknown keys never panic.
         assert!(
-            escape_region_for("data:image/png;base64,unknown", Proto::Kitty, rect, 1, None)
+            escape_region_for("data:image/png;base64,unknown", Proto::Kitty, rect, 1, None, 100)
                 .is_none()
         );
     }
@@ -1260,18 +1459,18 @@ mod tests {
         load_now(&src);
         let rect = Rect::new(1, 2, 6, 1);
         let place =
-            String::from_utf8_lossy(&kitty_place_region_for(&src, rect, 3, Some((1, 2))).unwrap())
+            String::from_utf8_lossy(&kitty_place_region_for(&src, rect, 3, Some((1, 2)), 100).unwrap())
                 .to_string();
         // Second half of a 2x2 picture: source y=1 h=1, displayed in 1 row.
         assert!(place.contains(",p=3,x=0,y=1,w=2,h=1,c=6,r=1,"), "{place}");
         // A fully visible crop stays a plain placement.
         let full = String::from_utf8_lossy(
-            &kitty_place_region_for(&src, Rect::new(1, 2, 2, 2), 3, Some((0, 2))).unwrap(),
+            &kitty_place_region_for(&src, Rect::new(1, 2, 2, 2), 3, Some((0, 2)), 100).unwrap(),
         )
         .to_string();
         assert!(!full.contains("x="), "{full}");
         for proto in [Proto::Iterm, Proto::Sixel] {
-            let esc = escape_region_for(&src, proto, rect, 2, Some((1, 2))).unwrap();
+            let esc = escape_region_for(&src, proto, rect, 2, Some((1, 2)), 100).unwrap();
             assert!(esc.starts_with(b"\x1b[3;2H"));
         }
     }
@@ -1280,20 +1479,20 @@ mod tests {
     fn kitty_upload_is_cached_and_placements_are_tiny() {
         let src = png_data_uri("kitty-parts");
         load_now(&src);
-        let a = kitty_transmit_for(&src).unwrap();
-        let b = kitty_transmit_for(&src).unwrap();
+        let a = kitty_transmit_for(&src, 100).unwrap();
+        let b = kitty_transmit_for(&src, 100).unwrap();
         assert!(Arc::ptr_eq(&a, &b));
         let text = String::from_utf8_lossy(&a);
         assert!(text.contains("\x1b_Ga=t,f=100,i="));
         let rect = Rect::new(1, 2, 6, 4);
-        let place = String::from_utf8_lossy(&kitty_place_region_for(&src, rect, 3, None).unwrap())
+        let place = String::from_utf8_lossy(&kitty_place_region_for(&src, rect, 3, None, 100).unwrap())
             .to_string();
         assert!(place.starts_with("\x1b[3;2H\x1b_Ga=p,i="));
         assert!(place.ends_with(&format!(
             ",p=3,c=6,r=4,C=1,q=2,z={}\x1b\\",
             crate::imgproto::KITTY_Z_UNDER_TEXT
         )));
-        assert!(kitty_transmit_for("data:image/png;base64,unknown").is_none());
+        assert!(kitty_transmit_for("data:image/png;base64,unknown", 100).is_none());
     }
 
     #[test]

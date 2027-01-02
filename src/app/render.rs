@@ -420,6 +420,7 @@ impl App {
             msg_mode.as_str().hash(&mut key_h);
             mode.as_str().hash(&mut key_h);
             image_mode.as_str().hash(&mut key_h);
+            self.runtime.chat_img_res.hash(&mut key_h);
             self.thinking_mode().hash(&mut key_h);
             render.is_toggled(idx).hash(&mut key_h);
             self.runtime.revisions.preset_rev().hash(&mut key_h);
@@ -464,12 +465,30 @@ impl App {
                         );
                         let (prose, prose_header, prose_slots) = if continuation {
                             ui::continuation_lines_with_image_mode(
-                                &text, width, false, sep, msg_mode, image_mode, &reasoning,
+                                &text,
+                                width,
+                                false,
+                                sep,
+                                msg_mode,
+                                image_mode,
+                                &reasoning,
+                                self.runtime.chat_img_res,
                             )
                         } else {
                             ui::message_lines_with_image_mode(
-                                false, msg_name, &text, width, swipe, branch, false, false, sep,
-                                msg_mode, image_mode, &reasoning,
+                                false,
+                                msg_name,
+                                &text,
+                                width,
+                                swipe,
+                                branch,
+                                false,
+                                false,
+                                sep,
+                                msg_mode,
+                                image_mode,
+                                &reasoning,
+                                self.runtime.chat_img_res,
                             )
                         };
                         header_len = prose_header;
@@ -564,12 +583,30 @@ impl App {
             let reasoning_len = reasoning.len();
             let (mlines, header_len, slots) = if continuation {
                 ui::continuation_lines_with_image_mode(
-                    &text, width, continuing, sep, msg_mode, image_mode, &reasoning,
+                    &text,
+                    width,
+                    continuing,
+                    sep,
+                    msg_mode,
+                    image_mode,
+                    &reasoning,
+                    self.runtime.chat_img_res,
                 )
             } else {
                 ui::message_lines_with_image_mode(
-                    is_user, msg_name, &text, width, swipe, branch, continuing, editing, sep,
-                    msg_mode, image_mode, &reasoning,
+                    is_user,
+                    msg_name,
+                    &text,
+                    width,
+                    swipe,
+                    branch,
+                    continuing,
+                    editing,
+                    sep,
+                    msg_mode,
+                    image_mode,
+                    &reasoning,
+                    self.runtime.chat_img_res,
                 )
             };
             let cached = std::sync::Arc::new(CachedMessage {
@@ -682,6 +719,7 @@ impl App {
                         mode,
                         image_mode,
                         &mid,
+                        self.runtime.chat_img_res,
                     );
                     if mid_len > 0 {
                         let s = base + header_len;
