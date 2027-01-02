@@ -12,7 +12,11 @@ tarpi plugin enable <repo>          # or --all
 tarpi plugin disable <repo>         # or --all
 ```
 
-`add` defaults to a source build. `--prebuilt` opts into release archive installation from
+`add` defaults to a source build. A local path or `file://` URL is handled as a folder:
+`tarpi-plugin.toml` is read to tell a plugin from a group and the folder is copied as-is
+(skipping `.git/` and `target/`), with no Git or commit required; uncommitted edits and
+untracked files are included, and a deterministic content id stands in for the commit.
+`--rev` is only for Git URL sources, not local directories. `--prebuilt` opts into release archive installation from
 the combined `prebuilt.json` asset on the matching release (`v<version>` single plugin,
 `<member-dir>-v<version>` grouped member); passing a local `.tar.gz` with `--prebuilt`
 installs offline with no clone/network. There is no `--source` flag and no automatic

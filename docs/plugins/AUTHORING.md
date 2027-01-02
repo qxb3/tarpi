@@ -107,11 +107,18 @@ export!(Hello);
 ## Build and install
 
 ```sh
-tarpi plugin add file:///absolute/path/to/my-plugin   # source build (default)
+tarpi plugin add file:///absolute/path/to/my-plugin   # source build (default; working tree)
 tarpi plugin add owner/repo
 tarpi plugin add owner/repo --prebuilt                # release archive (no cargo/rustc)
 tarpi plugin add ./my-plugin-0.1.0-x86_64-unknown-linux-gnu.tar.gz --prebuilt  # offline
 ```
+
+For a local directory (a plain path or `file://` URL) source builds read the folder
+directly: `tarpi-plugin.toml` is loaded from it to tell a single plugin from a group,
+and the folder is copied as-is (skipping `.git/` and `target/`). Git is not required,
+committing is not required, and uncommitted edits and untracked files are included; a
+deterministic content id stands in for the commit. `--rev` applies only to Git URL
+sources, not local directories.
 
 `add` clones/copies the repo, pins the commit, builds release, captures the cdylib and
 declared assets, checks ABI and manifest, and atomically updates the registry. Failed

@@ -34,7 +34,7 @@ REPOS:
     owner/repo
     owner/repo:member
     https://github.com/owner/repo
-    file:///absolute/path/to/plugin
+    file:///absolute/path/to/plugin   (source build copies folder; no Git/commit needed)
     /path/to/plugin.tar.gz          (offline prebuilt archive, with --prebuilt)
 
 GROUPED REPOSITORIES:

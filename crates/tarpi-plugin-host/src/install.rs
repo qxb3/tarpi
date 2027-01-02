@@ -1,12 +1,12 @@
-//! Plugin install transaction: resolve a Git repository, build one cdylib into
-//! a staging directory, capture checksums and metadata, then commit the
-//! registry entry under the registry lock.
+//! Plugin install transaction: resolve a Git repository or local source folder,
+//! build one cdylib into a staging directory, capture checksums and metadata,
+//! then commit the registry entry under the registry lock.
 
 use crate::registry::{
     cache_root, clean_stale_staging, data_root, ensure_layout, gc_store, load_registry,
     now_unix_string, registry_path, save_registry, store_root, RegistryLock,
 };
-use crate::sha256::sha256_file;
+use crate::sha256::{hex, sha256_file, Sha256};
 use std::collections::{BTreeMap, HashSet};
 use std::ffi::CStr;
 use std::fs;
@@ -338,6 +338,188 @@ impl ClonedRepo {
     }
 }
 
+/// A local directory source (`file:///...` or an existing path) to copy as
+/// the working tree, without requiring a committed Git repository.
+fn local_source_dir(repo: &str) -> Option<PathBuf> {
+    let raw = repo.strip_prefix("file://").unwrap_or(repo);
+    let path = PathBuf::from(raw);
+    if !path.is_dir() {
+        return None;
+    }
+    fs::canonicalize(&path).ok().or(Some(path))
+}
+
+fn copy_local_entry(src: &Path, dst: &Path) -> Result<(), PluginError> {
+    let meta = fs::symlink_metadata(src).map_err(|e| {
+        PluginError::new(
+            error_code::LOAD_FAILED,
+            format!("read {}: {e}", src.display()),
+        )
+    })?;
+    if meta.file_type().is_symlink() {
+        let target = fs::read_link(src).map_err(|e| {
+            PluginError::new(
+                error_code::LOAD_FAILED,
+                format!("read link {}: {e}", src.display()),
+            )
+        })?;
+        if let Some(parent) = dst.parent() {
+            fs::create_dir_all(parent).map_err(|e| {
+                PluginError::new(error_code::PLUGIN_FAULT, format!("create dir: {e}"))
+            })?;
+        }
+        #[cfg(unix)]
+        let made = std::os::unix::fs::symlink(&target, dst);
+        #[cfg(windows)]
+        let made = if fs::metadata(src).map(|m| m.is_dir()).unwrap_or(false) {
+            std::os::windows::fs::symlink_dir(&target, dst)
+        } else {
+            std::os::windows::fs::symlink_file(&target, dst)
+        };
+        made.map_err(|e| {
+            PluginError::new(
+                error_code::PLUGIN_FAULT,
+                format!("copy link {} -> {}: {e}", src.display(), dst.display()),
+            )
+        })
+    } else if meta.is_file() {
+        copy_file(src, dst)
+    } else {
+        Ok(())
+    }
+}
+
+fn copy_local_tree(src_root: &Path, dst_root: &Path) -> Result<(), PluginError> {
+    fs::create_dir_all(dst_root).map_err(|e| {
+        PluginError::new(
+            error_code::PLUGIN_FAULT,
+            format!("create staging {}: {e}", dst_root.display()),
+        )
+    })?;
+    copy_local_dir_recursive(src_root, src_root, dst_root)
+}
+
+fn copy_local_dir_recursive(
+    src_root: &Path,
+    dir: &Path,
+    dst_root: &Path,
+) -> Result<(), PluginError> {
+    let mut entries: Vec<_> = fs::read_dir(dir)
+        .map_err(|e| {
+            PluginError::new(
+                error_code::LOAD_FAILED,
+                format!("read directory {}: {e}", dir.display()),
+            )
+        })?
+        .filter_map(Result::ok)
+        .collect();
+    entries.sort_by_key(|e| e.file_name());
+    for ent in entries {
+        let name = ent.file_name();
+        if matches!(name.to_str(), Some(".git" | "target")) {
+            continue;
+        }
+        let src = ent.path();
+        let rel = src.strip_prefix(src_root).unwrap_or(&src);
+        let meta = fs::symlink_metadata(&src).map_err(|e| {
+            PluginError::new(
+                error_code::LOAD_FAILED,
+                format!("read {}: {e}", src.display()),
+            )
+        })?;
+        if meta.is_dir() {
+            copy_local_dir_recursive(src_root, &src, dst_root)?;
+        } else {
+            copy_local_entry(&src, &dst_root.join(rel))?;
+        }
+    }
+    Ok(())
+}
+
+fn collect_local_files(root: &Path, dir: &Path, out: &mut Vec<PathBuf>) -> Result<(), PluginError> {
+    let mut entries: Vec<_> = fs::read_dir(dir)
+        .map_err(|e| {
+            PluginError::new(
+                error_code::PLUGIN_FAULT,
+                format!("read staging {}: {e}", dir.display()),
+            )
+        })?
+        .filter_map(Result::ok)
+        .collect();
+    entries.sort_by_key(|e| e.file_name());
+    for ent in entries {
+        let path = ent.path();
+        let meta = fs::symlink_metadata(&path).map_err(|e| {
+            PluginError::new(
+                error_code::PLUGIN_FAULT,
+                format!("read staging {}: {e}", path.display()),
+            )
+        })?;
+        if meta.is_dir() {
+            collect_local_files(root, &path, out)?;
+        } else if meta.is_file() || meta.file_type().is_symlink() {
+            if let Ok(rel) = path.strip_prefix(root) {
+                out.push(rel.to_path_buf());
+            }
+        }
+    }
+    Ok(())
+}
+
+/// A deterministic content id for a copied local working tree (40 hex chars,
+/// shaped like a Git commit id so registry and store paths stay uniform).
+fn local_tree_commit(root: &Path) -> Result<String, PluginError> {
+    let mut files = Vec::new();
+    collect_local_files(root, root, &mut files)?;
+    files.sort();
+    let mut sha = Sha256::new();
+    let mut buf = [0u8; 64 * 1024];
+    for rel in files {
+        let rel_text = rel.to_string_lossy().replace('\\', "/");
+        sha.update(rel_text.as_bytes());
+        sha.update(&[0]);
+        let full = root.join(&rel);
+        let meta = fs::symlink_metadata(&full).map_err(|e| {
+            PluginError::new(
+                error_code::PLUGIN_FAULT,
+                format!("read staging {}: {e}", full.display()),
+            )
+        })?;
+        if meta.file_type().is_symlink() {
+            let target = fs::read_link(&full).map_err(|e| {
+                PluginError::new(
+                    error_code::PLUGIN_FAULT,
+                    format!("read staging link {}: {e}", full.display()),
+                )
+            })?;
+            sha.update(b"link:");
+            sha.update(target.to_string_lossy().as_bytes());
+        } else {
+            sha.update(b"file:");
+            let mut f = fs::File::open(&full).map_err(|e| {
+                PluginError::new(
+                    error_code::PLUGIN_FAULT,
+                    format!("open staging {}: {e}", full.display()),
+                )
+            })?;
+            loop {
+                let n = f.read(&mut buf).map_err(|e| {
+                    PluginError::new(
+                        error_code::PLUGIN_FAULT,
+                        format!("read staging {}: {e}", full.display()),
+                    )
+                })?;
+                if n == 0 {
+                    break;
+                }
+                sha.update(&buf[..n]);
+            }
+        }
+        sha.update(&[0]);
+    }
+    Ok(hex(&sha.finish())[..40].to_string())
+}
+
 /// Clone a repository once, resolve its commit, and parse its root manifest.
 pub fn clone_plugin_repo(
     plugins_dir: &Path,
@@ -371,6 +553,17 @@ pub fn clone_plugin_repo(
         }
     }
     let repo = resolve_repo_spec(&raw_repo)?;
+    let local_src = if !opts.prebuilt {
+        local_source_dir(&repo)
+    } else {
+        None
+    };
+    if let (Some(_), Some(_)) = (&local_src, &rev) {
+        return Err(PluginError::new(
+            error_code::INVALID_REQUEST,
+            "local directory installs do not support --rev; clone it as a Git repository URL to select a revision",
+        ));
+    }
     let stage_root = cache_root(plugins_dir)
         .join("staging")
         .join(install_root_name());
@@ -383,17 +576,26 @@ pub fn clone_plugin_repo(
     })?;
     let cleanup = StagingCleanup(stage_root.clone());
 
-    events(InstallEvent::Progress(format!("cloning {repo}")));
-    git(&["clone", "--quiet", &repo, &clone_dir.to_string_lossy()], None)?;
-    if let Some(r) = &rev {
-        events(InstallEvent::Progress(format!("checking out {r}")));
-        git(&["checkout", "--quiet", r], Some(&clone_dir))?;
-    }
-    let commit = git(&["rev-parse", "HEAD"], Some(&clone_dir))?;
+    let commit = if let Some(src) = local_src {
+        events(InstallEvent::Progress(format!(
+            "copying local source {}",
+            src.display()
+        )));
+        copy_local_tree(&src, &clone_dir)?;
+        local_tree_commit(&clone_dir)?
+    } else {
+        events(InstallEvent::Progress(format!("cloning {repo}")));
+        git(&["clone", "--quiet", &repo, &clone_dir.to_string_lossy()], None)?;
+        if let Some(r) = &rev {
+            events(InstallEvent::Progress(format!("checking out {r}")));
+            git(&["checkout", "--quiet", r], Some(&clone_dir))?;
+        }
+        git(&["rev-parse", "HEAD"], Some(&clone_dir))?
+    };
     if commit.len() < 40 || !commit.chars().all(|c| c.is_ascii_hexdigit()) {
         return Err(PluginError::new(
             error_code::LOAD_FAILED,
-            format!("git resolved an invalid commit `{commit}`"),
+            format!("resolved an invalid source commit `{commit}`"),
         ));
     }
     let short_commit = commit[..12.min(commit.len())].to_string();
@@ -1477,6 +1679,161 @@ pub extern "C" fn tarpi_plugin_v1() -> *const PluginDescriptor {{ &DESC }}
             },
             &mut |_| {},
         )
+    }
+
+    #[test]
+    fn local_source_install_rejects_rev_selector() {
+        let base = unique_dir("local-rev");
+        let plugins = base.join("plugins");
+        let src = base.join("plugin");
+        let id = "org.example.localrev";
+        write_plugin_repo(
+            &src,
+            id,
+            "0.1.0",
+            id,
+            "0.1.0",
+            1,
+            "cdylib",
+            &raw_lib(id, "0.1.0", 1),
+            &[],
+        );
+        let opts = InstallOptions {
+            repo: src.display().to_string(),
+            rev: Some("main".into()),
+            disabled: false,
+            replace: false,
+            prebuilt: false,
+        };
+        let err = install_plugin(&plugins, &opts, &mut |_| {}).unwrap_err();
+        assert_eq!(err.code, error_code::INVALID_REQUEST);
+        assert!(err.message.contains("--rev"), "{err}");
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn local_source_directory_installs_working_tree_without_git_or_commit() {
+        let base = unique_dir("local-src");
+        let plugins = base.join("plugins");
+        let src = base.join("plugin");
+        let id = "org.example.localsrc";
+        write_plugin_repo(
+            &src,
+            id,
+            "0.1.0",
+            id,
+            "0.1.0",
+            1,
+            "cdylib",
+            &raw_lib(id, "0.1.0", 1),
+            &[],
+        );
+        // Not a Git repository at all; ignored build output should not be
+        // copied (it would otherwise pollute the local source tree).
+        fs::create_dir_all(src.join("target/release")).unwrap();
+        fs::write(src.join("target/release/junk"), b"ignored").unwrap();
+        let opts = InstallOptions {
+            repo: src.display().to_string(),
+            rev: None,
+            disabled: false,
+            replace: false,
+            prebuilt: false,
+        };
+        let first = install_plugin(&plugins, &opts, &mut |_| {}).unwrap();
+        assert_eq!(first.version, "0.1.0");
+        assert_eq!(first.commit.len(), 40);
+        assert!(first.commit.chars().all(|c| c.is_ascii_hexdigit()));
+        verify_entry(&plugins, &load_registry(&plugins).unwrap().plugins[id]).unwrap();
+
+        // Unchanged working tree is idempotent with the same content id.
+        let again = install_plugin(&plugins, &opts, &mut |_| {}).unwrap();
+        assert_eq!(again.kind, InstallKind::Idempotent);
+        assert_eq!(again.commit, first.commit);
+
+        // Editing an uncommitted source file updates the same-version install.
+        fs::write(src.join("NOTES.txt"), b"changed without a commit").unwrap();
+        let changed = install_plugin(&plugins, &opts, &mut |_| {}).unwrap();
+        assert_eq!(changed.kind, InstallKind::Updated);
+        assert_ne!(changed.commit, first.commit);
+        verify_entry(&plugins, &load_registry(&plugins).unwrap().plugins[id]).unwrap();
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn local_git_repo_copies_untracked_group_member_before_commit() {
+        let base = unique_dir("local-uncommitted-group");
+        let plugins = base.join("plugins");
+        let repo = base.join("group");
+        fs::create_dir_all(&repo).unwrap();
+        let one_id = "org.example.groupone";
+        write_plugin_repo(
+            &repo.join("one"),
+            one_id,
+            "0.1.0",
+            one_id,
+            "0.1.0",
+            1,
+            "cdylib",
+            &raw_lib(one_id, "0.1.0", 1),
+            &[],
+        );
+        fs::write(
+            repo.join("tarpi-plugin.toml"),
+            "[group]\nname = \"Group\"\npaths = [\"one\"]\n",
+        )
+        .unwrap();
+        init_commit(&repo);
+
+        // Add a second member and update the root manifest in the working tree
+        // without committing either.
+        let two_id = "org.example.grouptwo";
+        write_plugin_repo(
+            &repo.join("two"),
+            two_id,
+            "0.1.0",
+            two_id,
+            "0.1.0",
+            1,
+            "cdylib",
+            &raw_lib(two_id, "0.1.0", 1),
+            &[],
+        );
+        fs::write(
+            repo.join("tarpi-plugin.toml"),
+            "[group]\nname = \"Group\"\npaths = [\"one\", \"two\"]\n",
+        )
+        .unwrap();
+        let opts = InstallOptions {
+            repo: repo_url(&repo),
+            rev: None,
+            disabled: false,
+            replace: false,
+            prebuilt: false,
+        };
+        let cloned = clone_plugin_repo(&plugins, &opts, &mut |_| {}).unwrap();
+        let members = match cloned.manifest() {
+            RepoManifestInfo::Group { members, .. } => members.clone(),
+            RepoManifestInfo::Plugin(_) => panic!("expected group"),
+        };
+        assert_eq!(
+            members.iter().map(|m| m.path.as_str()).collect::<Vec<_>>(),
+            vec!["one", "two"]
+        );
+        let two = members.iter().find(|m| m.path == "two").unwrap();
+        let outcome = install_cloned_plugin(
+            &cloned,
+            Some("two"),
+            &two.manifest,
+            &opts,
+            &mut |_| {},
+        )
+        .unwrap();
+        assert_eq!(outcome.version, "0.1.0");
+        assert!(load_registry(&plugins)
+            .unwrap()
+            .plugins
+            .contains_key(two_id));
+        let _ = fs::remove_dir_all(&base);
     }
 
     #[test]
