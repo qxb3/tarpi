@@ -1206,12 +1206,21 @@ fn apply_builtin(
         }
         "connection.create" | "connection.update" => {
             let conn_value = obj.get("connection").cloned().unwrap_or_else(|| Value::Object(obj.clone()));
-            let conn: crate::conn::Connection = serde_json::from_value(conn_value).map_err(|e| {
+            let mut conn: crate::conn::Connection = serde_json::from_value(conn_value).map_err(|e| {
                 PluginError::new(error_code::INVALID_REQUEST, format!("invalid connection: {e}"))
             })?;
             let root = app.runtime.services.root();
             let mut store = crate::conn::Store::load_in(&root)
                 .map_err(|e| PluginError::new(error_code::PLUGIN_ERROR, e.to_string()))?;
+            if conn.id.trim().is_empty() {
+                conn.id = store
+                    .connections
+                    .iter()
+                    .find(|c| c.name == conn.name)
+                    .map(|c| c.id.clone())
+                    .filter(|id| !id.trim().is_empty())
+                    .unwrap_or_else(crate::conn::Connection::new_id);
+            }
             if let Some(existing) = store.connections.iter_mut().find(|c| c.name == conn.name) {
                 *existing = conn.clone();
             } else {

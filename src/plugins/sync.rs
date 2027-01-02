@@ -1461,17 +1461,17 @@ pub fn sync_round(
     }
 }
 
-/// Whether the remote repository already contains files in the provider's
-/// synced scope. Used before seeding a fresh `connect` copy so a repository
-/// with data always wins over stale local files (seeding otherwise makes
-/// every differing file look like a two-sided conflict and can overwrite the
-/// repository with local copies).
-pub fn remote_has_scoped_files(
+/// Paths the remote repository already contains in the provider's synced
+/// scope. Used before seeding a fresh `connect` copy: paths present remotely
+/// are never seeded from local files (the repository wins), while local-only
+/// files are still copied into the connected view so they do not appear to
+/// have been reset.
+pub fn remote_scoped_paths(
     services: &Arc<Services>,
     cfg: &FileConfig,
     provider_id: &str,
     data_root_override: Option<&Path>,
-) -> Result<bool, String> {
+) -> Result<Vec<String>, String> {
     if provider_id == "server" {
         return Err("server provider is not a plugin sync provider".into());
     }
@@ -1495,9 +1495,18 @@ pub fn remote_has_scoped_files(
         60_000,
     );
     let result = match head {
-        Ok(v) => serde_json::from_value::<RemoteHead>(v)
-            .map(|h| !h.entries.is_empty())
-            .map_err(|e| format!("sync provider `{provider_id}` returned malformed head: {e}")),
+        Ok(v) => serde_json::from_value::<RemoteHead>(v).map(|h| {
+            let mut paths: Vec<String> = h
+                .entries
+                .into_iter()
+                .map(|e| e.path)
+                .chain(h.unreadable)
+                .collect();
+            paths.sort();
+            paths.dedup();
+            paths
+        })
+        .map_err(|e| format!("sync provider `{provider_id}` returned malformed head: {e}")),
         Err(e) => Err(format!(
             "sync provider `{provider_id}` head failed: {}",
             e.message

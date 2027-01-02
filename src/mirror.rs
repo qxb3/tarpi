@@ -210,6 +210,14 @@ pub fn hash_bytes(bytes: &[u8]) -> String {
     format!("{:016x}", h)
 }
 
+/// Deterministic identity for a connection from an older file that has no
+/// `id`: every device with the same pre-id connection derives the same value
+/// before a rename is synced.
+pub fn legacy_connection_id(kind: &str, backend: &str, name: &str, url: &str) -> String {
+    let key = format!("{kind}\0{backend}\0{name}\0{url}");
+    format!("c-{}", hash_bytes(key.as_bytes()))
+}
+
 /// Files tarpi (or this sync) is in the middle of writing, and the copies a
 /// conflict leaves behind. Never listed, never shared.
 fn is_temp_name(name: &str) -> bool {
@@ -604,6 +612,17 @@ fn connection_field_value(map: &serde_yaml::Mapping, key: &str) -> Option<String
         .map(str::to_string)
 }
 
+fn connection_identity(cmap: &serde_yaml::Mapping) -> Option<String> {
+    if let Some(id) = connection_field_value(cmap, "id") {
+        return Some(id);
+    }
+    let name = connection_field_value(cmap, "name")?;
+    let kind = connection_field_value(cmap, "kind").unwrap_or_default();
+    let backend = connection_field_value(cmap, "backend").unwrap_or_default();
+    let url = connection_field_value(cmap, "url").unwrap_or_default();
+    Some(legacy_connection_id(&kind, &backend, &name, &url))
+}
+
 fn connection_fields(
     v: &serde_yaml::Value,
     include: impl Fn(&str, &serde_yaml::Value) -> bool,
@@ -622,7 +641,7 @@ fn connection_fields(
         let Some(cmap) = conn.as_mapping() else {
             continue;
         };
-        let id = connection_field_value(cmap, "id");
+        let id = connection_identity(cmap);
         let name = connection_field_value(cmap, "name");
         if id.is_none() && name.is_none() {
             continue;
@@ -667,12 +686,11 @@ fn overlay_connection_fields(remote: &mut serde_yaml::Value, fields: &Connection
     };
     for conn in conns {
         // The id is the stable identity; names can be edited or swapped
-        // between connections. Only fall back to the name when the id has no
-        // matching local connection (independently created same-named
-        // connections).
-        let id = conn
-            .as_mapping()
-            .and_then(|map| connection_field_value(map, "id"));
+        // between connections. Older files without an id derive the same
+        // deterministic id on both sides. Only fall back to the name when
+        // the id has no matching local connection (independently created
+        // same-named connections).
+        let id = conn.as_mapping().and_then(connection_identity);
         let name = conn
             .as_mapping()
             .and_then(|map| connection_field_value(map, "name"));
@@ -2060,6 +2078,37 @@ mod tests {
         }
         let _ = std::fs::remove_dir_all(&root);
     }
+    #[test]
+    fn api_keys_follow_connection_id_across_renames() {
+        let local = b"active: New Name\nconnections:\n  - id: c1\n    name: New Name\n    kind: openai\n    url: http://x:1/v1\n    api_key: LOCAL-SECRET\n";
+        // The remote side renamed the connection; the id stayed the same.
+        let remote = b"active: Renamed\nconnections:\n  - id: c1\n    name: Renamed\n    kind: openai\n    url: http://x:2/v1\n    api_key: ''\n";
+        let merged = merge_api_keys(Some(local), remote);
+        let value: serde_yaml::Value = serde_yaml::from_slice(&merged).unwrap();
+        let conn = &value["connections"][0];
+        assert_eq!(conn["id"].as_str(), Some("c1"));
+        assert_eq!(conn["name"].as_str(), Some("Renamed"));
+        assert_eq!(conn["url"].as_str(), Some("http://x:2/v1"));
+        assert_eq!(conn["api_key"].as_str(), Some("LOCAL-SECRET"));
+        // Cleaned views preserve the id so it reaches every device.
+        let cleaned = String::from_utf8(clean_sync_bytes("api.yaml", local, true)).unwrap();
+        assert!(cleaned.contains("id: c1"), "{cleaned}");
+        assert!(!cleaned.contains("LOCAL-SECRET"), "{cleaned}");
+
+        // A pre-id local file still matches a rename on the remote, because
+        // both derive the same legacy id from the old connection fields.
+        let old_local = b"connections:\n  - name: Old Name\n    kind: openai\n    url: http://x:1/v1\n    api_key: LEGACY-SECRET\n";
+        let legacy_id = legacy_connection_id("openai", "", "Old Name", "http://x:1/v1");
+        let renamed_remote = format!(
+            "connections:\n  - id: {legacy_id}\n    name: Renamed\n    kind: openai\n    url: http://x:2/v1\n    api_key: ''\n"
+        );
+        let merged = merge_api_keys(Some(old_local), renamed_remote.as_bytes());
+        let value: serde_yaml::Value = serde_yaml::from_slice(&merged).unwrap();
+        let conn = &value["connections"][0];
+        assert_eq!(conn["name"].as_str(), Some("Renamed"));
+        assert_eq!(conn["api_key"].as_str(), Some("LEGACY-SECRET"));
+    }
+
     #[test]
     fn config_sync_keeps_each_devices_sync_block_local() {
         let local = b"chars_per_token: 3.2\nsync:\n  use: git\n  git:\n    remote: file:///local.git\n";

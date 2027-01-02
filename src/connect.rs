@@ -51,7 +51,7 @@ use crate::wire::{self, Message};
 use anyhow::{anyhow, bail, Context, Result};
 use clap::Parser;
 use serde_json::{json, Value};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::{self, IsTerminal, Write};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
@@ -103,21 +103,77 @@ struct ConnectCli {
 /// The server's address as `host:port` (the default port is added when there
 /// is none; a leading `http://` or `tcp://`, as older versions of this setting
 /// were written, is ignored).
-fn copy_dir_seed(src: &std::path::Path, dst: &std::path::Path) {
+fn seed_excluded(path: &str, exclude: &HashSet<String>) -> bool {
+    exclude.contains(path)
+        || exclude.iter().any(|p| {
+            p.strip_suffix('/')
+                .is_some_and(|dir| path == dir || path.starts_with(&format!("{dir}/")))
+        })
+}
+
+fn copy_dir_seed(
+    src: &std::path::Path,
+    dst: &std::path::Path,
+    rel_prefix: &str,
+    exclude: &HashSet<String>,
+) {
     let Ok(rd) = std::fs::read_dir(src) else { return };
     let _ = std::fs::create_dir_all(dst);
     for e in rd.flatten() {
         let name = e.file_name();
         let Some(name) = name.to_str() else { continue };
-        if name.ends_with(".tmp") || name.contains(".conflict-") {
+        if name.ends_with(".tmp") || name.ends_with(".tmp-sync") || name.contains(".conflict-") {
+            continue;
+        }
+        let rel = format!("{rel_prefix}/{name}");
+        if seed_excluded(&rel, exclude) {
             continue;
         }
         let s = e.path();
         let d = dst.join(name);
         if s.is_dir() {
-            copy_dir_seed(&s, &d);
+            copy_dir_seed(&s, &d, &rel, exclude);
         } else if s.is_file() {
             let _ = std::fs::copy(&s, &d);
+        }
+    }
+}
+
+/// Copy local plain-session files into a fresh connect copy, except paths the
+/// repository already has (those are pulled from the repository instead).
+fn seed_connect_copy(
+    data_dir: &std::path::Path,
+    copy_root: &std::path::Path,
+    remote_paths: &HashSet<String>,
+) {
+    if data_dir == copy_root {
+        return;
+    }
+    for name in [
+        "characters",
+        "chats",
+        "lorebooks",
+        "persona",
+        "presets",
+        "api.yaml",
+        "formatting.yaml",
+        "system-prompt.jsonl",
+        "vector-memory.yaml",
+        "summarize-prompt.yaml",
+        "embeddings.yaml",
+        "config.yaml",
+        "command_history",
+        "global-variables.json",
+    ] {
+        if seed_excluded(name, remote_paths) {
+            continue;
+        }
+        let src = data_dir.join(name);
+        let dst = copy_root.join(name);
+        if src.is_file() {
+            let _ = std::fs::copy(&src, &dst);
+        } else if src.is_dir() {
+            copy_dir_seed(&src, &dst, name, remote_paths);
         }
     }
 }
@@ -1171,53 +1227,29 @@ pub async fn run(services: std::sync::Arc<crate::services::Services>) -> Result<
                 .map_err(|e| anyhow!("{e}"))?;
         std::fs::create_dir_all(&copy_root)
             .with_context(|| format!("creating {}", copy_root.display()))?;
-        // Seed an empty connect copy from this device's own data only when
-        // the repository has no synced files yet. Seeding over an existing
-        // repository with an empty sync base would make every differing file
-        // a two-sided conflict (and local copies, being freshly written, would
-        // win and overwrite the repository).
+        // Seed a fresh connect copy from this device's own data, but never
+        // overwrite paths the repository already has: seeding differing
+        // remote paths with an empty sync base would turn them into
+        // two-sided conflicts (and local copies, being freshly written, would
+        // win and overwrite the repository). Local-only paths are still
+        // seeded so a connected session does not look reset, and the first
+        // round uploads them.
         let empty = std::fs::read_dir(&copy_root)
             .map(|mut d| d.next().is_none())
             .unwrap_or(false);
-        let remote_has_files = if empty {
-            crate::plugins::sync::remote_has_scoped_files(
+        if empty {
+            let remote_paths: HashSet<String> = crate::plugins::sync::remote_scoped_paths(
                 &services,
                 &cfg,
                 &which,
                 Some(&copy_root),
             )
             .map_err(|e| anyhow!("{e}"))?
-        } else {
-            true
-        };
-        if empty && !remote_has_files {
+            .into_iter()
+            .collect();
             let local_root = config::StorageRoot::for_root(local.clone());
             if let Some(data_dir) = local_root.data_root() {
-                if data_dir != copy_root {
-                    for name in [
-                        "characters",
-                        "chats",
-                        "lorebooks",
-                        "persona",
-                        "presets",
-                        "api.yaml",
-                        "formatting.yaml",
-                        "system-prompt.jsonl",
-                        "vector-memory.yaml",
-                        "embeddings.yaml",
-                        "config.yaml",
-                        "command_history",
-                        "global-variables.json",
-                    ] {
-                        let src = data_dir.join(name);
-                        let dst = copy_root.join(name);
-                        if src.is_file() {
-                            let _ = std::fs::copy(&src, &dst);
-                        } else if src.is_dir() {
-                            copy_dir_seed(&src, &dst);
-                        }
-                    }
-                }
+                seed_connect_copy(&data_dir, &copy_root, &remote_paths);
             }
         }
         config::set_data_dir(copy_root.clone());
@@ -1600,5 +1632,46 @@ mod tests {
         responder.abort();
         srv_tok.cancel();
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn seeding_a_connect_copy_keeps_local_only_files_and_skips_remote_paths() {
+        let base = std::env::temp_dir().join(format!(
+            "tarpi-connect-seed-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        let local = base.join("local");
+        let copy = base.join("copy");
+        std::fs::create_dir_all(local.join("chats/A")).unwrap();
+        std::fs::create_dir_all(local.join("presets")).unwrap();
+        std::fs::create_dir_all(local.join("characters")).unwrap();
+        std::fs::write(local.join("api.yaml"), b"local api").unwrap();
+        std::fs::write(local.join("config.yaml"), b"local config").unwrap();
+        std::fs::write(local.join("chats/A/shared.jsonl"), b"stale shared").unwrap();
+        std::fs::write(local.join("chats/A/local.jsonl"), b"local only chat").unwrap();
+        std::fs::write(local.join("presets/local.json"), b"{}").unwrap();
+        std::fs::write(local.join("characters/c.json"), b"{}").unwrap();
+        std::fs::write(local.join("chats/A/x.tmp-sync"), b"tmp").unwrap();
+        std::fs::write(local.join("chats/A/x.conflict-1"), b"old").unwrap();
+        let remote: HashSet<String> = [
+            "api.yaml".to_string(),
+            "chats/A/shared.jsonl".to_string(),
+            "presets/".to_string(),
+        ]
+        .into_iter()
+        .collect();
+        seed_connect_copy(&local, &copy, &remote);
+        assert!(!copy.join("api.yaml").exists(), "remote api.yaml wins");
+        assert_eq!(std::fs::read(copy.join("config.yaml")).unwrap(), b"local config");
+        assert!(!copy.join("chats/A/shared.jsonl").exists());
+        assert_eq!(
+            std::fs::read(copy.join("chats/A/local.jsonl")).unwrap(),
+            b"local only chat"
+        );
+        assert!(!copy.join("chats/A/x.tmp-sync").exists());
+        assert!(!copy.join("chats/A/x.conflict-1").exists());
+        assert!(!copy.join("presets").exists(), "excluded remote folder prefix wins");
+        assert!(copy.join("characters/c.json").exists());
+        let _ = std::fs::remove_dir_all(&base);
     }
 }

@@ -1061,6 +1061,10 @@ pub fn provider(kind: &str) -> Option<&'static dyn Provider> {
 /// One saved connection.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Connection {
+    /// Stable identity across renames and sync (see `merge_api_keys`). Older
+    /// `api.yaml` files without one get a deterministic id on load.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub id: String,
     pub name: String,
     pub kind: String,
     /// For `kind: plugin`: the generation backend provider id.
@@ -1085,10 +1089,28 @@ pub struct Connection {
 }
 
 impl Connection {
+    pub fn new_id() -> String {
+        format!("c-{}", &uuid::Uuid::new_v4().simple().to_string()[..8])
+    }
+
+    /// Deterministic id for a pre-id `api.yaml` entry, so every device with
+    /// the same old connection derives the same identity before the first
+    /// rename is synced.
+    fn legacy_id(&self) -> String {
+        crate::mirror::legacy_connection_id(&self.kind, &self.backend, &self.name, &self.url)
+    }
+
+    pub fn ensure_id(&mut self) {
+        if self.id.trim().is_empty() {
+            self.id = self.legacy_id();
+        }
+    }
+
     /// A connection of `kind` with the default address and settings.
     pub fn new(kind: &str, name: &str) -> Option<Connection> {
         let p = provider(kind)?;
         Some(Connection {
+            id: Connection::new_id(),
             name: name.to_string(),
             kind: kind.to_string(),
             backend: String::new(),
@@ -1171,6 +1193,18 @@ impl Default for Store {
 }
 
 impl Store {
+    fn ensure_ids(&mut self) {
+        for c in &mut self.connections {
+            c.ensure_id();
+        }
+    }
+
+    fn normalized(&self) -> Store {
+        let mut store = self.clone();
+        store.ensure_ids();
+        store
+    }
+
     /// Read the file for an explicit storage root.
     pub fn load_in(root: &crate::config::StorageRoot) -> Result<Store> {
         let Some(path) = root.api_path() else {
@@ -1191,7 +1225,9 @@ impl Store {
             "# tarpi API connections. Edited with /api in a chat; hand edits are fine too.\n\
              # `active` names the connection chats use. Settings left out use their defaults.\n",
         );
-        text.push_str(&serde_yaml::to_string(self).context("writing api.yaml")?);
+        text.push_str(
+            &serde_yaml::to_string(&self.normalized()).context("writing api.yaml")?,
+        );
         Ok(text)
     }
 
@@ -1222,7 +1258,7 @@ impl Store {
             Ok(None) => return Ok(Store::default()),
             Err(e) => return Err(anyhow!(e)),
         };
-        Ok(store)
+        Ok(store.normalized())
     }
 
     /// Async facade over `save`, through the file's writer actor.
@@ -1278,7 +1314,9 @@ impl Store {
 
 impl crate::store::SingleFileStored for Store {
     fn decode(bytes: &[u8]) -> Result<Store> {
-        serde_yaml::from_slice(bytes).context("parsing api.yaml")
+        let mut store: Store = serde_yaml::from_slice(bytes).context("parsing api.yaml")?;
+        store.ensure_ids();
+        Ok(store)
     }
 
     fn encode(&self) -> Result<Vec<u8>> {
@@ -2825,5 +2863,24 @@ mod single_file_contract_tests {
             connections: vec![c],
         };
         crate::store::contract::single_file_contract(&dir.join("api.yaml"), sample);
+    }
+
+    #[test]
+    fn legacy_connections_get_a_deterministic_id_and_keep_it_across_rename() {
+        let old = b"active: x\nconnections:\n  - name: x\n    kind: openai\n    url: http://x:1/v1\n    api_key: k\n";
+        let mut a: Store = serde_yaml::from_slice(old).unwrap();
+        let mut b: Store = serde_yaml::from_slice(old).unwrap();
+        a.ensure_ids();
+        b.ensure_ids();
+        assert!(a.connections[0].id.starts_with("c-"));
+        assert_eq!(a.connections[0].id, b.connections[0].id);
+        let id = a.connections[0].id.clone();
+        a.connections[0].name = "renamed".into();
+        a.ensure_ids();
+        assert_eq!(a.connections[0].id, id);
+        let text = a.to_text().unwrap();
+        assert!(text.contains(&format!("id: {id}")), "{text}");
+        let fresh = Connection::new("openai", "fresh").unwrap();
+        assert!(fresh.id.starts_with("c-"));
     }
 }
