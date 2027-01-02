@@ -213,8 +213,9 @@ jobs:
             echo "Waiting for $active CI run(s) on $sha..."
             sleep 15
           done
-      # The release body lists every non-AUR, non-merge commit since the
-      # previous tag — not just the tagged commit.
+      # The release body lists every non-AUR, non-merge, non-version commit
+      # since the previous tag — not just the tagged commit — grouped by
+      # author when one author has several commits.
       - name: Release body (commits since the previous tag)
         env:
           TAG: ${{ inputs.tag || github.ref_name }}
@@ -225,9 +226,7 @@ jobs:
           else
             range="$TAG"
           fi
-          git log --no-merges --format='- %s (%h) - by @%an' "$range" \
-            | grep -vE '^- chore(\(aur\))?: update AUR packages for v' \
-            > release-body.md || true
+          python3 scripts/release_body.py "$range" > release-body.md
           cat release-body.md
       - uses: actions/download-artifact@v4
         with:
