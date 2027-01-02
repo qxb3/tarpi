@@ -475,7 +475,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&base);
     }
 
-    #[tokio::test]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn flush_all_waits_while_writes_make_progress() {
         // `timeout` is an idle budget: as long as acks keep advancing,
         // flush_all keeps waiting (a slow drain is not cut off at the
@@ -491,25 +491,37 @@ mod tests {
         let bad = services.writer_for(&blocker.join("chat.jsonl"));
         bad.publish_bytes_auto(b"stuck".to_vec());
         let good = services.writer_for(&base.join("good.jsonl"));
-        good.publish_bytes_auto(b"fine".to_vec());
-        // Simulate ongoing progress elsewhere: bump the good writer's
-        // ack for ~1.5 s (as if a long queue were draining).
+        let good_rev = good.publish_bytes_auto(b"fine".to_vec());
+        // Let the good writer ack its own snapshot before we take over its
+        // ack channel; otherwise a late real ack (=1) could overwrite our
+        // simulated progress and make the test depend on thread scheduling.
+        good.flush(good_rev, Duration::from_secs(2)).await.unwrap();
         let ack_tx = good.inner.ack_tx.clone();
-        let bumper = std::thread::spawn(move || {
-            for v in 2..40u64 {
-                ack_tx.send_replace(v);
-                std::thread::sleep(Duration::from_millis(40));
-            }
+        let flush_services = services.clone();
+        let (started_tx, started_rx) = tokio::sync::oneshot::channel();
+        let flush = tokio::spawn(async move {
+            let _ = started_tx.send(());
+            flush_services
+                .flush_all_writers(Duration::from_millis(250))
+                .await
         });
-        let t0 = Instant::now();
-        let stuck = services.flush_all_writers(Duration::from_millis(250)).await;
-        let elapsed = t0.elapsed();
-        bumper.join().unwrap();
+        started_rx.await.unwrap();
+        tokio::time::sleep(Duration::from_millis(20)).await;
+
+        // Simulate ongoing progress elsewhere for over a second: a total
+        // deadline would cut flush_all off after 250 ms, but it must keep
+        // waiting while acks advance.
+        for v in 2..28u64 {
+            ack_tx.send_replace(v);
+            tokio::time::sleep(Duration::from_millis(40)).await;
+            assert!(
+                !flush.is_finished(),
+                "flush_all stopped while progress continued (v={v})"
+            );
+        }
+        // With progress stopped, one idle window reports the blocked writer.
+        let stuck = flush.await.unwrap();
         assert_eq!(stuck, 1, "only the blocked writer remains");
-        assert!(
-            elapsed >= Duration::from_secs(1),
-            "flush_all outlived its 250ms timeout while progress continued: {elapsed:?}"
-        );
         let _ = std::fs::remove_dir_all(&base);
     }
 
