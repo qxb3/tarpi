@@ -259,6 +259,7 @@ pub fn none_preset_in(dir: &Path) -> Preset {
     match saved {
         Some(mut p) => {
             p.id = NONE_ID.to_string();
+            p.set_name("none");
             p
         }
         None => none_preset(),

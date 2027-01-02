@@ -128,6 +128,11 @@ impl PresetField {
         matches!(self, PresetField::Name)
     }
 
+    /// The built-in `none` preset keeps its fixed name.
+    fn locked(self, p: &preset::Preset) -> bool {
+        self == PresetField::Name && p.id == preset::NONE_ID
+    }
+
     fn raw(self, p: &preset::Preset) -> String {
         match self {
             PresetField::Name => norm_text(&p.name),
@@ -186,7 +191,16 @@ impl PresetField {
         // whitespace are meaningful (ST values are not trimmed).
         let t = text.to_string();
         match self {
-            PresetField::Name => p.set_name(t),
+            PresetField::Name => {
+                if p.id == preset::NONE_ID {
+                    if t.trim() != "none" {
+                        return Err("the built-in none preset cannot be renamed".to_string());
+                    }
+                    p.set_name("none");
+                } else {
+                    p.set_name(t);
+                }
+            }
             PresetField::ApplySamplers => p.apply_samplers = t.trim() == "on",
             PresetField::WiFormat => p.wi_format = t,
             PresetField::ScenarioFormat => p.scenario_format = t,
@@ -1127,7 +1141,20 @@ impl PresetsScreen {
                     .edit
                     .as_ref()
                     .map(|e| PRESET_FIELDS[e.sel.min(PRESET_FIELDS.len() - 1)])?;
-                if f.is_pick() {
+                let locked = self
+                    .t
+                    .edit
+                    .as_ref()
+                    .and_then(|e| e.preset.as_ref())
+                    .is_some_and(|p| f.locked(p));
+                if locked {
+                    if let Some(edit) = self.t.edit.as_mut() {
+                        edit.note = Some((
+                            "the built-in none preset cannot be renamed".to_string(),
+                            true,
+                        ));
+                    }
+                } else if f.is_pick() {
                     self.adjust_form_pick(1);
                 } else {
                     self.start_text_edit(EditTarget::Preset(f));
@@ -1244,6 +1271,15 @@ impl PresetsScreen {
                 let Some(p) = self.t.edit.as_ref().and_then(|e| e.preset.as_ref()) else {
                     return;
                 };
+                if f.locked(p) {
+                    if let Some(edit) = self.t.edit.as_mut() {
+                        edit.note = Some((
+                            "the built-in none preset cannot be renamed".to_string(),
+                            true,
+                        ));
+                    }
+                    return;
+                }
                 (f.raw(p), f.single())
             }
             EditTarget::Block(f) => {
@@ -1374,7 +1410,13 @@ impl PresetsScreen {
             self.t.edit = Some(edit);
             return;
         };
-        let name = p.name.trim().to_string();
+        let builtin = edit.preset_id.as_deref() == Some(preset::NONE_ID)
+            || p.id == preset::NONE_ID;
+        let name = if builtin {
+            "none".to_string()
+        } else {
+            p.name.trim().to_string()
+        };
         if name.is_empty() {
             edit.note = Some(("give the preset a name".to_string(), true));
             edit.sel = 0;
@@ -2346,5 +2388,22 @@ mod tests {
     #[test]
     fn vars_tab_is_labelled_as_preset_text_variables() {
         assert!(PresetScreenKind::TABS[2].contains("preset vars"));
+    }
+
+    #[test]
+    fn builtin_none_name_is_locked() {
+        let mut none = preset::none_preset();
+        assert!(PresetField::Name.locked(&none));
+        assert!(!PresetField::WiFormat.locked(&none));
+        assert!(PresetField::Name.set(&mut none, "renamed").is_err());
+        assert_eq!(none.name, "none");
+        PresetField::Name.set(&mut none, " none ").unwrap();
+        assert_eq!(none.name, "none");
+
+        let mut other = preset::Preset::starter();
+        other.id = "custom".to_string();
+        assert!(!PresetField::Name.locked(&other));
+        PresetField::Name.set(&mut other, "Renamed").unwrap();
+        assert_eq!(other.name, "Renamed");
     }
 }

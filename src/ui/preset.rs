@@ -213,7 +213,14 @@ pub fn draw_preset_screen(
     }
     for (i, row) in rows.iter().enumerate().skip(scroll).take(avail) {
         let text = fit_cols(&format!("  {row}"), width);
-        let style = if i == sel {
+        let locked_name = screen.kind == PresetScreenKind::Form
+            && i == 0
+            && screen.is_builtin_none();
+        let style = if locked_name && i == sel {
+            Style::default().fg(theme.disabled).add_modifier(Modifier::BOLD)
+        } else if locked_name {
+            Style::default().fg(theme.disabled)
+        } else if i == sel {
             Style::default()
                 .fg(theme.accent)
                 .add_modifier(Modifier::BOLD)

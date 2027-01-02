@@ -335,6 +335,15 @@ pub struct PresetScreen {
 }
 
 impl PresetScreen {
+    /// The built-in non-deletable `none` preset is being edited.
+    pub(crate) fn is_builtin_none(&self) -> bool {
+        self.preset_id.as_deref() == Some(crate::preset::NONE_ID)
+            || self
+                .preset
+                .as_ref()
+                .is_some_and(|p| p.id == crate::preset::NONE_ID)
+    }
+
     pub(crate) fn new(kind: PresetScreenKind) -> PresetScreen {
         PresetScreen {
             kind,
