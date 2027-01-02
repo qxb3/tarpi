@@ -186,7 +186,7 @@ impl CardModal {
             ("system_prompt", "System prompt", &ch.system_prompt),
             (
                 "post_history_instructions",
-                "Post-history instructions",
+                "Post-history instruct",
                 &ch.post_history_instructions,
             ),
         ];
