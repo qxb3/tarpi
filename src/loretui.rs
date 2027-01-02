@@ -827,8 +827,8 @@ impl Tui {
         }
     }
 
-    /// Space in the list: switch a book on or off as a whole (off, it is never
-    /// used, whatever its own settings say).
+    /// Space or Enter in the list: switch a book on or off as a whole (off, it
+    /// is never used, whatever its own settings say).
     fn toggle_enabled(&mut self) {
         let Some(listed) = self.books.get(self.sels[0]).cloned() else {
             return;
@@ -858,6 +858,14 @@ impl Tui {
             }
             Err(e) => self.say(format!("could not save: {:#}", e), true),
         }
+    }
+
+    fn toggle_entry(&mut self, i: usize) {
+        self.change(|b| {
+            if let Some(e) = b.entries.get_mut(i) {
+                e.enabled = !e.enabled;
+            }
+        });
     }
 
     /// Why a book of the list cannot be opened: gone (another device deleted
@@ -1739,7 +1747,7 @@ impl Tui {
     fn key_books(&mut self, k: KeyEvent) {
         match k.code {
             KeyCode::Char('q') | KeyCode::Esc => self.quit = true,
-            KeyCode::Enter | KeyCode::Right | KeyCode::Char('l') => {
+            KeyCode::Right | KeyCode::Char('l') => {
                 let i = self.sels[0];
                 self.open_book(i);
             }
@@ -1750,7 +1758,7 @@ impl Tui {
                 "Enter create  Esc cancel",
             ),
             KeyCode::Char('c') => self.open_chars(),
-            KeyCode::Char(' ') => self.toggle_enabled(),
+            KeyCode::Enter | KeyCode::Char(' ') => self.toggle_enabled(),
             KeyCode::Char('x') => self.begin_export(false),
             KeyCode::Char('X') => self.begin_export(true),
             KeyCode::Char('D') => self.duplicate_book(),
@@ -1773,7 +1781,7 @@ impl Tui {
             KeyCode::Char('X') => self.begin_export(true),
             KeyCode::Enter => match self.book_row() {
                 Some(BRow::Setting(f)) => self.begin_book_edit(f),
-                Some(BRow::Entry(i)) => self.open_entry(i),
+                Some(BRow::Entry(i)) => self.toggle_entry(i),
                 _ => {}
             },
             KeyCode::Left | KeyCode::Char('h') => self.adjust_book(-1),
@@ -1782,12 +1790,9 @@ impl Tui {
                 _ => self.adjust_book(1),
             },
             KeyCode::Char(' ') => match self.book_row() {
-                Some(BRow::Entry(i)) => self.change(|b| {
-                    if let Some(e) = b.entries.get_mut(i) {
-                        e.enabled = !e.enabled;
-                    }
-                }),
-                // Space switches "On for every chat"; on "On for" it opens the list.
+                Some(BRow::Entry(i)) => self.toggle_entry(i),
+                // Space or Enter switches "On for every chat"; on "On for"
+                // it opens the list.
                 Some(BRow::Setting(BF::Global)) => self.adjust_book(1),
                 Some(BRow::Setting(BF::Characters)) => self.begin_book_edit(BF::Characters),
                 _ => {}
@@ -2437,7 +2442,7 @@ impl Tui {
                     self.cur.as_ref().map(|b| b.active).unwrap_or(false),
                 ),
                 Some(BRow::Entry(_)) => {
-                    "Enter opens the entry, Space switches it on / off, D copies it, d deletes it."
+                    "Enter or Space switches the entry on / off, \u{2192} opens it, D copies it, d deletes it."
                         .to_string()
                 }
                 _ => String::new(),
@@ -2676,8 +2681,8 @@ fn draw(f: &mut Frame, t: &mut Tui) {
         );
     } else {
         let hints = match t.screen {
-            Screen::Books => " \u{2191}\u{2193} select  Enter open  n new  c from card  Space on/off  D copy  x/X export  d delete  q quit",
-            Screen::Book => " \u{2191}\u{2193} select  Enter edit/open  Space on/off  n new  x/X export  d delete  u undo  s save  q back",
+            Screen::Books => " \u{2191}\u{2193} select  Enter/Space on/off  \u{2192} open  n new  c from card  D copy  x/X export  d delete  q quit",
+            Screen::Book => " \u{2191}\u{2193} select  Enter edit/on-off  Space on/off  \u{2192} open  n new  d delete  u undo  s save  q back",
             Screen::Entry => " \u{2191}\u{2193} select  Enter edit  \u{2190}\u{2192} change  Tab next entry  u undo  s save  q back",
         };
         f.render_widget(
@@ -3131,10 +3136,38 @@ mod tests {
             .position(|r| *r == BRow::Setting(BF::Global))
             .unwrap();
         let space = KeyEvent::new(KeyCode::Char(' '), KeyModifiers::NONE);
+        let enter = KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE);
         t.on_key(space);
+        assert!(t.cur.as_ref().unwrap().active);
+        t.on_key(enter);
+        assert!(!t.cur.as_ref().unwrap().active);
+        t.on_key(enter);
         assert!(t.cur.as_ref().unwrap().active);
         t.on_key(space);
         assert!(!t.cur.as_ref().unwrap().active);
+    }
+
+    #[test]
+    fn enter_and_space_toggle_book_entry_and_right_opens_it() {
+        let mut t = open();
+        t.change(|b| b.entries.push(Item::new()));
+        t.screen = Screen::Book;
+        t.sels[1] = t
+            .book_rows()
+            .iter()
+            .position(|r| *r == BRow::Entry(0))
+            .unwrap();
+        let before = t.cur.as_ref().unwrap().entries[0].enabled;
+        let enter = KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE);
+        let space = KeyEvent::new(KeyCode::Char(' '), KeyModifiers::NONE);
+        t.on_key(enter);
+        assert_eq!(t.cur.as_ref().unwrap().entries[0].enabled, !before);
+        t.on_key(space);
+        assert_eq!(t.cur.as_ref().unwrap().entries[0].enabled, before);
+        t.on_key(enter);
+        assert_eq!(t.cur.as_ref().unwrap().entries[0].enabled, !before);
+        t.on_key(KeyEvent::new(KeyCode::Right, KeyModifiers::NONE));
+        assert_eq!(t.screen, Screen::Entry, "Right opens the entry");
     }
 
     #[test]

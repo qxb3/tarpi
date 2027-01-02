@@ -1107,10 +1107,10 @@ pub fn sc_lore_controls() {
         s.wait_for("Stall Lore", "lore list"),
         "/lore lists the seeded book",
     );
-    s.key("Enter");
+    s.key("Right");
     check(
         s.wait_for("Scan depth", "book screen"),
-        "Enter opens the lorebook's settings",
+        "Right opens the lorebook's settings",
     );
     check(
         wait_until(Duration::from_secs(3), || has_selected(&s, "Name")),
@@ -1237,7 +1237,7 @@ pub fn sc_lore_controls() {
     );
     s.capture("lore-book-controls-edited");
 
-    // Entry row in the book list: Space toggles enabled; Enter opens it.
+    // Entry row in the book list: Space or Enter toggles enabled; Right opens it.
     s.key("Down");
     check(
         wait_until(Duration::from_secs(3), || {
@@ -1256,17 +1256,17 @@ pub fn sc_lore_controls() {
         }),
         "Space switches the entry off [ ]",
     );
-    s.key("Space");
+    s.key("Enter");
     check(
         wait_until(Duration::from_secs(3), || {
             selected_line(&s).is_some_and(|l| l.contains("[x]"))
         }),
-        "Space switches the entry back on [x]",
+        "Enter switches the entry back on [x]",
     );
-    s.key("Enter");
+    s.key("Right");
     check(
         s.wait_for("Enabled", "entry screen"),
-        "Enter opens the lore entry",
+        "Right opens the lore entry",
     );
 
     // Entry toggles and pick rows.
@@ -4800,19 +4800,19 @@ pub fn sc_lore_advanced_fields() {
         s.wait_for("Advanced Edit", "lore list"),
         "/lore lists the fixture book",
     );
-    s.key("Enter");
+    s.key("Right");
     check(
         s.wait_for("Scan depth", "book screen"),
-        "Enter opens the book",
+        "Right opens the book",
     );
     check(
         select_label(&s, "Old Entry", true),
         "the seeded entry row is selected",
     );
-    s.key("Enter");
+    s.key("Right");
     check(
         s.wait_for("Secondary logic", "entry screen"),
-        "Enter opens the entry screen",
+        "Right opens the entry screen",
     );
     let replace = |label: &str, text: &str, expected: &str, label_name: &str| {
         check(
@@ -5175,7 +5175,7 @@ pub fn sc_lore_book_management() {
         }),
         "Space switches the book off on disk",
     );
-    s.key("Space");
+    s.key("Enter");
     check(
         wait_until(Duration::from_secs(5), || {
             fresh_path.as_ref().is_some_and(|p| {
@@ -5189,7 +5189,7 @@ pub fn sc_lore_book_management() {
                     == Some(true)
             })
         }),
-        "Space switches the book back on",
+        "Enter switches the book back on",
     );
     let _ = &fresh_path;
     // Duplicate book D.

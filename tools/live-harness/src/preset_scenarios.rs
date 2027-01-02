@@ -1789,10 +1789,10 @@ pub fn sc_block_form_fields() {
         wait_for(&s, "[x] Rule A  system", "filtered row"),
         "the filtered row labels the block and its role",
     );
-    send(&s, "\r", 0.35);
+    send(&s, "e", 0.35);
     check(
         wait_for(&s, "preset block", "block form"),
-        "Enter opens the block form",
+        "e opens the block form",
     );
     check(
         wait_for(&s, "Name", "name row"),
@@ -2157,10 +2157,10 @@ pub fn sc_block_reorder_and_delete() {
     }
     send(&s, "Main", 0.2);
     send(&s, "\r", 0.2);
-    send(&s, "\r", 0.3);
+    send(&s, "e", 0.3);
     check(
         wait_for(&s, "a marker: filled from the card", "marker edit refused"),
-        "Enter on a marker explains why it cannot be edited",
+        "e on a marker explains why it cannot be edited",
     );
     check(
         !screen_text(&s).contains("preset block"),

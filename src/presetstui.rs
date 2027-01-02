@@ -1802,7 +1802,7 @@ impl PresetsScreen {
                         }
                     }
                     KeyCode::Char('/') if !ctrl && !alt => screen.filtering = true,
-                    KeyCode::Char(' ') if !ctrl && !alt => {
+                    KeyCode::Char(' ') | KeyCode::Enter if !ctrl && !alt => {
                         if let Some(id) = self.selected_block_id(&screen) {
                             // Not in the order at all counts as off: Space enables it.
                             let now = screen
@@ -1832,7 +1832,7 @@ impl PresetsScreen {
                             }
                         }
                     }
-                    KeyCode::Enter => {
+                    KeyCode::Char('e') if !ctrl && !alt => {
                         if let Some(id) = self.selected_block_id(&screen) {
                             self.t.edit = Some(screen);
                             self.open_block_form(&id).await;

@@ -1784,6 +1784,14 @@ impl Tui {
                     self.begin_edit();
                 }
             }
+            KeyCode::Char(' ') if !ctrl && !self.focus_list => {
+                if self
+                    .selected_def()
+                    .is_some_and(|(_, d)| matches!(d.kind, ParamKind::Toggle { .. }))
+                {
+                    self.adjust(1.0);
+                }
+            }
             KeyCode::Char('r') | KeyCode::Backspace | KeyCode::Delete => self.reset_row(),
             _ => {}
         }
@@ -3683,6 +3691,44 @@ mod tests {
         let (tx, _rx) = tokio::sync::mpsc::channel(16);
         let (mtx, _mrx) = tokio::sync::mpsc::channel(16);
         Tui::new(store, tx, mtx, Arc::new(Services::new().unwrap()), 0)
+    }
+
+    #[test]
+    fn space_and_enter_toggle_boolean_rows() {
+        let mut c = conn::Connection::new("llamacpp_server", "local").unwrap();
+        c.url = "http://127.0.0.1:8080".into();
+        let store = conn::Store {
+            active: "local".to_string(),
+            connections: vec![c],
+        };
+        let (tx, _rx) = tokio::sync::mpsc::channel(16);
+        let (mtx, _mrx) = tokio::sync::mpsc::channel(16);
+        let mut t = Tui::new(store, tx, mtx, Arc::new(Services::new().unwrap()), 0);
+        let idx = t
+            .defs
+            .iter()
+            .position(|d| d.key == "use_tokenizer")
+            .unwrap();
+        t.row = t
+            .rows
+            .iter()
+            .position(|r| matches!(r, Row::Param(i) if *i == idx))
+            .unwrap();
+        t.focus_list = false;
+        let toggle = t.defs[idx];
+        let before = t.conn().unwrap().get(&toggle).as_bool().unwrap_or(false);
+        t.on_key(KeyEvent::new(KeyCode::Char(' '), KeyModifiers::NONE));
+        assert_eq!(
+            t.conn().unwrap().get(&toggle).as_bool().unwrap(),
+            !before,
+            "Space toggles the switch"
+        );
+        t.on_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+        assert_eq!(
+            t.conn().unwrap().get(&toggle).as_bool().unwrap(),
+            before,
+            "Enter toggles it back"
+        );
     }
 
     fn draw_api(t: &mut Tui, w: u16, h: u16) -> String {

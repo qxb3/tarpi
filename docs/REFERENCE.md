@@ -498,7 +498,7 @@ The editor has four parts.
 | --- | --- |
 | ↑ ↓ (`k` `j`), PgUp, PgDn, Home, End | Select a setting. Clicking also works. |
 | Enter | Edit a text setting, or flip or step the selected setting. |
-| ← → (`h` `l`), Space | Flip a switch, step through choices, or change the streaming speed. Shift with the arrows changes it by ten. |
+| ← → (`h` `l`), Space, Enter | Flip a switch, step through choices, or change the streaming speed. Shift with the arrows changes it by ten. |
 | Tab, Shift+Tab | Next or previous section. |
 | `r`, `R` | Reset the setting, or every setting, to its default. |
 | `u` | Undo the last change. Can be repeated. |
@@ -593,8 +593,8 @@ Presets are JSON files in `~/.config/tarpi/presets/`, named `<name>.json`, in Si
 | Page | Contents |
 | --- | --- |
 | **preset** | Name, whether samplers apply on activation, and the format strings for the world-info, scenario, personality, new-chat and example prompts, continue prompt, and impersonation prompt. |
-| **blocks** | Toggle blocks with Space. Edit a block's text, role, position, depth, injection order and triggers with Enter. Move blocks with Ctrl+↑ and Ctrl+↓. Add with `a`, delete with `d` (asks first; marker blocks cannot be deleted). Filter with `/`. Switch the `prompt_order` group with `[` and `]`. Press `c` to make a per-character copy of the order for the active character. |
-| **variables** | Current values. Space flips one. |
+| **blocks** | Toggle blocks with Space or Enter. Edit a block's text, role, position, depth, injection order and triggers with `e`. Move blocks with Ctrl+↑ and Ctrl+↓. Add with `a`, delete with `d` (asks first; marker blocks cannot be deleted). Filter with `/`. Switch the `prompt_order` group with `[` and `]`. Press `c` to make a per-character copy of the order for the active character. |
+| **variables** | Current values. Space or Enter flips one. |
 | **lint** | Notes about anything tarpi could not fully apply. |
 
 Tab, Shift+Tab, `←` and `→` move between pages. Digits `1` to `4` also switch pages, except where they would type into a field. Esc returns to the form. Esc again leaves the editor, and tarpi asks before discarding changes.
@@ -659,11 +659,11 @@ While a copy of a character's book is on for that character, the card's own book
 
 The manager has three screens: the list of books, a book's settings and entries, and a single entry.
 
-**Book list.** `n` creates a new book. `c` copies a book from one of your characters. Space switches a book on or off, and off means it is never used. `D` duplicates a book, and the copy starts off for every character. `x` exports in V2 format, and `X` exports in SillyTavern format. For a folder, the export creates `<book>.json`, and existing files are never overwritten. `d` deletes a book.
+**Book list.** `n` creates a new book. `c` copies a book from one of your characters. Enter or Space switches a book on or off, and off means it is never used; `→` opens the book. `D` duplicates a book, and the copy starts off for every character. `x` exports in V2 format, and `X` exports in SillyTavern format. For a folder, the export creates `<book>.json`, and existing files are never overwritten. `d` deletes a book.
 
-**Book settings.** *On for every chat* turns the book on for all chats. *On for* opens a list of characters with a switch for each. Enter or Space toggles a character, and Esc closes the list. ← and → add or remove the character of the current chat. A character whose card no longer exists stays in the list, labelled "no such card", so you can remove it. *Scan depth* and *Token budget* are also set here.
+**Book settings.** *On for every chat* turns the book on for all chats; Enter or Space switches it. *On for* opens a list of characters with a switch for each. Enter or Space toggles a character, and Esc closes the list. ← and → add or remove the character of the current chat. A character whose card no longer exists stays in the list, labelled "no such card", so you can remove it. *Scan depth* and *Token budget* are also set here.
 
-**Entries.** `n` adds an entry, and Space toggles it on or off. `D` duplicates an entry and `d` deletes it. The basic rows are Title, Keys, Secondary keys, Secondary logic, Always on, Case sensitive, Whole words, Position, Depth and Role (the last two only for entries placed in the chat), Order, and Text. Advanced rows cover per-entry Scan depth, Probability, Sticky, Cooldown, Delay, Inclusion groups, Group override, Group weight, Group scoring, the three recursion options, Triggers, Character filter (as JSON), Ignore budget and Vectorized.
+**Entries.** `n` adds an entry, and Space or Enter toggles it on or off; `→` opens the entry. `D` duplicates an entry and `d` deletes it. The basic rows are Title, Keys, Secondary keys, Secondary logic, Always on, Case sensitive, Whole words, Position, Depth and Role (the last two only for entries placed in the chat), Order, and Text. Advanced rows cover per-entry Scan depth, Probability, Sticky, Cooldown, Delay, Inclusion groups, Group override, Group weight, Group scoring, the three recursion options, Triggers, Character filter (as JSON), Ignore budget and Vectorized.
 
 **Keys** are separated by commas. A key that contains a comma is shown and typed in quotes, such as `"Smith, John", dragon`, and a double quote inside a key is written twice. Spaces inside a key are kept.
 

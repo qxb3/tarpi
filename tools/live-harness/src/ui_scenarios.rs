@@ -347,7 +347,7 @@ pub fn sc_ui_lore() {
     );
 
     // Open the book.
-    s.key("Enter");
+    s.key("Right");
     check(
         s.wait_for_any(&["Broth stirring", "SETTINGS AND ENTRIES"], "book screen")
             .is_some(),
@@ -411,7 +411,7 @@ pub fn sc_ui_lore() {
 
     // Entry screen and its text window.
     s.key("End");
-    s.key("Enter");
+    s.key("Right");
     check(
         s.wait_for_any(&["Keys", "ENTRY"], "entry screen").is_some(),
         "lore entry screen opens",
