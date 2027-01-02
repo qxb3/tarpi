@@ -12,7 +12,7 @@
 //! | `render` | the chat as lines for the UI |
 //! | `cmdline`, `commands` | the input box: completion and history, then sending |
 //! | `editing`, `greetings` | editing messages; the card's greetings |
-//! | `chat_ops` | one-shot, undo, new / delete chat, regenerate, branches, swipes |
+//! | `chat_ops` | undo, new / delete chat, regenerate, branches, swipes |
 //! | `pickers`, `persona_ui`, `sysprompt_ui`, `prompt_view` | the choose-one windows |
 //! | `card_modal`, `note_config` | the `/char`, `/char-img`, `/note`, `/memory` and `/config` windows |
 //! | `import_flow` | `/import`, the duplicate question, and the lorebook question after it |

@@ -32,7 +32,7 @@ use tarpi_plugin_protocol::{
 const RESERVED_SLASH_COMMANDS: &[&str] = &[
     "help", "h", "image", "attach", "quit", "q", "chats", "char", "char-img", "chars", "import",
     "persona", "prompt", "search", "find", "system", "presets", "impersonate", "imp", "note",
-    "an", "memory", "config", "one-shot", "api", "models", "formatting", "lore", "embedding",
+    "an", "memory", "config", "api", "models", "formatting", "lore", "embedding",
     "embed", "tools", "new", "newchat", "nc", "summarize", "summ", "deletebranch", "db",
     "new-greeting", "ng", "del-greeting", "dg", "regen", "swipe", "next", "n", "continue", "c",
     "undo", "u", "export", "plugins", "stop", "retry", "branch", "greeting", "character",

@@ -184,17 +184,6 @@ impl App {
                     self.chat_session.chat.avatar(),
                     self.chat_session.chat.file(),
                 );
-                let leaves = match kind {
-                    PickKind::Characters => {
-                        key != self.chat_session.chat.avatar() || self.ui.startup_pick
-                    }
-                    PickKind::Chats => key == NEW_CHAT || key != current_key,
-                    _ => false,
-                };
-                if leaves && self.stop_blocked() {
-                    // Keep the picker open when a one-shot reply can't be stopped.
-                    return;
-                }
                 self.ui.windows.set_picker(None);
                 match kind {
                     PickKind::Characters => {
@@ -264,17 +253,6 @@ impl App {
     /// other devices).
     pub(super) async fn character_delete(&mut self, avatar: &str) {
         let current = avatar == self.chat_session.chat.avatar() && !self.ui.startup_pick;
-        // A reply that is being written in a one-shot chat can't be stopped,
-        // and the chat can't be closed under it.
-        if current && self.is_generating() && self.chat_session.chat.is_one_shot() {
-            if let Some((_, p)) = self.ui.windows.picker_mut() {
-                p.note = Some((
-                    "one-shot chat: wait for the reply to finish first".to_string(),
-                    true,
-                ));
-            }
-            return;
-        }
         let name = charstore::get_async(&self.runtime.services, avatar)
             .await
             .map(|v| crate::char_display_name(&v))
@@ -380,17 +358,6 @@ impl App {
             })
             .unwrap_or(false);
         if is_current && only_one_of_character {
-            // A one-shot reply can't be stopped, so the chat can't be closed
-            // or deleted while it is still being written.
-            if self.is_generating() && self.chat_session.chat.is_one_shot() {
-                if let Some((_, p)) = self.ui.windows.picker_mut() {
-                    p.note = Some((
-                        "one-shot chat: wait for the reply to finish first".to_string(),
-                        true,
-                    ));
-                }
-                return;
-            }
             // Stop first: finishing a generation would save the chat again.
             self.ui.windows.set_picker(None);
             self.runtime.exit_to = Some(Exit::Pick);
@@ -570,50 +537,6 @@ mod tests {
         ));
         std::fs::create_dir_all(&dir).unwrap();
         dir
-    }
-
-    #[tokio::test]
-    async fn deleting_the_only_chat_is_blocked_during_one_shot_generation() {
-        let dir = std::env::temp_dir().join(format!(
-            "tarpi-picker-test-{}",
-            uuid::Uuid::new_v4().simple()
-        ));
-        std::fs::create_dir_all(&dir).unwrap();
-        let root = crate::config::StorageRoot::for_root(dir.clone());
-        let mut app = chat_app(&dir);
-        let path = crate::chatstore::path_for_in(&root, "Al.png", "Al01").unwrap();
-        crate::chatstore::save_async(
-            &app.runtime.services,
-            "Al.png",
-            "Al01",
-            &app.chat_session.chat.lines(),
-        )
-        .await
-        .unwrap();
-        app.chat_session.chat.set_one_shot();
-        app.runtime
-            .jobs
-            .set_pending(super::super::Pending::streamed("partial reply"));
-        app.ui.windows.set_picker(Some((
-            PickKind::Chats,
-            Picker::new("chats", vec![chat_item("Al.png", "Al01", true)]),
-        )));
-
-        app.picker_delete(&chat_key("Al.png", "Al01")).await;
-
-        assert!(path.exists(), "the chat file must not be deleted");
-        assert!(app.ui.windows.picker().is_some(), "the picker stays open");
-        assert!(app
-            .ui
-            .windows
-            .picker()
-            .unwrap()
-            .1
-            .note
-            .as_ref()
-            .is_some_and(|(msg, err)| *err && msg.contains("one-shot")));
-        assert!(!app.runtime.should_quit);
-        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[tokio::test]

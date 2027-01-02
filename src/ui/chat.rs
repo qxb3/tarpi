@@ -752,30 +752,8 @@ impl StatusBar<'_> {
         let show_stats = area.width >= 60;
 
         let has_status = !status.is_empty();
-        let has_any = below.is_some() || has_status;
         let mut left_w = 0usize;
         let mut cursor_x = area.x;
-
-        // The one-shot tag, when present, sits at the left before anything else.
-        let mut prefix: Vec<Span<'static>> = Vec::new();
-        if self.app.chat_session.chat.is_one_shot() {
-            let tag = "one-shot \u{b7} read-only";
-            left_w += cols_of(tag);
-            prefix.push(Span::styled(tag, theme.muted_style()));
-            if has_any {
-                let sep = "  \u{b7}  ";
-                left_w += cols_of(sep);
-                prefix.push(Span::styled(sep, theme.muted_style()));
-            }
-        }
-        if !prefix.is_empty() {
-            let w = left_w.min(area.width as usize) as u16;
-            f.render_widget(
-                Paragraph::new(Line::from(prefix)),
-                Rect::new(area.x, area.y, w, 1),
-            );
-            cursor_x += w;
-        }
 
         // The "↓ n lines below" jump is a real button: hovering it lights it up.
         if let Some(b) = &below {

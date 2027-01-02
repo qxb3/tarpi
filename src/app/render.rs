@@ -726,7 +726,7 @@ impl App {
     /// `(current, total, next_generates)` of the last reply, or `None` when it
     /// cannot be swiped right now.
     pub fn swipe_bar_info(&self) -> Option<(usize, usize, bool)> {
-        if self.is_generating() || self.is_editing() || self.chat_session.chat.is_one_shot() {
+        if self.is_generating() || self.is_editing() {
             return None;
         }
         let m = self.chat_session.chat.messages().last()?;

@@ -284,9 +284,6 @@ impl App {
     /// card and makes it the first message's current swipe; *Cancel* (Esc)
     /// throws the text away.
     pub(super) async fn new_greeting(&mut self) {
-        if self.one_shot_blocks("adding greetings") {
-            return;
-        }
         if self.is_generating()
             || self.chat_session.editing.is_some()
             || self.ui.windows.greet_edit().is_some()
@@ -363,9 +360,6 @@ impl App {
     /// `/del-greeting`: open the confirmation window. Nothing is deleted until
     /// the user answers Yes in it (see `greet_ask_action`).
     pub(super) async fn delete_greeting(&mut self) {
-        if self.one_shot_blocks("greetings") {
-            return;
-        }
         if self.is_generating() || self.chat_session.editing.is_some() {
             self.set_status("finish what you are doing first, then /del-greeting", false);
             return;

@@ -124,7 +124,6 @@ enum Arrival {
         "  /import <card>  add a character: card .png / .json file, chub.ai or pygmalion.chat link\n",
         "  /persona        choose who you are in the chat (a window)\n",
         "  /note           edit this chat's Author's Note (/an)\n",
-        "  /one-shot       lock this chat: no editing, undo, regen, swipes, branches\n",
         "  /memory         vector memory: recall older messages of the chat\n",
         "  /api            API settings (address, model and sampler); back to the chat on quit\n",
         "  /models         switch the active connection's model (a window; saved at once)\n",

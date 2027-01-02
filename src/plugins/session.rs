@@ -572,7 +572,6 @@ pub fn publish_app_snapshot(bridge: &AppBridge, app: &App, runtime: &PluginRunti
             "message_count": chat.messages().len(),
             "draft": app.chat_session.input.text,
             "generating": app.runtime.jobs.is_generating(),
-            "one_shot": chat.is_one_shot(),
             "avatar": character.avatar,
         }),
     );

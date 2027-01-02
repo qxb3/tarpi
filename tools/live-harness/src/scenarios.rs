@@ -4588,39 +4588,6 @@ pub fn sc_summarize_deletebranch() {
     s.stop();
 }
 
-pub fn sc_one_shot() {
-    let mock = MockServer::start("llamacpp", 10);
-    let (s, cfg) = launch_chat_simple("oneshot", Some(&mock), "llamacpp");
-    type_line(&s, "/one-shot");
-    let hit = s.wait_for_any(&["again to confirm", "lose editing"], "arm");
-    check(hit.is_some(), "first /one-shot arms with a warning");
-    s.capture("chat-one-shot-armed");
-    type_line(&s, "/one-shot");
-    let hit = s.wait_for_any(&["now one-shot", "one-shot"], "locked");
-    check(hit.is_some(), "second /one-shot locks the chat");
-    let locked = wait_until(Duration::from_secs(5), || {
-        header(&cfg, "Tarpi", "Tarpi01").pointer("/chat_metadata/tarpi_one_shot")
-            == Some(&json!(true))
-    });
-    check(locked, "lock persisted in chat metadata");
-    check(
-        wait_for_state(&s, Duration::from_secs(5), || {
-            s.text().contains("one-shot \u{b7} read-only")
-        }),
-        "screen shows the one-shot read-only tag",
-    );
-    s.capture("chat-one-shot-locked");
-    let n = chat_msgs(&cfg, "Tarpi", "Tarpi01").len();
-    type_line(&s, "/undo");
-    let hit = s.wait_for_any(&["one-shot"], "undo blocked");
-    check(hit.is_some(), "/undo blocked with explanation");
-    check(
-        chat_msgs(&cfg, "Tarpi", "Tarpi01").len() == n,
-        "locked chat unchanged by /undo",
-    );
-    s.stop();
-}
-
 pub fn sc_no_connection() {
     let (xdg, cfg) = make_xdg(
         "noconn",
@@ -5526,15 +5493,6 @@ pub fn sc_slash_aliases() {
         s.stop();
     }
 
-    let (s, _cfg) = launch_chat_simple("aliasoneshot", Some(&mock), "llamacpp");
-    type_line(&s, "/one-shot");
-    let hit = s.wait_for_any(&["again to confirm", "lose editing"], "oneshot alias");
-    check(
-        hit.is_some(),
-        "/one-shot arms one-shot mode with its warning",
-    );
-    s.stop();
-
     for alias in ["q"] {
         let (s, _cfg) = launch_chat_simple(&format!("aliasquit{alias}"), Some(&mock), "llamacpp");
         type_line(&s, &format!("/{alias}"));
@@ -6363,76 +6321,6 @@ pub fn sc_chat_nudges_wire_and_not_persisted() {
     check(
         chat_msgs(&cfg, "Tarpi", "Tarpi01").len() == before_next + 1,
         "/next adds one assistant message and no user message",
-    );
-    s.stop();
-}
-
-pub fn sc_one_shot_blocks_commands() {
-    let mock = MockServer::start("llamacpp", 10);
-    mock.set_scripted(vec!["Locked reply.".into()]);
-    let (s, cfg) = launch_chat_simple("oneshotblocks", Some(&mock), "llamacpp");
-    type_line(&s, "/one-shot");
-    check(
-        s.wait_for_any(&["again to confirm", "lose editing"], "arm")
-            .is_some(),
-        "first /one-shot arms",
-    );
-    type_line(&s, "/one-shot");
-    check(
-        wait_until(Duration::from_secs(5), || {
-            header(&cfg, "Tarpi", "Tarpi01").pointer("/chat_metadata/tarpi_one_shot")
-                == Some(&json!(true))
-        }),
-        "second /one-shot locks the chat on disk",
-    );
-    check(
-        wait_for_state(&s, Duration::from_secs(5), || {
-            s.text().contains("one-shot \u{b7} read-only")
-        }),
-        "read-only one-shot tag is shown",
-    );
-    let blocked = [
-        ("/undo", "undo"),
-        ("/regen", "regen"),
-        ("/swipe", "swipe"),
-        ("/continue", "continue"),
-        ("/new-greeting", "new-greeting"),
-        ("/del-greeting", "del-greeting"),
-        ("/summarize", "summarize"),
-        ("/deletebranch", "deletebranch"),
-    ];
-    for (cmd, label) in blocked {
-        let before = chat_msgs(&cfg, "Tarpi", "Tarpi01");
-        type_line(&s, cmd);
-        wait_until(Duration::from_millis(200), || false);
-        let after = chat_msgs(&cfg, "Tarpi", "Tarpi01");
-        check(
-            after.len() == before.len()
-                && jstr(after.last().unwrap_or(&Value::Null), "mes")
-                    == jstr(before.last().unwrap_or(&Value::Null), "mes"),
-            &format!("{label} is blocked in a one-shot chat"),
-        );
-        check(
-            s.alive()
-                && !s.text().contains("Save card")
-                && !s.text().contains("summarizing")
-                && s.text().contains("one-shot"),
-            &format!("{label} is refused without opening an editor or generation"),
-        );
-    }
-    type_line(&s, "after lock message");
-    check(
-        s.wait_for("Locked reply.", "locked reply"),
-        "sending still works in a one-shot chat",
-    );
-    let ok = wait_until(Duration::from_secs(5), || {
-        jstr(&last_assistant(&cfg, "Tarpi", "Tarpi01"), "mes") == "Locked reply."
-    });
-    check(ok, "reply is persisted in the one-shot chat");
-    check(
-        header(&cfg, "Tarpi", "Tarpi01").pointer("/chat_metadata/tarpi_one_shot")
-            == Some(&json!(true)),
-        "lock remains set after sending",
     );
     s.stop();
 }
@@ -7523,8 +7411,8 @@ pub fn sc_small_input_editing() {
 }
 
 /// Small persistence and picker details: unknown chat-header and message
-/// fields survive a reply and /one-shot; the /chats picker keeps a file
-/// when deletion is cancelled and closes on Esc.
+/// fields survive a reply; the /chats picker keeps a file when deletion is
+/// cancelled and closes on Esc.
 pub fn sc_small_storage_and_pickers() {
     let mock = MockServer::start("smallstore", 10);
     mock.set_scripted(vec!["Preserved reply.".into()]);
@@ -7620,27 +7508,6 @@ pub fn sc_small_storage_and_pickers() {
     s.key("Esc");
     check(s.wait_for("SEND", "picker closed"), "Esc closes /chats");
 
-    // /one-shot writes a metadata flag while preserving unknown metadata.
-    type_line(&s, "/one-shot");
-    check(
-        s.wait_for_any(&["again to confirm", "lose editing"], "armed")
-            .is_some(),
-        "first /one-shot arms",
-    );
-    type_line(&s, "/one-shot");
-    check(s.wait_for("one-shot", "locked"), "second /one-shot locks");
-    check(
-        wait_until(Duration::from_secs(5), || {
-            header(&cfg, "Tarpi", "Tarpi01").pointer("/chat_metadata/tarpi_one_shot")
-                == Some(&json!(true))
-        }),
-        "one-shot flag persisted",
-    );
-    check(
-        header(&cfg, "Tarpi", "Tarpi01").pointer("/chat_metadata/custom_meta/keep")
-            == Some(&json!(7)),
-        "unknown metadata still present after /one-shot",
-    );
     s.stop();
 }
 
@@ -7744,8 +7611,6 @@ pub const COMPONENTS: &[(&str, &[&str])] = &[
             "new_command",
             "summarize_deletebranch",
             "summarize_custom_prompt_and_branches",
-            "one_shot",
-            "one_shot_blocks_commands",
             "note",
             "small_storage_pickers",
             "command_history_persistence",
@@ -7770,8 +7635,6 @@ pub const COMPONENTS: &[(&str, &[&str])] = &[
             "new_command",
             "summarize_deletebranch",
             "summarize_custom_prompt_and_branches",
-            "one_shot",
-            "one_shot_blocks_commands",
             "chat_edit_last_and_reply_mode_cycle",
             "chat_nudges_wire_and_not_persisted",
             "greeting_delete_and_swipes",
@@ -7991,7 +7854,6 @@ pub fn core_registry() -> Vec<(&'static str, crate::ScenarioFn)> {
         ("import_png", sc_import_png_card),
         ("import_lorebook", sc_import_lorebook),
         ("summarize_deletebranch", sc_summarize_deletebranch),
-        ("one_shot", sc_one_shot),
         ("no_connection", sc_no_connection),
         ("sync_live", sc_sync_live_connect),
         ("sync_command_history", sc_sync_command_history),
@@ -8027,7 +7889,6 @@ pub fn core_registry() -> Vec<(&'static str, crate::ScenarioFn)> {
             "chat_nudges_wire_and_not_persisted",
             sc_chat_nudges_wire_and_not_persisted,
         ),
-        ("one_shot_blocks_commands", sc_one_shot_blocks_commands),
         (
             "summarize_custom_prompt_and_branches",
             sc_summarize_custom_prompt_and_branches,

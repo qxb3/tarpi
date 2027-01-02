@@ -148,7 +148,7 @@ impl App {
                 self.chat_session.input.cancel_pending();
                 if self.chat_session.editing.is_some() {
                     self.cancel_edit();
-                } else if self.is_generating() && !self.stop_blocked() {
+                } else if self.is_generating() {
                     self.cancel_generation().await;
                 }
             }

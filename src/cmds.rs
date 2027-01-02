@@ -262,7 +262,6 @@ pub const COMMANDS: &[Cmd] = &[
         "dg",
         "delete the greeting that is showing (asks first)",
     ),
-    cmd(SECTION_CHAT, "one-shot", "", "lock this chat (permanent)"),
     cmd(SECTION_CHAT, "quit", "q", "exit"),
     cmd(
         SECTION_CHAT,

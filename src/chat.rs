@@ -197,21 +197,11 @@ impl ChatMetadata {
             .unwrap_or(default)
     }
 
-    pub fn get_bool(&self, key: &str, default: bool) -> bool {
-        self.meta()
-            .map(|m| jbool(&Value::Object(m.clone()), key, default))
-            .unwrap_or(default)
-    }
-
     pub fn set_str(&mut self, key: &str, value: &str) {
         self.ensure_metadata().insert(key.to_string(), json!(value));
     }
 
     pub fn set_i64(&mut self, key: &str, value: i64) {
-        self.ensure_metadata().insert(key.to_string(), json!(value));
-    }
-
-    pub fn set_bool(&mut self, key: &str, value: bool) {
         self.ensure_metadata().insert(key.to_string(), json!(value));
     }
 
@@ -319,14 +309,6 @@ impl ChatMetadata {
             self.ensure_metadata()
                 .insert("tarpi_lore_state".to_string(), v);
         }
-    }
-
-    pub fn is_one_shot(&self) -> bool {
-        self.get_bool("tarpi_one_shot", false)
-    }
-
-    pub fn set_one_shot(&mut self) {
-        self.set_bool("tarpi_one_shot", true);
     }
 
     #[cfg(test)]
@@ -610,16 +592,6 @@ impl ChatState {
             rev: 0,
             instance: next_instance(),
         }
-    }
-
-    /// Is this chat marked `/one-shot`? (Kept in the chat file's metadata.)
-    pub fn is_one_shot(&self) -> bool {
-        self.header.is_one_shot()
-    }
-
-    pub fn set_one_shot(&mut self) {
-        self.bump();
-        self.header.set_one_shot();
     }
 
     /// The chat file's text (header + messages, one JSON value per line),
@@ -1604,8 +1576,6 @@ mod tests {
         assert_eq!(m.integrity().as_deref(), Some("abc"));
         assert_eq!(m.get_str("note_prompt"), "keep it slow");
         m.set_i64("note_depth", 3);
-        m.set_one_shot();
-        assert!(m.is_one_shot());
         let v = m.to_value();
         assert_eq!(v["chat_metadata"]["custom_extension"]["x"], json!(1));
         assert_eq!(v["unknown_header"], json!([1, 2]));

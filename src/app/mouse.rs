@@ -258,9 +258,7 @@ impl App {
                 } else if self.ui.layout.send_btn.contains(pos) {
                     // Send / Save, or Stop while a reply is streaming.
                     if self.is_generating() {
-                        if !self.stop_blocked() {
-                            self.cancel_generation().await;
-                        }
+                        self.cancel_generation().await;
                     } else {
                         self.submit().await;
                     }

@@ -22,7 +22,6 @@ Every operation accepts an object input, has a JSON schema derived from the cata
 | `chat.delete` | chat | yes | Delete a chat. |
 | `chat.rename` | chat | yes | Rename a chat. |
 | `chat.save` | chat | yes | Save the current chat through the writer path. |
-| `chat.set_one_shot` | chat | yes | Set the one-shot mode flag. |
 | `chat.snapshot` | chat | no | Read a paginated chat/message snapshot. |
 | `message.insert` | message | yes | Insert a message at an index. |
 | `message.update` | message | yes | Update message fields. |

@@ -60,8 +60,6 @@ pub struct ChatSession {
         tokio::sync::watch::Sender<(u64, std::sync::Arc<crate::regexscript::RegexEngine>)>,
     /// The active preset's engine has not been built yet.
     pub engine_deferred: bool,
-    /// `/one-shot` was typed once and waits for the second time.
-    pub one_shot_armed: bool,
     /// Completion menu state and the input history walk.
     pub comp: Comp,
     pub hist: HistoryState,

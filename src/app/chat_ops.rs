@@ -1,5 +1,5 @@
-//! Operations on the chat as a whole: the `/one-shot` lock, undo, new and
-//! deleted chats, regenerate, branches and swipes.
+//! Operations on the chat as a whole: undo, new and deleted chats,
+//! regenerate, branches and swipes.
 
 use super::chat;
 use super::chatstore;
@@ -8,64 +8,9 @@ use super::App;
 use super::ChatState;
 
 impl App {
-    /// Is this chat `/one-shot`? Then say that `what` is off and return true.
-    pub(super) fn one_shot_blocks(&mut self, what: &str) -> bool {
-        if self.chat_session.chat.is_one_shot() {
-            self.set_status(
-                format!("this chat is one-shot: {} is turned off", what),
-                false,
-            );
-            true
-        } else {
-            false
-        }
-    }
-
-    /// In an `/one-shot` chat a reply that is being written can't be stopped
-    /// (not with Esc, the Stop button, or by leaving the chat).
-    pub(super) fn stop_blocked(&mut self) -> bool {
-        if self.is_generating() && self.chat_session.chat.is_one_shot() {
-            self.set_status(
-                "one-shot chat: a reply that is being written can't be stopped \u{2014} wait for it to finish",
-                false,
-            );
-            true
-        } else {
-            false
-        }
-    }
-
-    /// `/one-shot`: lock this chat file as it is (no editing, undo, regenerate,
-    /// swipes or branches). Asks for the command a second time to confirm.
-    pub(super) async fn one_shot(&mut self) {
-        if self.chat_session.chat.is_one_shot() {
-            self.set_status("this chat is already one-shot", false);
-            return;
-        }
-        if self.is_generating() || self.chat_session.editing.is_some() {
-            self.set_status("finish what you are doing first, then /one-shot", false);
-            return;
-        }
-        if !self.chat_session.one_shot_armed {
-            self.chat_session.one_shot_armed = true;
-            self.set_status(
-                "this chat will lose editing, undo, regen, swipes and branches for good \u{2014} type /one-shot again to confirm",
-                true,
-            );
-            return;
-        }
-        self.chat_session.one_shot_armed = false;
-        self.chat_session.chat.set_one_shot();
-        self.save().await;
-        self.set_status("this chat is now one-shot", false);
-    }
-
     /// `/undo [n]`: delete the last `n` messages (default 1). A branched chat
     /// always keeps its first message; otherwise `n` is capped at what exists.
     pub(super) async fn undo(&mut self, count: usize) {
-        if self.one_shot_blocks("undo") {
-            return;
-        }
         if self.chat_session.editing.is_some() {
             return;
         }
@@ -198,9 +143,6 @@ impl App {
     }
 
     pub(super) async fn regenerate(&mut self, nudge: Option<String>) {
-        if self.one_shot_blocks("regenerate") {
-            return;
-        }
         if self.is_generating() || self.chat_session.editing.is_some() {
             return;
         }
@@ -232,9 +174,6 @@ impl App {
     /// `/deletebranch` (`/db`): delete the branch that is showing and show
     /// the one before it.
     pub(super) async fn delete_branch(&mut self) {
-        if self.one_shot_blocks("branching") {
-            return;
-        }
         if self.is_generating() || self.chat_session.editing.is_some() {
             self.set_status("finish what you are doing first, then /deletebranch", false);
             return;
@@ -309,9 +248,6 @@ impl App {
     /// chat, wrapping around: branch 1 is the whole conversation, the others
     /// are summaries. Each keeps its own messages.
     pub(super) async fn switch_branch(&mut self, dir: i32) {
-        if self.one_shot_blocks("branching") {
-            return;
-        }
         if self.is_generating() || self.chat_session.editing.is_some() {
             return;
         }
@@ -345,9 +281,6 @@ impl App {
     /// ones it already has. Left / Right past the last swipe does the same
     /// without a nudge.
     pub(super) async fn swipe_command(&mut self, nudge: Option<String>) {
-        if self.one_shot_blocks("swipes") {
-            return;
-        }
         if self.is_generating() || self.chat_session.editing.is_some() {
             return;
         }
@@ -405,9 +338,6 @@ impl App {
     /// Left / Right (empty input box): browse swipes of the last reply (or, while the greeting is the only message, the alternate greetings); going past the
     /// last one generates a new swipe (like the web UI).
     pub(super) async fn swipe(&mut self, dir: i32) {
-        if self.one_shot_blocks("swipes") {
-            return;
-        }
         if self.is_generating() || self.chat_session.editing.is_some() {
             return;
         }

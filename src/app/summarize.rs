@@ -21,9 +21,6 @@ impl App {
     /// also saved whole under another name, and nothing changes if the
     /// summary is stopped or fails.
     pub(super) async fn summarize(&mut self) {
-        if self.one_shot_blocks("branching (summarize)") {
-            return;
-        }
         if self.is_generating() || self.chat_session.editing.is_some() {
             self.set_status("finish what you are doing first, then /summarize", false);
             return;

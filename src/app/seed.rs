@@ -206,7 +206,6 @@ impl App {
                 ))
                 .0,
                 engine_deferred: false,
-                one_shot_armed: false,
                 comp: Comp::default(),
                 hist: HistoryState::new(hist),
                 vim: true,

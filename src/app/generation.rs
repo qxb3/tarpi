@@ -1026,9 +1026,6 @@ impl App {
 
     /// Ctrl+K, `/continue` or `/c`: let the model keep writing the last reply.
     pub(super) async fn continue_message(&mut self) {
-        if self.one_shot_blocks("continue") {
-            return;
-        }
         if self.is_generating() {
             return;
         }
@@ -1866,13 +1863,6 @@ impl App {
         if self.chat_session.pending_ask.is_none() {
             return;
         }
-        if self.chat_session.chat.is_one_shot() {
-            self.set_status(
-                "one-shot chat: answer the question to finish the reply",
-                false,
-            );
-            return;
-        }
         if let Some(ask) = self.chat_session.pending_ask.as_ref() {
             if let (Some(plugin_id), Some(token)) =
                 (ask.plugin_id.as_deref(), ask.invocation_token.as_deref())
@@ -2428,44 +2418,6 @@ mod tests {
         a.cancel_ask();
     }
 
-    #[tokio::test]
-    async fn one_shot_chat_keeps_an_ask_open_instead_of_cancelling() {
-        let mut a = app_with(Vec::new());
-        a.chat_session.chat.set_one_shot();
-        let ask = crate::tools::ToolCall::new(
-            "a1",
-            crate::tools::ASK,
-            r#"{"title":"Pick","question":"Which?","choices":["Yes"]}"#,
-        );
-        a.chat_session.tool_turn_active = true;
-        a.chat_session
-            .chat
-            .push_message(chat::user_message("Bob", "Ask"));
-        a.chat_session
-            .chat
-            .push_message(chat::assistant_tool_call_message(
-                "Tarpi",
-                "",
-                &[ask.clone()],
-                "m",
-                "t",
-                "t",
-            ));
-        a.continue_tool_calls(vec![ask]).await;
-        a.cancel_ask();
-        assert!(
-            a.chat_session.pending_ask.is_some(),
-            "one-shot keeps the question open"
-        );
-        let status = &a.ui.status.as_ref().expect("status").0;
-        assert!(status.contains("one-shot"), "{status}");
-        assert!(a
-            .chat_session
-            .chat
-            .messages()
-            .iter()
-            .any(chat::is_tool_trace));
-    }
 }
 
 impl App {

@@ -114,17 +114,11 @@ impl App {
 
     /// Close the chat screen and go back to a menu (see `main`).
     pub(super) async fn leave(&mut self, to: Exit) {
-        if self.stop_blocked() {
-            return;
-        }
         self.runtime.exit_to = Some(to);
         self.quit().await;
     }
 
     pub(super) async fn quit(&mut self) {
-        if self.stop_blocked() {
-            return;
-        }
         if self.is_generating() {
             self.cancel_generation().await;
         }

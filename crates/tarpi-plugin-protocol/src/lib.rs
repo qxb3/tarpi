@@ -2486,7 +2486,6 @@ ops![
     ("chat.delete", "chat", true, "Delete a chat."),
     ("chat.rename", "chat", true, "Rename a chat."),
     ("chat.save", "chat", true, "Save the current chat through the writer path."),
-    ("chat.set_one_shot", "chat", true, "Set the one-shot mode flag."),
     ("chat.snapshot", "chat", false, "Read a paginated chat/message snapshot."),
     ("message.insert", "message", true, "Insert a message at an index."),
     ("message.update", "message", true, "Update message fields."),

@@ -162,11 +162,6 @@ fn validate_builtin_input(name: &str, input: &Value) -> Result<Value, PluginErro
                 return Err(invalid("message.edit requires `text`"));
             }
         }
-        "chat.set_one_shot" => {
-            if !obj.get("enabled").is_some_and(|v| v.is_boolean()) && !obj.get("value").is_some_and(|v| v.is_boolean()) {
-                return Err(invalid("chat.set_one_shot requires boolean `enabled`"));
-            }
-        }
         "character.read" | "character.update" | "character.delete" | "character.export" => {
             if opt_str(&obj, "avatar").is_none() && opt_str(&obj, "id").is_none() {
                 return Err(invalid(format!("{name} requires `avatar`")));
@@ -628,16 +623,6 @@ fn apply_builtin(
         "chat.save" => {
             mark_dirty(app);
             app.runtime.plugin_save_pending = true;
-            ok()
-        }
-        "chat.set_one_shot" => {
-            let on = obj
-                .get("enabled")
-                .or_else(|| obj.get("value"))
-                .and_then(|v| v.as_bool())
-                .unwrap_or(false);
-            app.chat_session.chat.header_mut().set_bool("tarpi_one_shot", on);
-            mark_dirty(app);
             ok()
         }
         "chat.snapshot" => {

@@ -200,10 +200,6 @@ pub fn sections(kb: &Keybinds) -> Vec<HelpSection> {
                     "find text in this chat; Enter jumps to a message",
                 ),
                 entry("/deletebranch (/db)", "delete the branch that is showing"),
-                entry(
-                    "/one-shot",
-                    "lock this chat permanently (type it twice to confirm)",
-                ),
                 entry("/quit", "exit tarpi"),
             ],
         },

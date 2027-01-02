@@ -205,7 +205,6 @@ Hooks run by descending priority, then ascending plugin id, then registration or
 - `chat.delete`: `operation.chat.delete.before`, `operation.chat.delete.after`
 - `chat.rename`: `operation.chat.rename.before`, `operation.chat.rename.after`
 - `chat.save`: `operation.chat.save.before`, `operation.chat.save.after`
-- `chat.set_one_shot`: `operation.chat.set_one_shot.before`, `operation.chat.set_one_shot.after`
 - `chat.snapshot`: `operation.chat.snapshot.before`, `operation.chat.snapshot.after`
 - `message.insert`: `operation.message.insert.before`, `operation.message.insert.after`
 - `message.update`: `operation.message.update.before`, `operation.message.update.after`

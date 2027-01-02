@@ -9,9 +9,6 @@ impl App {
     /// Ctrl+P (`user` false) / Ctrl+O (`user` true): edit the very last
     /// reply of the character / the very last message of your own.
     pub(super) fn edit_last(&mut self, user: bool) {
-        if self.one_shot_blocks("editing") {
-            return;
-        }
         let found = self.chat_session.chat.messages().iter().rposition(|m| {
             !chat::is_system(m)
                 && !chat::is_tool_result(m)
@@ -34,9 +31,6 @@ impl App {
     /// Load message `idx` into the input box. The unsent draft is stashed and
     /// comes back when the edit is saved or cancelled.
     pub(super) fn begin_edit(&mut self, idx: usize) {
-        if self.one_shot_blocks("editing") {
-            return;
-        }
         if self.is_generating() {
             self.set_status(
                 format!(

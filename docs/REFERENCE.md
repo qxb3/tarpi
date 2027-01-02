@@ -122,7 +122,7 @@ With `tarpi connect`, the characters folder is the local copy of the server's da
 
 In `/chars`, press `d` on a character. tarpi asks `Delete 'Tarpi' and its chats? y = yes, other = no`. **Only `y` confirms**; Enter does not. The card file and the character's chat folder, including any `_before-summary` copies, are deleted. The list stays open with a note such as `deleted Tarpi and its 3 chats`.
 
-Deleting the character you are chatting with stops any reply in progress, deletes everything, and returns you to the `choose a character` window. If it was the only character, the default card is written and offered again. In a `/one-shot` chat, a reply that is still being written cannot be stopped, so that character cannot be deleted until the reply finishes. **Deletion cannot be undone.** With `tarpi connect`, the deletion is passed on to the server. A file that was changed on the other side in the meantime is never deleted.
+Deleting the character you are chatting with stops any reply in progress, deletes everything, and returns you to the `choose a character` window. If it was the only character, the default card is written and offered again. **Deletion cannot be undone.** With `tarpi connect`, the deletion is passed on to the server. A file that was changed on the other side in the meantime is never deleted.
 
 ### Copying from SillyTavern
 
@@ -159,7 +159,6 @@ Type these in the message box, or type `/` to open the command menu. Arguments i
 | `/persona` | Choose who you are. `+ new persona` creates one, `e` edits, `p` sets where its description goes, `d` deletes. See [Personas](#personas). |
 | `/new` | Start a new chat with this character and keep the current one. |
 | `/newchat`, `/nc` | Delete this chat and start a new one. |
-| `/one-shot` | **Lock this chat permanently.** See the note below. |
 | `/quit`, `/q` | Exit. |
 
 **Writing and replies**
@@ -198,8 +197,6 @@ Type these in the message box, or type `/` to open the command menu. Arguments i
 | `/help`, `/h` | Show every key and command. F1 does the same. |
 
 Commands that take a required argument are `/import`, `/image`, `/regen`, `/swipe`, `/next` and `/undo`; `/search` and `/tools` accept an optional one. Longer spellings such as `/characters` or `/summarise` still run when typed in full.
-
-**One-shot mode** locks a chat for good. You cannot edit it, undo, regenerate, continue, swipe, switch greetings or make summary branches. You can still send new messages. Typing `/one-shot` asks you to type it a second time to confirm; anything else cancels. A muted `one-shot · read-only` tag appears at the start of the status row. The lock is stored in the chat file as `tarpi_one_shot`, and **no command undoes it**.
 
 ### Command menu
 
